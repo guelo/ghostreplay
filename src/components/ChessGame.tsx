@@ -1,4 +1,5 @@
-import { isCompleteDrillSelection, navigationDrillSelection, storedDrillSelection, type DrillSelection, type DrillSetupNavigation } from "../openings/drillSelection";
+import { isCompleteDrillSelection, navigationDrillSelection, pendingNavigationOpeningKey, storedDrillSelection, storedPrefsOpeningKey, type DrillSelection, type DrillSetupNavigation } from "../openings/drillSelection";
+import { normalize_fen } from "../utils/fen";
 import { lineageDrillSelection } from "../openings/lineageDrill";
 import {
   useCallback,
@@ -462,6 +463,9 @@ const ChessGame = ({ onOpenHistory }: ChessGameProps = {}) => {
   // ---- Drill state --------------------------------------------------
   const [isDrillMode, setIsDrillMode] = useState(false);
   const [drillSelection, setDrillSelection] = useState<DrillSelection | null>(null);
+  // Each incoming drill navigation replaces the open panel's selection draft,
+  // including a rejected one that leaves drillSelection null -> null.
+  const [drillSelectionEpoch, setDrillSelectionEpoch] = useState(0);
   // Always null on every panel open (g-09mu force-always): no saved pref or
   // store value pre-selects a strictness tier — the user must consciously pick
   // one each time. The committed cp lives in the game store, not here.
@@ -1541,6 +1545,7 @@ const ChessGame = ({ onOpenHistory }: ChessGameProps = {}) => {
   useEffect(() => {
     if (!incomingDrillSetup) return;
     setIsDrillMode(true);
+    setDrillSelectionEpoch((epoch) => epoch + 1);
     if (incomingDrillSelection) {
       setDrillSelection(incomingDrillSelection);
       setDrillPlayerColor(incomingDrillSetup.playerColor === "black" ? "black" : "white");
@@ -1548,10 +1553,19 @@ const ChessGame = ({ onOpenHistory }: ChessGameProps = {}) => {
       pendingDrillSetupRef.current = null;
     } else {
       setDrillSelection(null);
-      pendingDrillSetupRef.current = "openingKey" in incomingDrillSetup ? {
-        openingKey: incomingDrillSetup.openingKey,
-        playerColor: incomingDrillSetup.playerColor,
-      } : null;
+      // An explicit opening key or a legacy FEN-only target resolves through
+      // the registered roots. A rejected tree route leaves the selection unset
+      // and must not let sticky prefs restore automatic guidance instead.
+      const pendingKey = pendingNavigationOpeningKey(incomingDrillSetup);
+      if (pendingKey) {
+        pendingDrillSetupRef.current = {
+          openingKey: pendingKey,
+          playerColor: incomingDrillSetup.playerColor,
+        };
+      } else {
+        pendingDrillSetupRef.current = null;
+        skipStickyPrefillRef.current = true;
+      }
     }
 
     setShowStartOverlay(true);
@@ -1618,24 +1632,31 @@ const ChessGame = ({ onOpenHistory }: ChessGameProps = {}) => {
       // Don't seed a registered-root pending setup while an ad-hoc drill is the
       // active selection — its synthetic selection must not be overridden by the
       // roots-match effect.
-      if (prefs.openingKey && !pendingDrillSetupRef.current && !isCompleteDrillSelection(drillSelection)) {
+      const prefsOpeningKey = storedPrefsOpeningKey(prefs);
+      if (prefsOpeningKey && !pendingDrillSetupRef.current && !isCompleteDrillSelection(drillSelection)) {
         pendingDrillSetupRef.current = {
-          openingKey: prefs.openingKey,
+          openingKey: prefsOpeningKey,
           playerColor: prefs.playerColor ?? "random",
         };
       }
     } catch {
       // ignore corrupted storage
     }
-  }, [showStartOverlay, incomingDrillSelection, drillSelection]);
+    // incomingDrillSetup re-runs this while the overlay is already open, so a
+    // rejected navigation's skip guard is consumed instead of leaking.
+  }, [showStartOverlay, incomingDrillSetup, incomingDrillSelection, drillSelection]);
 
   // Match pending drill setup after openingFamilies loads
   useEffect(() => {
     if (incomingDrillSelection || isCompleteDrillSelection(drillSelection)) return;
     if (!openingFamilies || !pendingDrillSetupRef.current) return;
+    const pendingKey = pendingDrillSetupRef.current.openingKey;
+    // Registered keys are canonical 4-field FENs: normalize only the pending key
+    // (a legacy 6-field or non-canonical FEN), never each of the many roots.
+    const normalizedPendingKey = normalize_fen(pendingKey);
     const opening = openingFamilies
       .flatMap((f) => f.roots)
-      .find((r) => r.opening_key === pendingDrillSetupRef.current?.openingKey);
+      .find((r) => r.opening_key === pendingKey || r.opening_key === normalizedPendingKey);
     if (opening) {
       setDrillSelection({ opening, line: pendingDrillSetupRef.current.line ?? null, routeMode: pendingDrillSetupRef.current.routeMode ?? "auto" });
     }
@@ -2784,6 +2805,7 @@ const ChessGame = ({ onOpenHistory }: ChessGameProps = {}) => {
                 seedStrictnessCp={drillStrictnessCp}
                 seedColor={drillPlayerColor}
                 seedSelection={drillSelection}
+                seedSelectionEpoch={drillSelectionEpoch}
                 playerRating={playerRating}
                 isProvisional={isProvisional}
                 onStartPlay={handleStartPlay}

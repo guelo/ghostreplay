@@ -3,16 +3,26 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, within } from "../../../test/utils";
 import type { OpeningsTreeExplorerProps } from "../../OpeningsTreeExplorer";
 import type { OpeningRootItem } from "../../../utils/api";
+import type { OpeningsTreeActionTarget } from "../../OpeningsTreeExplorer";
+import {
+  A46_FEN,
+  CYCLIC_LINE,
+  NF3_D4_FEN,
+  NF3_D4_LINE,
+} from "../../../openings/__fixtures__/drillLines";
 
 const captureEventMock = vi.fn();
 let explorerProps: OpeningsTreeExplorerProps | null = null;
 
-const treeTarget = {
-  targetFen: "target-fen",
-  line: ["e2e4", "c7c5"],
-  displayName: "Sicilian Defense",
-  eco: "B20",
+// 1.Nf3 Nf6 2.d4 d5 reaches the D02 root by transposition.
+const treeTarget: OpeningsTreeActionTarget = {
+  targetFen: NF3_D4_FEN,
+  line: NF3_D4_LINE,
+  displayName: "Queen's Pawn Game: Symmetrical Variation",
+  eco: "D02",
 };
+// What the mocked explorer's expanded action confirms; tests may swap it.
+let confirmTarget: OpeningsTreeActionTarget = treeTarget;
 
 vi.mock("../../../analytics/posthog", () => ({
   captureEvent: (...args: unknown[]) => captureEventMock(...args),
@@ -40,7 +50,7 @@ vi.mock("../../OpeningsTreeExplorer", () => ({
         </button>
         <button
           type="button"
-          onClick={() => props.expandedAction?.onSelect(treeTarget)}
+          onClick={() => props.expandedAction?.onSelect(confirmTarget)}
         >
           {props.expandedAction?.label}
         </button>
@@ -145,6 +155,7 @@ describe("OpeningPicker", () => {
   beforeEach(() => {
     captureEventMock.mockReset();
     explorerProps = null;
+    confirmTarget = treeTarget;
     document.body.style.overflow = "";
   });
 
@@ -168,6 +179,7 @@ describe("OpeningPicker", () => {
     expect(onSelect).toHaveBeenCalledWith({
       opening: CARO_KANN,
       line: null,
+      routeMode: "auto",
     });
     expect(captureEventMock).toHaveBeenCalledWith(
       "drill_opening_selected",
@@ -189,6 +201,7 @@ describe("OpeningPicker", () => {
     expect(onSelect).toHaveBeenCalledWith({
       opening: CARO_KANN,
       line: null,
+      routeMode: "auto",
     });
   });
 
@@ -383,7 +396,7 @@ describe("OpeningPicker", () => {
       screen.getByRole("button", { name: "Use this opening" }),
     );
     expect(onSelect).toHaveBeenCalledWith(
-      expect.objectContaining({ line: treeTarget.line }),
+      expect.objectContaining({ line: treeTarget.line, routeMode: "prefer_line" }),
     );
     expect(captureEventMock).toHaveBeenLastCalledWith(
       "drill_opening_selected",
@@ -430,6 +443,7 @@ describe("OpeningPicker", () => {
         depth: treeTarget.line.length,
       },
       line: treeTarget.line,
+      routeMode: "prefer_line",
     });
     expect(onSelect.mock.calls[0]?.[0].line).not.toBe(treeTarget.line);
     expect(captureEventMock).toHaveBeenCalledWith(
@@ -443,6 +457,53 @@ describe("OpeningPicker", () => {
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("combobox")).toHaveFocus();
+  });
+
+  it("ignores an unconfirmable tree route without committing or closing", () => {
+    const { onSelect } = renderPicker();
+    for (const target of [
+      { ...treeTarget, line: [] },
+      { ...treeTarget, targetFen: A46_FEN, line: CYCLIC_LINE },
+      { ...treeTarget, targetFen: A46_FEN },
+    ]) {
+      confirmTarget = target;
+      openTree();
+      fireEvent.click(screen.getByRole("button", { name: "Use this opening" }));
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      act(() => fireEvent.keyDown(document, { key: "Escape" }));
+    }
+    expect(captureEventMock).not.toHaveBeenCalledWith(
+      "drill_opening_selected",
+      expect.anything(),
+    );
+  });
+
+  it("reopens Tree at the selected route, or at the opening when no route exists", () => {
+    const { rerender, props } = renderPicker({
+      selectedOpening: CARO_KANN,
+      selectedLine: [...NF3_D4_LINE],
+    });
+    openTree();
+    expect(explorerProps?.route).toEqual({
+      playerColor: "white",
+      moves: NF3_D4_LINE,
+      opening: null,
+    });
+    act(() => fireEvent.keyDown(document, { key: "Escape" }));
+
+    for (const selectedLine of [null, []]) {
+      rerender(
+        <OpeningPicker {...props} selectedOpening={CARO_KANN} selectedLine={selectedLine} />,
+      );
+      openTree();
+      expect(explorerProps?.route).toEqual({
+        playerColor: "white",
+        moves: [],
+        opening: CARO_KANN.opening_key,
+      });
+      act(() => fireEvent.keyDown(document, { key: "Escape" }));
+    }
   });
 
   it("traps focus within the Tree dialog", () => {
@@ -493,31 +554,75 @@ describe("OpeningPicker", () => {
 // Exercise the actual StartPanel -> picker boundary: only confirmation changes mode.
 import StartPanel from "./StartPanel";
 
-it("preserves preferred guidance through tentative Tree changes and cancel, then switches the same target to auto on confirmation", () => {
-  const opening = { opening_key: treeTarget.targetFen, opening_name: "Sicilian Defense", opening_family: "Sicilian", eco: "B20", depth: 1 };
+const D02_ROOT = {
+  opening_key: NF3_D4_FEN,
+  opening_name: "Queen's Pawn Game: Symmetrical Variation",
+  opening_family: "Queen's Pawn Game",
+  eco: "D02",
+  depth: 4,
+};
+
+function renderStartPanel(seedSelection: React.ComponentProps<typeof StartPanel>["seedSelection"]) {
   const onStartDrill = vi.fn();
   render(<StartPanel
     isDrillMode isStartingGame={false} startError={null}
     onClose={vi.fn()} onSwitchToPlayMode={vi.fn()} onSwitchToDrillMode={vi.fn()}
     maiaEloBins={[1000]} seedEngineElo={1000} seedStrictnessCp={25} seedColor="white"
-    seedSelection={{ opening, line: treeTarget.line, routeMode: "prefer_line" }}
+    seedSelection={seedSelection}
     playerRating={1200} isProvisional={false}
-    openingFamilies={[{ family_name: "Sicilian", roots: [opening] }]}
+    openingFamilies={[{ family_name: "Queen's Pawn Game", roots: [D02_ROOT] }]}
     isLoadingOpenings={false} onStartPlay={vi.fn()} onStartDrill={onStartDrill}
   />);
+  return onStartDrill;
+}
+
+const PREFERRED_NOTE = "Opponent follows the selected route when possible; other routes are allowed.";
+
+it("preserves preferred guidance through tentative Tree changes and cancel", () => {
+  const seedLine = ["d2d4", "d7d5", "g1f3", "g8f6"];
+  const onStartDrill = renderStartPanel({ opening: D02_ROOT, line: seedLine, routeMode: "prefer_line" });
   openTree();
   fireEvent.click(screen.getByRole("button", { name: "Explore e4" }));
   fireEvent.click(screen.getByRole("button", { name: "Adopt canonical line" }));
-  expect(screen.getByRole("note", { name: "Route guidance", hidden: true })).toHaveTextContent(/other routes are allowed/);
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Black" }));
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-  expect(screen.getByRole("note", { name: "Route guidance" })).toHaveTextContent(/other routes are allowed/);
+  expect(screen.getByRole("note", { name: "Route guidance" })).toHaveTextContent(PREFERRED_NOTE);
   fireEvent.click(screen.getByRole("button", { name: "Start Drill" }));
-  expect(onStartDrill).toHaveBeenLastCalledWith(expect.objectContaining({ selection: { opening, line: treeTarget.line, routeMode: "prefer_line" } }));
+  expect(onStartDrill).toHaveBeenLastCalledWith(expect.objectContaining({
+    selection: { opening: D02_ROOT, line: seedLine, routeMode: "prefer_line" },
+  }));
+});
+
+it("confirming a different Tree route to the same opening keeps preferred guidance on that route", () => {
+  const onStartDrill = renderStartPanel({ opening: D02_ROOT, line: ["d2d4", "d7d5", "g1f3", "g8f6"], routeMode: "prefer_line" });
   openTree();
   fireEvent.click(screen.getByRole("button", { name: "Use this opening" }));
-  expect(screen.getByRole("note", { name: "Route guidance" })).toHaveTextContent(/automatic/i);
+  expect(screen.getByRole("note", { name: "Route guidance" })).toHaveTextContent(PREFERRED_NOTE);
   fireEvent.click(screen.getByRole("button", { name: "Start Drill" }));
   expect(onStartDrill).toHaveBeenLastCalledWith(expect.objectContaining({ selection: {
-    opening: expect.objectContaining({ opening_key: opening.opening_key }), line: treeTarget.line, routeMode: "auto",
+    opening: expect.objectContaining({ opening_key: NF3_D4_FEN }), line: NF3_D4_LINE, routeMode: "prefer_line",
   } }));
+});
+
+it("switches an automatic List seed to preferred guidance on Tree confirmation", () => {
+  const onStartDrill = renderStartPanel({ opening: D02_ROOT, line: null, routeMode: "auto" });
+  expect(screen.getByRole("note", { name: "Route guidance" })).toHaveTextContent(/automatic/i);
+  openTree();
+  fireEvent.click(screen.getByRole("button", { name: "Use this opening" }));
+  expect(screen.getByRole("note", { name: "Route guidance" })).toHaveTextContent(PREFERRED_NOTE);
+  fireEvent.click(screen.getByRole("button", { name: "Start Drill" }));
+  expect(onStartDrill).toHaveBeenLastCalledWith(expect.objectContaining({ selection: {
+    opening: expect.objectContaining({ opening_key: NF3_D4_FEN }), line: NF3_D4_LINE, routeMode: "prefer_line",
+  } }));
+});
+
+it("confirming the same opening from List switches preferred guidance to automatic", () => {
+  const onStartDrill = renderStartPanel({ opening: D02_ROOT, line: [...NF3_D4_LINE], routeMode: "prefer_line" });
+  openList();
+  fireEvent.click(screen.getByRole("option", { name: /Symmetrical Variation/ }));
+  expect(screen.getByRole("note", { name: "Route guidance" })).toHaveTextContent(/automatic/i);
+  fireEvent.click(screen.getByRole("button", { name: "Start Drill" }));
+  expect(onStartDrill).toHaveBeenLastCalledWith(expect.objectContaining({
+    selection: { opening: D02_ROOT, line: null, routeMode: "auto" },
+  }));
 });

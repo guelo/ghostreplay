@@ -15,6 +15,10 @@ import OpeningsTreeExplorer, {
 } from "../../OpeningsTreeExplorer";
 import OpeningSideToggle from "../../OpeningSideToggle";
 import type { OpeningsTreeRoute } from "../../../hooks/useOpeningsTree";
+import {
+  treeDrillSelection,
+  type DrillSelection,
+} from "../../../openings/drillSelection";
 import type {
   OpeningPlayerColor,
   OpeningRootItem,
@@ -22,10 +26,8 @@ import type {
 
 type OpeningFamily = { family_name: string; roots: OpeningRootItem[] };
 
-export type OpeningPickerSelection = {
-  opening: OpeningRootItem;
-  line: string[] | null;
-};
+/** List picks carry automatic guidance; Tree picks prefer the tree route. */
+export type OpeningPickerSelection = DrillSelection;
 
 type OpeningPickerProps = {
   openingFamilies: OpeningFamily[] | null;
@@ -83,7 +85,7 @@ function initialTreeRoute(
   selectedOpening: OpeningRootItem | null,
   selectedLine: string[] | null,
 ): Omit<OpeningsTreeRoute, "playerColor"> {
-  if (selectedLine !== null) {
+  if (selectedLine && selectedLine.length > 0) {
     return {
       moves: [...selectedLine],
       opening: null,
@@ -152,23 +154,15 @@ function OpeningPickerTree({
 
   const confirm = useCallback(
     (target: OpeningsTreeActionTarget) => {
-      const line = [...target.line];
+      const selection = treeDrillSelection(target);
+      if (!selection) return;
       captureEvent("drill_opening_selected", {
         source: "tree",
-        opening_key: target.targetFen,
-        depth: line.length,
+        opening_key: selection.opening.opening_key,
+        depth: selection.opening.depth,
         player_color: route.playerColor,
       });
-      onConfirm({
-        opening: {
-          opening_key: target.targetFen,
-          opening_name: target.displayName ?? "Custom line",
-          opening_family: "",
-          eco: target.eco,
-          depth: line.length,
-        },
-        line,
-      });
+      onConfirm(selection);
     },
     [onConfirm, route.playerColor],
   );
@@ -373,7 +367,7 @@ const OpeningPicker = ({
         depth: root.depth,
         player_color: playerColor,
       });
-      onSelect({ opening: root, line: null });
+      onSelect({ opening: root, line: null, routeMode: "auto" });
       closePicker();
     },
     [closePicker, onSelect, playerColor],
@@ -566,7 +560,7 @@ const OpeningPicker = ({
                 <div className="opening-picker__tree-body">
                   <OpeningPickerTree
                     key={`${selectedOpening?.opening_key ?? ""}\u0000${
-                      selectedLine === null
+                      !selectedLine?.length
                         ? "<registered>"
                         : selectedLine.join("\u0000")
                     }`}

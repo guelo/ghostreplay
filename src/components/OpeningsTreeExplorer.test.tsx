@@ -32,6 +32,15 @@ vi.mock("react-chessboard", () => ({
 }));
 
 import OpeningsTreeExplorer from "./OpeningsTreeExplorer";
+import {
+  A46_FEN,
+  CYCLIC_LINE,
+  E4_FEN,
+  NF3_D4_FEN,
+  NF3_D4_LINE,
+  acyclicLine,
+  fenAfter,
+} from "../openings/__fixtures__/drillLines";
 
 const rootView: OpeningTreeNodeView = {
   ply: 0,
@@ -111,7 +120,7 @@ const deepView: TreeView = {
           key: "e2e4",
           view: moveView,
           uci: "e2e4",
-          childFen: "target-fen",
+          childFen: E4_FEN,
           isSelected: true,
           isExpanded: true,
           selectLine: ["e2e4"],
@@ -120,6 +129,49 @@ const deepView: TreeView = {
     },
   ],
 };
+
+/** A view whose single expanded card ends `line` at `childFen`. */
+function expandedLineView(line: string[], childFen: string): TreeView {
+  return {
+    selectionLine: line,
+    board: { fen: `${childFen} 0 1`, lastMove: null },
+    columns: [
+      {
+        kind: "root",
+        lineIndex: -1,
+        nodes: [
+          displayNode({ key: "root", view: rootView, isSelected: true }),
+        ],
+      },
+      {
+        kind: "moves",
+        lineIndex: line.length - 1,
+        nodes: [
+          displayNode({
+            key: line.join(","),
+            view: { ...moveView, ply: line.length, moveListSan: [] },
+            uci: line[line.length - 1],
+            childFen,
+            isSelected: true,
+            isExpanded: true,
+            selectLine: line,
+          }),
+        ],
+      },
+    ],
+  };
+}
+
+function renderWithAction(onAction = vi.fn()) {
+  render(
+    <OpeningsTreeExplorer
+      route={{ playerColor: "white", moves: [], opening: null }}
+      onSelectLine={vi.fn()}
+      expandedAction={{ label: "Use this opening", onSelect: onAction }}
+    />,
+  );
+  return onAction;
+}
 
 const rootOnlyView: TreeView = {
   selectionLine: [],
@@ -207,8 +259,69 @@ describe("OpeningsTreeExplorer", () => {
       screen.getByRole("button", { name: "Use this opening" }),
     );
     expect(onAction).toHaveBeenCalledWith({
-      targetFen: "target-fen",
+      targetFen: E4_FEN,
       line: ["e2e4"],
+      displayName: "King's Pawn Game",
+      eco: "B00",
+    });
+  });
+
+  it.each(["loading", "error"] as const)(
+    "disables a provisional cyclic route while the append is %s",
+    (appendStatus) => {
+      mocks.useOpeningsTree.mockReturnValue(
+        hookResult({
+          view: expandedLineView(CYCLIC_LINE, A46_FEN),
+          appendStatus,
+          isSettled: false,
+        }),
+      );
+      const onAction = renderWithAction();
+      const button = screen.getByRole("button", { name: "Use this opening" });
+      expect(button).toBeDisabled();
+      const reasonId = button.getAttribute("aria-describedby");
+      expect(reasonId).toBeTruthy();
+      expect(document.getElementById(reasonId as string)).toHaveTextContent(
+        /revisits a position/,
+      );
+      fireEvent.click(button);
+      expect(onAction).not.toHaveBeenCalled();
+    },
+  );
+
+  it("disables a provisional route past the drill length limit", () => {
+    const overlong = acyclicLine(81);
+    mocks.useOpeningsTree.mockReturnValue(
+      hookResult({
+        view: expandedLineView(overlong, fenAfter(overlong)),
+        appendStatus: "loading",
+        isSettled: false,
+      }),
+    );
+    renderWithAction();
+    const button = screen.getByRole("button", { name: "Use this opening" });
+    expect(button).toBeDisabled();
+    expect(
+      document.getElementById(button.getAttribute("aria-describedby") ?? ""),
+    ).toHaveTextContent(/too long/);
+  });
+
+  it("keeps a valid frontier route selectable when its append fails", () => {
+    mocks.useOpeningsTree.mockReturnValue(
+      hookResult({
+        view: expandedLineView(NF3_D4_LINE, NF3_D4_FEN),
+        appendStatus: "error",
+        isSettled: false,
+      }),
+    );
+    const onAction = renderWithAction();
+    const button = screen.getByRole("button", { name: "Use this opening" });
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAttribute("aria-describedby");
+    fireEvent.click(button);
+    expect(onAction).toHaveBeenCalledWith({
+      targetFen: NF3_D4_FEN,
+      line: NF3_D4_LINE,
       displayName: "King's Pawn Game",
       eco: "B00",
     });

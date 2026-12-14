@@ -84,7 +84,17 @@ describe("DrillSetupPanel", () => {
           opening_key: props.openingFamilies![0].roots[0].opening_key,
         }),
         line: null,
+        routeMode: "auto",
       }),
+    );
+  });
+
+  it("describes the route guidance for the selected mode", () => {
+    const { rerender } = render(<DrillSetupPanel {...makeProps()} routeMode="auto" />);
+    expect(screen.getByRole("note", { name: "Route guidance" })).toHaveTextContent("Automatic route guidance");
+    rerender(<DrillSetupPanel {...makeProps()} routeMode="prefer_line" />);
+    expect(screen.getByRole("note", { name: "Route guidance" })).toHaveTextContent(
+      "Opponent follows the selected route when possible; other routes are allowed.",
     );
   });
 

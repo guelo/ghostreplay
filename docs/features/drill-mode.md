@@ -32,9 +32,12 @@ transposition overlay additionally connects otherwise unrecorded move orders. If
 is unavailable, routing degrades to the base graph rather than failing the drill; ad-hoc targets
 keep their exact-line route in automatic mode.
 
-Played opening cards use **preferred route guidance** (`prefer_line`). The selected
-occurrence's actual prefix, replayed from the standard start, supplies the opponent's
-preferred continuation at each normalized position. Other routes remain valid when
+Played opening cards and opening-tree selections (Start Drill on `/openings` and
+"Use this opening" in the drill dialog's Tree picker) use **preferred route guidance**
+(`prefer_line`). The card occurrence's actual prefix, or the exact move route selected
+in the tree, replayed from the standard start, supplies the opponent's preferred
+continuation at each normalized position, even when that route is a transposition, a
+longer move order, or one a main-line tiebreak would not choose. Other routes remain valid when
 they can reach the target through the known graph, routing overlay, or the supplied
 line's legal edges. After an accepted deviation the opponent uses target-directed
 guidance; when play transposes back onto the saved route it resumes the preference,
@@ -42,10 +45,22 @@ regardless of the history or ply used to get there. Unknown routes still fail of
 this does not perform arbitrary forward chess search.
 
 An unavailable, illegal, overlong, nonstandard-start, repeated-position, or mismatched
-card prefix disables only its drill action, with an accessible explanation. Setup
-shows the guidance mode. Confirming a List or Tree picker selection selects automatic
-guidance, including when the target is unchanged; tentative exploration and cancel
-preserve the preference. Again, settings, and analysis return retain the accepted mode,
+card prefix disables only its drill action, with an accessible explanation. Tree
+actions apply the same client-side check (`validateDrillLine` in
+[drillSelection.ts](../../src/openings/drillSelection.ts), the twin of the server's
+`validate_drill_line`) to the expanded node's route: a provisional frontier click
+that repeats a position or exceeds 80 plies cannot be confirmed until the tree
+settles on a valid route, while a valid frontier card stays confirmable when loading
+its children fails. Every supplied route is checked before a live session is touched,
+preferred or strict (an off-book automatic drill). A route-free automatic selection
+resolves only through the registered openings, like a legacy FEN-only target. A
+navigation that mixes a selection, an opening key, and a tree target is rejected, as
+is malformed navigation state; malformed stored preferences are ignored. A rejected route never abandons a live
+drill, never falls back to automatic guidance or sticky setup preferences, and clears
+any opening already picked in an open setup panel. Setup shows the guidance mode.
+Confirming a List selection selects automatic guidance, including when the target is
+unchanged; confirming a Tree selection selects preferred guidance along the confirmed
+route; tentative exploration and cancel preserve the prior selection and mode. Again, settings, and analysis return retain the accepted mode,
 line, and full server opening metadata. Registry depth is independent of line length.
 
 Preference affects opponent selection only before the target. Player and opponent

@@ -4,6 +4,7 @@ import { Chess } from "chess.js";
 import { cleanup } from "@testing-library/react";
 import { render, screen, fireEvent, waitFor, act, within } from "../test/utils";
 import ChessGame from "./ChessGame";
+import { A46_FEN, CYCLIC_LINE, E4_C5_FEN, NF3_D4_FEN, NF3_D4_LINE, fenAfter } from "../openings/__fixtures__/drillLines";
 import { useGameStore } from "../stores/useGameStore";
 import { STARTING_FEN, MAIA_ELO_BINS, MAIA_BOT_NAMES } from "./chess-game/config";
 import { setMatchMedia } from "../test/setup";
@@ -3754,9 +3755,10 @@ describe("ChessGame characterization safeguards", () => {
   });
 
   it.each(["failure", "late success"])("preserves complete history selection over sticky prefs and roots %s", async (outcome) => {
+    const historyLine = ["c2c4", "e7e6", "b1c3", "g8f6", "d2d4", "d7d5"];
     const selection = {
-      opening: { opening_key: "history-target", opening_name: "History opening", opening_family: "History family", eco: "D30", depth: 2 },
-      line: ["c2c4", "e7e6", "b1c3", "g8f6", "d2d4", "d7d5"],
+      opening: { opening_key: fenAfter(historyLine), opening_name: "History opening", opening_family: "History family", eco: "D30", depth: 2 },
+      line: historyLine,
       routeMode: "prefer_line" as const,
     };
     localStorage.setItem("ghostreplay_drill_prefs", JSON.stringify({ openingKey: "sticky", playerColor: "white" }));
@@ -3779,7 +3781,7 @@ describe("ChessGame characterization safeguards", () => {
     expect(screen.getByRole("slider", { name: /fine-tune strictness/i })).toHaveValue("30");
     startDrillMock.mockResolvedValueOnce(makeDrillResponse({ ...selection.opening, route_mode: "prefer_line", player_color: "black" }));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^start drill$/i })); });
-    expect(startDrillMock).toHaveBeenLastCalledWith(expect.objectContaining({ opening_key: "history-target", line: selection.line, route_mode: "prefer_line", player_color: "black", strictness_cp: 30 }));
+    expect(startDrillMock).toHaveBeenLastCalledWith(expect.objectContaining({ opening_key: selection.opening.opening_key, line: selection.line, route_mode: "prefer_line", player_color: "black", strictness_cp: 30 }));
     expect(useGameStore.getState()).toMatchObject({ drillRouteMode: "prefer_line", drillLine: selection.line, drillOpeningMetadata: { opening_family: "History family", eco: "D30", depth: 2 } });
     localStorage.removeItem("ghostreplay_drill_prefs");
   });
@@ -3789,7 +3791,7 @@ describe("ChessGame characterization safeguards", () => {
     mockLocation = { pathname: "/play", state: { drillSetup: {
       playerColor: "black",
       selection: {
-        opening: { opening_key: "history-target", opening_name: "History opening", opening_family: "History family", eco: "D30", depth: 2 },
+        opening: { opening_key: fenAfter(["c2c4", "e7e6"]), opening_name: "History opening", opening_family: "History family", eco: "D30", depth: 2 },
         line: ["c2c4", "e7e6"], routeMode: "prefer_line",
       },
     } } };
@@ -3812,7 +3814,7 @@ describe("ChessGame characterization safeguards", () => {
 
   it("does not request an opponent move when preferred guidance is unsupported", async () => {
     mockLocation = { pathname: "/play", state: { drillSetup: { playerColor: "black", selection: {
-      opening: { opening_key: "history-target", opening_name: "History opening", opening_family: "History family", eco: "D30", depth: 2 },
+      opening: { opening_key: fenAfter(["c2c4", "e7e6"]), opening_name: "History opening", opening_family: "History family", eco: "D30", depth: 2 },
       line: ["c2c4", "e7e6"], routeMode: "prefer_line",
     } } } };
     getOpeningRootsMock.mockResolvedValue({ families: [] });
@@ -3835,7 +3837,7 @@ describe("ChessGame characterization safeguards", () => {
     mockLocation = {
       state: {
         drillSetup: {
-          targetFen: "target-fen",
+          targetFen: E4_C5_FEN,
           line: ["e2e4", "c7c5"],
           displayName: "Sicilian Defense",
           eco: null,
@@ -3859,7 +3861,7 @@ describe("ChessGame characterization safeguards", () => {
     expect(start).not.toBeDisabled();
 
     startDrillMock.mockResolvedValueOnce(
-      makeDrillResponse({ opening_key: "target-fen", opening_name: "Sicilian Defense" }),
+      makeDrillResponse({ opening_key: E4_C5_FEN, opening_name: "Sicilian Defense", route_mode: "prefer_line" }),
     );
     await act(async () => {
       fireEvent.click(start);
@@ -3867,8 +3869,8 @@ describe("ChessGame characterization safeguards", () => {
 
     await waitFor(() => {
       expect(startDrillMock).toHaveBeenCalledWith({
-      route_mode: "auto",
-        opening_key: "target-fen",
+      route_mode: "prefer_line",
+        opening_key: E4_C5_FEN,
         player_color: "white",
         engine_elo: expect.any(Number),
         strictness: expect.any(String),
@@ -3900,7 +3902,7 @@ describe("ChessGame characterization safeguards", () => {
     mockLocation = {
       state: {
         drillSetup: {
-          targetFen: "adhoc-fen",
+          targetFen: E4_C5_FEN,
           line: ["e2e4", "c7c5"],
           displayName: "Custom Najdorf",
           eco: null,
@@ -3942,6 +3944,192 @@ describe("ChessGame characterization safeguards", () => {
     // The committed draft line is null, so the seed scratch is cleared (the
     // durable store line is likewise null), preventing later resurrection.
     expect(useGameStore.getState().drillLine).toBeNull();
+  });
+
+  const D02_ROOT = { opening_key: NF3_D4_FEN, opening_name: "Queen's Pawn Game: Symmetrical Variation", opening_family: "Queen's Pawn Game", eco: "D02", depth: 4 };
+  const A46_ROOT = { opening_key: A46_FEN, opening_name: "Indian Defense: Knights Variation", opening_family: "Indian Defense", eco: "A46", depth: 3 };
+
+  it.each(["white", "black"] as const)("starts a transposed /openings tree route as preferred guidance over sticky prefs and late roots (%s)", async (playerColor) => {
+    localStorage.setItem("ghostreplay_drill_prefs", JSON.stringify({ openingKey: A46_FEN, playerColor: playerColor === "white" ? "black" : "white" }));
+    let resolveRoots!: (value: unknown) => void;
+    getOpeningRootsMock.mockImplementation(() => new Promise((resolve) => { resolveRoots = resolve; }));
+    mockLocation = { pathname: "/play", state: { drillSetup: {
+      targetFen: NF3_D4_FEN, line: [...NF3_D4_LINE], displayName: D02_ROOT.opening_name, eco: "D02", playerColor,
+    } } };
+    render(<ChessGame />);
+    await waitFor(() => expect(screen.getByRole("combobox")).toHaveTextContent("Symmetrical Variation"));
+    expect(screen.getByRole("button", { name: new RegExp(`^${playerColor}$`, "i") })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("note", { name: "Route guidance" })).toHaveTextContent("Opponent follows the selected route when possible");
+    await act(async () => { resolveRoots({ families: [{ family_name: "Indian Defense", roots: [A46_ROOT] }, { family_name: "Queen's Pawn Game", roots: [D02_ROOT] }] }); });
+    expect(screen.getByRole("combobox")).toHaveTextContent("Symmetrical Variation");
+
+    fireEvent.click(screen.getByRole("button", { name: /^standard$/i }));
+    startDrillMock.mockResolvedValueOnce(makeDrillResponse({ ...D02_ROOT, route_mode: "prefer_line", player_color: playerColor }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^start drill$/i })); });
+    expect(startDrillMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      opening_key: NF3_D4_FEN, line: NF3_D4_LINE, route_mode: "prefer_line", player_color: playerColor,
+    }));
+    expect(useGameStore.getState()).toMatchObject({
+      drillOpeningKey: NF3_D4_FEN, drillRouteMode: "prefer_line", drillLine: NF3_D4_LINE,
+      drillOpeningMetadata: { opening_family: "Queen's Pawn Game", eco: "D02", depth: 4 },
+    });
+  });
+
+  it("fails closed when the server does not honor a tree route's preferred guidance", async () => {
+    getOpeningRootsMock.mockRejectedValue(new Error("roots unavailable"));
+    mockLocation = { pathname: "/play", state: { drillSetup: { targetFen: NF3_D4_FEN, line: [...NF3_D4_LINE], playerColor: "black" } } };
+    startDrillMock.mockResolvedValueOnce(makeDrillResponse({ ...D02_ROOT, session_id: "stale-backend", route_mode: "auto" }));
+    abandonDrillMock.mockResolvedValueOnce({});
+    render(<ChessGame />);
+    fireEvent.click(await screen.findByRole("button", { name: /^standard$/i }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^start drill$/i })); });
+    expect(await screen.findByText(/cannot honor the selected route guidance/)).toBeInTheDocument();
+    expect(abandonDrillMock).toHaveBeenCalledWith("stale-backend", undefined);
+    expect(useGameStore.getState().isGameActive).toBe(false);
+    expect(getNextOpponentMoveMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["without a line", undefined],
+    ["with an empty line", [] as string[]],
+  ])("resolves a legacy FEN-only navigation %s through the registered roots", async (_label, line) => {
+    getOpeningRootsMock.mockResolvedValue({ families: [{ family_name: "Indian Defense", roots: [A46_ROOT] }] });
+    mockLocation = { pathname: "/play", state: { drillSetup: { targetFen: `${A46_FEN} 2 2`, ...(line ? { line } : {}), playerColor: "black" } } };
+    render(<ChessGame />);
+    await waitFor(() => expect(screen.getByRole("combobox")).toHaveTextContent("Knights Variation"));
+    expect(screen.getByRole("note", { name: "Route guidance" })).toHaveTextContent(/automatic/i);
+    fireEvent.click(screen.getByRole("button", { name: /^standard$/i }));
+    startDrillMock.mockResolvedValueOnce(makeDrillResponse({ ...A46_ROOT, player_color: "black" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^start drill$/i })); });
+    expect(startDrillMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      opening_key: A46_FEN, line: undefined, route_mode: "auto", player_color: "black",
+    }));
+  });
+
+  it("leaves an unregistered legacy FEN-only navigation unselected", async () => {
+    getOpeningRootsMock.mockResolvedValue({ families: [{ family_name: "Indian Defense", roots: [A46_ROOT] }] });
+    mockLocation = { pathname: "/play", state: { drillSetup: { targetFen: fenAfter(["h2h3"]), playerColor: "white" } } };
+    render(<ChessGame />);
+    await waitFor(() => expect(getOpeningRootsMock).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole("combobox")).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: /^standard$/i }));
+    expect(screen.getByRole("button", { name: /^start drill$/i })).toBeDisabled();
+    expect(startDrillMock).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("never restores sticky automatic guidance for a rejected tree route (live drill: %s)", async (liveDrill) => {
+    localStorage.setItem("ghostreplay_drill_prefs", JSON.stringify({ openingKey: A46_FEN, playerColor: "white" }));
+    getOpeningRootsMock.mockResolvedValue({ families: [{ family_name: "Indian Defense", roots: [A46_ROOT] }] });
+    if (liveDrill) {
+      useGameStore.setState({
+        sessionId: "live-drill", isGameActive: true, drillState: "active", drillOpeningKey: NF3_D4_FEN,
+        drillOpeningName: D02_ROOT.opening_name, drillOpeningMetadata: { opening_family: "Queen's Pawn Game", eco: "D02", depth: 4 },
+        drillLine: [...NF3_D4_LINE], drillRouteMode: "prefer_line", playerColor: "white",
+      });
+    }
+    // 4.Nf3 is a book edge into A46 that repeats ply 3: the tree never settles on it.
+    mockLocation = { pathname: "/play", state: { drillSetup: { targetFen: A46_FEN, line: [...CYCLIC_LINE], playerColor: "white" } } };
+    render(<ChessGame />);
+    await waitFor(() => expect(getOpeningRootsMock).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole("combobox")).not.toBeDisabled());
+    expect(screen.getByRole("combobox")).not.toHaveTextContent("Knights Variation");
+    fireEvent.click(screen.getByRole("button", { name: /^standard$/i }));
+    expect(screen.getByRole("button", { name: /^start drill$/i })).toBeDisabled();
+    expect(startDrillMock).not.toHaveBeenCalled();
+    expect(abandonDrillMock).not.toHaveBeenCalled();
+    if (liveDrill) {
+      expect(useGameStore.getState()).toMatchObject({ sessionId: "live-drill", isGameActive: true, drillState: "active" });
+    }
+  });
+
+  it("clears a locally picked opening when a rejected route arrives while setup is open", async () => {
+    getOpeningRootsMock.mockResolvedValue({ families: [{ family_name: "Indian Defense", roots: [A46_ROOT] }] });
+    // An unregistered FEN-only navigation opens setup with no selection.
+    mockLocation = { pathname: "/play", state: { drillSetup: { targetFen: fenAfter(["h2h3"]), playerColor: "white" } } };
+    const { rerender } = render(<ChessGame />);
+    await waitFor(() => expect(screen.getByRole("combobox")).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("combobox"));
+    fireEvent.click(await screen.findByRole("option", { name: /Knights Variation/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^standard$/i }));
+    expect(screen.getByRole("button", { name: /^start drill$/i })).not.toBeDisabled();
+
+    mockLocation = { pathname: "/play", state: { drillSetup: { targetFen: A46_FEN, line: [...CYCLIC_LINE], playerColor: "white" } } };
+    rerender(<ChessGame />);
+    await waitFor(() => expect(screen.getByRole("combobox")).not.toHaveTextContent("Knights Variation"));
+    expect(screen.getByRole("button", { name: /^start drill$/i })).toBeDisabled();
+    expect(startDrillMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an automatic selection without its line", { opening: A46_ROOT, routeMode: "auto" }],
+    ["an automatic selection with a cyclic line", { opening: A46_ROOT, line: [...CYCLIC_LINE], routeMode: "auto" }],
+    ["a selection without an opening", { line: null, routeMode: "auto" }],
+  ])("rejects %s from navigation without abandoning a live drill", async (_label, selection) => {
+    getOpeningRootsMock.mockResolvedValue({ families: [{ family_name: "Indian Defense", roots: [A46_ROOT] }] });
+    useGameStore.setState({
+      sessionId: "live-drill", isGameActive: true, drillState: "active", drillOpeningKey: NF3_D4_FEN,
+      drillOpeningName: D02_ROOT.opening_name, drillOpeningMetadata: { opening_family: "Queen's Pawn Game", eco: "D02", depth: 4 },
+      drillLine: [...NF3_D4_LINE], drillRouteMode: "prefer_line", playerColor: "white",
+    });
+    mockLocation = { pathname: "/play", state: { drillSetup: { selection, playerColor: "white" } } };
+    render(<ChessGame />);
+    await waitFor(() => expect(screen.getByRole("combobox")).not.toBeDisabled());
+    expect(screen.getByRole("combobox")).not.toHaveTextContent("Knights Variation");
+    fireEvent.click(screen.getByRole("button", { name: /^standard$/i }));
+    expect(screen.getByRole("button", { name: /^start drill$/i })).toBeDisabled();
+    expect(startDrillMock).not.toHaveBeenCalled();
+    expect(abandonDrillMock).not.toHaveBeenCalled();
+    expect(useGameStore.getState()).toMatchObject({ sessionId: "live-drill", isGameActive: true, drillState: "active" });
+  });
+
+  it.each([
+    ["an unregistered route-free automatic selection", { selection: { opening: { ...A46_ROOT, opening_key: fenAfter(["h2h3"]) }, line: null, routeMode: "auto" } }],
+    ["a rejected route alongside a legacy opening key", { targetFen: A46_FEN, line: [...CYCLIC_LINE], openingKey: A46_FEN }],
+  ])("leaves %s unselected without abandoning a live drill", async (_label, drillSetup) => {
+    getOpeningRootsMock.mockResolvedValue({ families: [{ family_name: "Indian Defense", roots: [A46_ROOT] }] });
+    useGameStore.setState({
+      sessionId: "live-drill", isGameActive: true, drillState: "active", drillOpeningKey: NF3_D4_FEN,
+      drillOpeningName: D02_ROOT.opening_name, drillOpeningMetadata: { opening_family: "Queen's Pawn Game", eco: "D02", depth: 4 },
+      drillLine: [...NF3_D4_LINE], drillRouteMode: "prefer_line", playerColor: "white",
+    });
+    mockLocation = { pathname: "/play", state: { drillSetup: { ...drillSetup, playerColor: "white" } } };
+    render(<ChessGame />);
+    await waitFor(() => expect(getOpeningRootsMock).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole("combobox")).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: /^standard$/i }));
+    expect(screen.getByRole("button", { name: /^start drill$/i })).toBeDisabled();
+    expect(startDrillMock).not.toHaveBeenCalled();
+    expect(abandonDrillMock).not.toHaveBeenCalled();
+    expect(useGameStore.getState()).toMatchObject({ sessionId: "live-drill", isGameActive: true, drillState: "active" });
+  });
+
+  it("resolves a route-free automatic selection through the registered roots", async () => {
+    getOpeningRootsMock.mockResolvedValue({ families: [{ family_name: "Indian Defense", roots: [A46_ROOT] }] });
+    mockLocation = { pathname: "/play", state: { drillSetup: {
+      selection: { opening: { ...A46_ROOT, opening_key: `${A46_FEN} 2 2`, opening_name: "Stale name" }, line: null, routeMode: "auto" },
+      playerColor: "black",
+    } } };
+    render(<ChessGame />);
+    await waitFor(() => expect(screen.getByRole("combobox")).toHaveTextContent("Knights Variation"));
+    expect(screen.getByRole("button", { name: /^black$/i })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: /^standard$/i }));
+    startDrillMock.mockResolvedValueOnce(makeDrillResponse({ ...A46_ROOT, player_color: "black" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^start drill$/i })); });
+    expect(startDrillMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      opening_key: A46_FEN, line: undefined, route_mode: "auto", player_color: "black",
+    }));
+  });
+
+  it("ignores a malformed saved opening key instead of crashing", async () => {
+    localStorage.setItem("ghostreplay_drill_prefs", JSON.stringify({ openingKey: 42, playerColor: "black" }));
+    getOpeningRootsMock.mockResolvedValue({ families: [{ family_name: "Indian Defense", roots: [A46_ROOT] }] });
+    render(<ChessGame />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^drill$/i })); });
+    await waitFor(() => expect(getOpeningRootsMock).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole("combobox")).not.toBeDisabled());
+    expect(screen.getByRole("combobox")).not.toHaveTextContent("Knights Variation");
+    expect(screen.getByRole("button", { name: /^black$/i })).toHaveAttribute("aria-pressed", "true");
+    localStorage.removeItem("ghostreplay_drill_prefs");
   });
 
   // Reaches the natural-end PostGameBanner ("Another drill") branch. Resigning is
@@ -6224,7 +6412,7 @@ describe("ChessGame opening lineage", () => {
     mockLocation = {
       state: {
         drillSetup: {
-          targetFen: "stale-ad-hoc-target",
+          targetFen: fenAfter(["d2d4", "d7d5"]),
           line: ["d2d4", "d7d5"],
           displayName: "Stale custom line",
           eco: null,
@@ -6236,8 +6424,8 @@ describe("ChessGame opening lineage", () => {
     startDrillMock
       .mockResolvedValueOnce({
         session_id: "session-mounted-drill",
-        opening_key: "stale-ad-hoc-target",
-        opening_family: "Custom line", eco: null, depth: 2,
+        opening_key: fenAfter(["d2d4", "d7d5"]),
+        opening_family: "Custom line", eco: null, depth: 2, route_mode: "prefer_line",
         drill_state: "active",
         opening_name: "Stale custom line",
         strictness_cp: 25,
@@ -6271,7 +6459,7 @@ describe("ChessGame opening lineage", () => {
     expect(startDrillMock).toHaveBeenCalledTimes(1);
     expect(startDrillMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        opening_key: "stale-ad-hoc-target",
+        opening_key: fenAfter(["d2d4", "d7d5"]),
         line: ["d2d4", "d7d5"],
       }),
     );
@@ -8366,7 +8554,7 @@ describe("ChessGame return to drill after analyze (g-65ve)", () => {
     useGameStore.setState({
       sessionId: "drill-1",
       isGameActive: false,
-      drillOpeningKey: "target-fen",
+      drillOpeningKey: E4_C5_FEN,
       drillLine: ["e2e4", "c7c5"],
       drillRouteMode: "prefer_line",
       drillOpeningMetadata: { opening_family: "Sicilian", eco: "B20", depth: 1 },
@@ -8394,13 +8582,13 @@ describe("ChessGame return to drill after analyze (g-65ve)", () => {
     unmount();
     setReturnMarker("drill-1");
     render(<ChessGame />);
-    startDrillMock.mockResolvedValueOnce({ session_id: "preferred-restart", move_line_revision: 0, opening_key: "target-fen", opening_name: "Sicilian Defense", opening_family: "Sicilian", eco: "B20", depth: 1, route_mode: "prefer_line", drill_state: "active", strictness_cp: 25 });
+    startDrillMock.mockResolvedValueOnce({ session_id: "preferred-restart", move_line_revision: 0, opening_key: E4_C5_FEN, opening_name: "Sicilian Defense", opening_family: "Sicilian", eco: "B20", depth: 1, route_mode: "prefer_line", drill_state: "active", strictness_cp: 25 });
     fireEvent.click(screen.getByRole("button", { name: /^again$/i }));
 
     await waitFor(() => {
       expect(startDrillMock).toHaveBeenCalledWith({
       route_mode: "prefer_line",
-        opening_key: "target-fen",
+        opening_key: E4_C5_FEN,
         player_color: "white",
         engine_elo: MAIA_ELO_BINS[0],
         strictness: "standard",

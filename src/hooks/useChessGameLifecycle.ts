@@ -37,6 +37,7 @@ import {
   fillUnresolvedTerminal,
 } from "../components/chess-game/domain/sessionUpload";
 import { STARTING_FEN } from "../components/chess-game/config";
+import { validateDrillLine } from "../openings/drillSelection";
 import type { RatingScores } from "../utils/api";
 
 // Upper bound on the final pre-terminal move upload (g-xanz). Keeps a hung or
@@ -1038,6 +1039,18 @@ export const useChessGameLifecycle = ({
       line?: string[];
       routeMode?: DrillRouteMode;
     }) => {
+      // Validate a supplied route before touching any live session: a line the
+      // server would reject (preferred, or strict off-book auto) must never
+      // abandon the drill or game in progress.
+      let validatedOpeningKey = options.openingKey;
+      if (options.routeMode === "prefer_line" || options.line?.length) {
+        const validation = validateDrillLine(options.line, options.openingKey);
+        if (!validation.ok) {
+          setStartError(validation.reason);
+          return null;
+        }
+        validatedOpeningKey = validation.targetFen;
+      }
       let clearedDepartingDrillCoordinator = false;
       try {
         setIsStartingGame(true);
@@ -1093,12 +1106,12 @@ export const useChessGameLifecycle = ({
         setResolvedReview(null);
 
         const response = await startDrill({
-          opening_key: options.openingKey,
+          opening_key: validatedOpeningKey,
           player_color: options.playerColor,
           engine_elo: options.engineElo,
           strictness: options.strictness,
           strictness_cp: options.strictnessCp,
-          line: options.line,
+          line: options.line?.length ? options.line : undefined,
           route_mode: options.routeMode ?? "auto",
         });
 

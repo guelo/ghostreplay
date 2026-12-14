@@ -1,7 +1,7 @@
 import { Chess } from "chess.js";
 import type { OpeningLineageItem } from "../utils/api";
 import { normalize_fen } from "../utils/fen";
-import type { DrillSelection } from "./drillSelection";
+import { MAX_DRILL_LINE_PLY, type DrillSelection } from "./drillSelection";
 
 type LineageDrillRoute = { line: string[]; reason: null } | { line: null; reason: string };
 
@@ -9,7 +9,7 @@ type LineageDrillRoute = { line: string[]; reason: null } | { line: null; reason
 export function lineageDrillRoute(item: OpeningLineageItem, startPly: number): LineageDrillRoute {
   if (startPly !== 1) return { line: null, reason: "This route must begin at the starting position." };
   if (!item.moves.length) return { line: null, reason: "This card has no played route." };
-  if (item.moves.length > 80) return { line: null, reason: "This route is too long to guide a drill." };
+  if (item.moves.length > MAX_DRILL_LINE_PLY) return { line: null, reason: "This route is too long to guide a drill." };
   const board = new Chess();
   const seen = new Set([normalize_fen(board.fen())]);
   const line: string[] = [];

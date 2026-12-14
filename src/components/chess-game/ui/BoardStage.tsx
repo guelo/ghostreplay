@@ -49,6 +49,9 @@ type BoardStageProps = {
   seedStrictnessCp: number | null;
   seedColor: "white" | "black";
   seedSelection: DrillSelection | null;
+  // Bumped by each incoming drill navigation, so the draft resets even when the
+  // seed value itself is unchanged (null -> null after a rejected route).
+  seedSelectionEpoch?: number;
   playerRating: number;
   isProvisional: boolean;
   onStartPlay: (side: "white" | "random" | "black", engineElo: number) => void;
@@ -119,6 +122,7 @@ const BoardStage = ({
   seedStrictnessCp,
   seedColor,
   seedSelection,
+  seedSelectionEpoch,
   playerRating,
   isProvisional,
   onStartPlay,
@@ -304,6 +308,7 @@ const BoardStage = ({
                 seedStrictnessCp={seedStrictnessCp}
                 seedColor={seedColor}
                 seedSelection={seedSelection}
+                seedSelectionEpoch={seedSelectionEpoch}
                 playerRating={playerRating}
                 isProvisional={isProvisional}
                 openingFamilies={openingFamilies ?? null}

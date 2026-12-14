@@ -38,6 +38,9 @@ type StartPanelProps = {
   seedStrictnessCp: number | null;
   seedColor: "white" | "black";
   seedSelection: DrillSelection | null;
+  // A changed epoch resyncs the selection draft even if seedSelection is the
+  // same value (a rejected navigation clears an already-null seed).
+  seedSelectionEpoch?: number;
 
   // For locally derived win/loss stakes.
   playerRating: number;
@@ -64,6 +67,7 @@ const StartPanel = ({
   seedStrictnessCp,
   seedColor,
   seedSelection,
+  seedSelectionEpoch = 0,
   playerRating,
   isProvisional,
   openingFamilies,
@@ -87,17 +91,20 @@ const StartPanel = ({
     strictnessCp: seedStrictnessCp,
     color: seedColor,
     selection: seedSelection,
+    selectionEpoch: seedSelectionEpoch,
   }));
   const eloChanged = previousSeeds.engineElo !== seedEngineElo;
   const strictnessChanged = previousSeeds.strictnessCp !== seedStrictnessCp;
   const colorChanged = previousSeeds.color !== seedColor;
-  const selectionChanged = previousSeeds.selection !== seedSelection;
+  const selectionChanged = previousSeeds.selection !== seedSelection
+    || previousSeeds.selectionEpoch !== seedSelectionEpoch;
   if (eloChanged || strictnessChanged || colorChanged || selectionChanged) {
     setPreviousSeeds({
       engineElo: seedEngineElo,
       strictnessCp: seedStrictnessCp,
       color: seedColor,
       selection: seedSelection,
+      selectionEpoch: seedSelectionEpoch,
     });
   }
   if (eloChanged) {
@@ -159,9 +166,7 @@ const StartPanel = ({
             isLoadingOpenings={isLoadingOpenings}
             isStarting={isStartingGame}
             startError={startError}
-            onSelectOpening={(selection) => {
-              setDraftSelection({ ...selection, routeMode: "auto" });
-            }}
+            onSelectOpening={setDraftSelection}
             onPlayerColorChange={setDraftColor}
             onStrictnessChange={setDraftStrictnessCp}
             onStartDrill={() => {

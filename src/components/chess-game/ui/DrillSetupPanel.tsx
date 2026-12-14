@@ -66,7 +66,7 @@ const DrillSetupPanel = ({
             />
             <p className="drill-route-guidance" role="note" aria-label="Route guidance">
               {routeMode === "prefer_line"
-                ? "Opponent follows this game’s route when possible; other routes are allowed."
+                ? "Opponent follows the selected route when possible; other routes are allowed."
                 : "Automatic route guidance"}
             </p>
           </div>

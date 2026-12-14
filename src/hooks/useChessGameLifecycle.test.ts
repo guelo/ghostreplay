@@ -1793,7 +1793,7 @@ describe("useChessGameLifecycle", () => {
 
     await act(async () => {
       await result.current.handleNewDrill({
-        openingKey: "target-fen",
+        openingKey: "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq c6 0 2",
         playerColor: "white",
         engineElo: 1000,
         strictness: "standard",
@@ -1802,10 +1802,11 @@ describe("useChessGameLifecycle", () => {
       });
     });
 
-    // The card's UCI line rides along so the backend can validate + persist it.
+    // The card's UCI line rides along so the backend can validate + persist it,
+    // keyed by the canonical position it reaches.
     expect(startDrillMock).toHaveBeenCalledWith({
       route_mode: "auto",
-      opening_key: "target-fen",
+      opening_key: "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -",
       player_color: "white",
       engine_elo: 1000,
       strictness: "standard",
@@ -2940,14 +2941,17 @@ describe("useChessGameLifecycle", () => {
 });
 
 describe("preferred drill session contract", () => {
-  const options = { openingKey: "submitted-fen", playerColor: "white" as const, engineElo: 1000, strictness: "standard" as const, strictnessCp: 25, routeMode: "prefer_line" as const, line: ["e2e4", "c7c5"] };
+  // 1.e4 c5 submitted with non-canonical castling order and move clocks; the
+  // start request carries the validated canonical 4-field FEN instead.
+  const SICILIAN_FEN = "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -";
+  const options = { openingKey: "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w qkQK - 0 2", playerColor: "white" as const, engineElo: 1000, strictness: "standard" as const, strictnessCp: 25, routeMode: "prefer_line" as const, line: ["e2e4", "c7c5"] };
   const response = { session_id: "preferred-session", move_line_revision: 0, drill_state: "active", opening_key: "canonical-fen", opening_name: "Sicilian Defense", opening_family: "Sicilian", eco: "B20", depth: 1, route_mode: "prefer_line" };
 
   it("retains response-owned metadata/mode and a copied line, then clears them on a normal start", async () => {
     const { result } = setup();
     startDrillMock.mockResolvedValueOnce(response);
     await act(async () => { await result.current.handleNewDrill(options); });
-    expect(startDrillMock).toHaveBeenLastCalledWith(expect.objectContaining({ route_mode: "prefer_line", line: options.line }));
+    expect(startDrillMock).toHaveBeenLastCalledWith(expect.objectContaining({ opening_key: SICILIAN_FEN, route_mode: "prefer_line", line: options.line }));
     const store = useGameStore.getState();
     expect(store).toMatchObject({ drillOpeningKey: "canonical-fen", drillOpeningName: "Sicilian Defense", drillOpeningMetadata: { opening_family: "Sicilian", eco: "B20", depth: 1 }, drillRouteMode: "prefer_line", drillLine: options.line });
     expect(store.drillLine).not.toBe(options.line);
@@ -2967,5 +2971,46 @@ describe("preferred drill session contract", () => {
     expect(setStartError).toHaveBeenCalledWith(expect.stringMatching(/cannot honor.*route guidance/));
     expect(coordinator.startSession).not.toHaveBeenCalled();
     expect(useGameStore.getState()).toMatchObject({ sessionId: "session-123", isGameActive: false, drillState: "abandoned", drillOpeningKey: "old", drillRouteMode: "prefer_line", drillOpeningMetadata: { opening_family: "Old", eco: "A00", depth: 4 } });
+  });
+
+  const A46_FEN = "rnbqkb1r/pppppppp/5n2/8/3P4/5N2/PPP1PPPP/RNBQKB1R b KQkq -";
+  const overlong = (() => {
+    const board = new Chess();
+    const seen = new Set([board.fen().split(" ").slice(0, 4).join(" ")]);
+    const line: string[] = [];
+    while (line.length < 81) {
+      const next = board.moves({ verbose: true }).find((move) => {
+        board.move(move);
+        const fen = board.fen().split(" ").slice(0, 4).join(" ");
+        const fresh = !seen.has(fen) && !board.isGameOver();
+        board.undo();
+        return fresh;
+      });
+      board.move(next!);
+      seen.add(board.fen().split(" ").slice(0, 4).join(" "));
+      line.push(next!.lan);
+    }
+    return { line, fen: board.fen() };
+  })();
+  const toPromotion = ["a2a4", "b7b5", "a4b5", "a7a6", "b5a6", "c8b7", "a6b7", "h7h6"];
+  it.each([
+    ["a cyclic route", ["g1f3", "g8f6", "d2d4", "f6g8", "f3g1", "g8f6", "g1f3"], A46_FEN],
+    ["an overlong route", overlong.line, overlong.fen],
+    ["a spurious promotion suffix", ["e2e4q"], "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -"],
+    ["a promotion without its piece", [...toPromotion, "b7a8"], "Q7/8/8/8/8/8/8/8 b - -"],
+    ["a mismatched target", ["e2e4", "c7c5"], A46_FEN],
+  ].flatMap(([label, line, openingKey]) => (["prefer_line", "auto"] as const).map(
+    (routeMode) => [label, routeMode, line, openingKey] as [string, "prefer_line" | "auto", string[], string],
+  )))("rejects %s (%s) before touching the live drill", async (_label, routeMode, line, openingKey) => {
+    const { result, coordinator, setStartError } = setup({ isGameActive: true, isRated: false });
+    useGameStore.setState({ drillOpeningKey: "old", drillOpeningName: "Old", drillOpeningMetadata: { opening_family: "Old", eco: "A00", depth: 4 }, drillLine: ["a2a4"], drillRouteMode: "prefer_line", drillState: "active" });
+    await act(async () => { expect(await result.current.handleNewDrill({ ...options, line, openingKey, routeMode })).toBeNull(); });
+    expect(setStartError).toHaveBeenCalledWith(expect.stringMatching(/route/i));
+    expect(abandonDrillMock).not.toHaveBeenCalled();
+    expect(endGameMock).not.toHaveBeenCalled();
+    expect(startDrillMock).not.toHaveBeenCalled();
+    expect(coordinator.clearSession).not.toHaveBeenCalled();
+    expect(coordinator.startSession).not.toHaveBeenCalled();
+    expect(useGameStore.getState()).toMatchObject({ sessionId: "session-123", isGameActive: true, drillState: "active", drillOpeningKey: "old" });
   });
 });

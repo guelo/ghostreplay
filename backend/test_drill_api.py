@@ -32,6 +32,7 @@ from app.opening_cache import (
 )
 from app.opening_graph import OpeningGraph, OpeningGraphNode, get_opening_graph
 from app.opening_roots import OpeningRoot, OpeningRoots, get_opening_roots
+from app.opening_densify import routing_view
 from app.opening_transposition_artifact import EMPTY_DENSIFIED_EDGES
 from app.terminal_row_reconcile import OUTCOME_PREFIX_MISMATCH
 from sql_capture import capture_statements, cursor_last_before_commit, no_cursor_bump
@@ -3226,3 +3227,221 @@ def test_malformed_saved_preference_yields_controlled_route_errors(client, auth_
     db_session.refresh(session)
     assert session.drill_state == 'active'
     assert session.drill_root_reached_ply is None
+
+
+# --- Opening-tree picks (g-y19de) -------------------------------------------
+# These run against the repository's real opening graph, roots, and routing
+# overlay: the transpositions and tiebreaks below exist only in that data.
+TREE_TRANSPOSITION = ['g1f3', 'g8f6', 'd2d4', 'd7d5']  # Queen's Pawn Game: Symmetrical Variation (D02)
+TREE_REENTRY = ['g1f3', 'd7d5', 'd2d4', 'g8f6', 'c2c4', 'e7e6']  # QGD: 3.Nf3 Nf6 (D30)
+
+
+def _fen_after(line: list[str]) -> str:
+    board = chess.Board()
+    for uci in line:
+        board.push_uci(uci)
+    return normalize_fen(board.fen())
+
+
+def _tree_pick(client, auth_headers, color: str, line: list[str]) -> str:
+    """The expanded tree card's target, exactly as the frontend confirms it."""
+    response = client.get('/api/openings/tree', headers=auth_headers(), params={
+        'player_color': color, 'move': line,
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body['canonical_line'] == line
+    column = body['columns'][len(line) - 1]
+    node = next(n for n in column['nodes'] if n['uci'] == column['selected_uci'])
+    assert node['child_fen'] == _fen_after(line)
+    return node['child_fen']
+
+
+def _tree_drill(client, auth_headers, target: str, line: list[str], color: str, mode: str) -> str:
+    payload = {
+        'opening_key': target, 'player_color': color, 'engine_elo': 1500,
+        'strictness': 'standard', 'route_mode': mode,
+    }
+    if mode == 'prefer_line':
+        payload['line'] = line
+    response = client.post('/api/drills/start', headers=auth_headers(), json=payload)
+    assert response.status_code == 201, response.text
+    assert response.json()['route_mode'] == mode
+    return response.json()['session_id']
+
+
+def _served(client, auth_headers, sid: str, moves: list[str]) -> str:
+    response = client.post('/api/game/next-opponent-move', headers=auth_headers(), json={
+        'session_id': sid, 'fen': _fen_after(moves), 'moves': moves,
+    })
+    assert response.status_code == 200, response.text
+    return response.json()['move']['uci']
+
+
+def _route_status(client, auth_headers, sid: str, moves: list[str]) -> str:
+    response = client.post(f'/api/drills/{sid}/route-check', headers=auth_headers(), json={
+        'current_fen': _fen_after(moves), 'current_ply': len(moves),
+        'previous_fen': _fen_after(moves[:-1]), 'played_uci': moves[-1],
+    })
+    assert response.status_code == 200, response.text
+    return response.json()['status']
+
+
+def test_tree_transposition_is_registered_with_authoritative_metadata(client, auth_headers):
+    target = _tree_pick(client, auth_headers, 'black', TREE_TRANSPOSITION)
+    response = client.post('/api/drills/start', headers=auth_headers(), json={
+        'opening_key': target, 'player_color': 'black', 'engine_elo': 1500,
+        'strictness': 'standard', 'route_mode': 'prefer_line', 'line': TREE_TRANSPOSITION,
+    })
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body['opening_key'] == target
+    assert body['eco'] == 'D02'
+    assert body['opening_name'] == "Queen's Pawn Game: Symmetrical Variation"
+
+
+def test_tree_transposition_preferred_as_black(client, auth_headers):
+    target = _tree_pick(client, auth_headers, 'black', TREE_TRANSPOSITION)
+    auto = _tree_drill(client, auth_headers, target, TREE_TRANSPOSITION, 'black', 'auto')
+    assert _served(client, auth_headers, auto, []) == 'd2d4'
+
+    preferred = _tree_drill(client, auth_headers, target, TREE_TRANSPOSITION, 'black', 'prefer_line')
+    assert _served(client, auth_headers, preferred, []) == 'g1f3'
+    assert _served(client, auth_headers, preferred, ['g1f3', 'g8f6']) == 'd2d4'
+
+    # An alternate known route stays valid; the opponent falls back to the target route.
+    deviating = _tree_drill(client, auth_headers, target, TREE_TRANSPOSITION, 'black', 'prefer_line')
+    assert _served(client, auth_headers, deviating, []) == 'g1f3'
+    assert _route_status(client, auth_headers, deviating, ['g1f3', 'd7d5']) == 'on_route'
+    assert _served(client, auth_headers, deviating, ['g1f3', 'd7d5']) == 'd2d4'
+
+
+def test_tree_transposition_preferred_as_white(client, auth_headers):
+    target = _tree_pick(client, auth_headers, 'white', TREE_TRANSPOSITION)
+    auto = _tree_drill(client, auth_headers, target, TREE_TRANSPOSITION, 'white', 'auto')
+    assert _served(client, auth_headers, auto, ['g1f3']) == 'd7d5'
+
+    preferred = _tree_drill(client, auth_headers, target, TREE_TRANSPOSITION, 'white', 'prefer_line')
+    assert _served(client, auth_headers, preferred, ['g1f3']) == 'g8f6'
+    assert _served(client, auth_headers, preferred, ['g1f3', 'g8f6', 'd2d4']) == 'd7d5'
+
+    deviating = _tree_drill(client, auth_headers, target, TREE_TRANSPOSITION, 'white', 'prefer_line')
+    assert _route_status(client, auth_headers, deviating, ['d2d4']) == 'on_route'
+    assert _served(client, auth_headers, deviating, ['d2d4']) == 'd7d5'
+
+
+def test_tree_route_preference_resumes_on_position_reentry(client, auth_headers):
+    target = _tree_pick(client, auth_headers, 'white', TREE_REENTRY)
+    reentry = ['d2d4', 'd7d5', 'g1f3']  # transposes to the saved position after 1.Nf3 d5 2.d4
+    served = {}
+    for mode in ('auto', 'prefer_line'):
+        sid = _tree_drill(client, auth_headers, target, TREE_REENTRY, 'white', mode)
+        assert _route_status(client, auth_headers, sid, ['d2d4']) == 'on_route'
+        assert _served(client, auth_headers, sid, ['d2d4']) == 'd7d5'
+        assert _route_status(client, auth_headers, sid, reentry) == 'on_route'
+        served[mode] = _served(client, auth_headers, sid, reentry)
+        if mode == 'prefer_line':
+            assert _route_status(client, auth_headers, sid, reentry + ['g8f6', 'c2c4']) == 'on_route'
+            assert _served(client, auth_headers, sid, reentry + ['g8f6', 'c2c4']) == 'e7e6'
+    assert served == {'auto': 'e7e6', 'prefer_line': 'g8f6'}
+
+
+TREE_IN_BOOK = ['g1f3', 'g8f6', 'e2e4', 'b8c6']  # in book, not a registered root; 1.e4 Nc6 2.Nf3 Nf6 is the auto route
+TREE_OFF_BOOK = TREE_TRANSPOSITION + ['h2h3', 'h7h6']  # off-book tail after the D02 ancestor
+
+
+def _arrive_by_opponent(client, auth_headers, sid: str, line: list[str]) -> None:
+    """The opponent serves the line's last ply; its decision confirms the root."""
+    served = client.post('/api/game/next-opponent-move', headers=auth_headers(), json={
+        'session_id': sid, 'fen': _fen_after(line[:-1]), 'moves': line[:-1],
+    })
+    assert served.status_code == 200, served.text
+    decision = served.json()
+    assert decision['move']['uci'] == line[-1]
+    assert decision['drill_route']['status'] == 'root_pending'
+    confirmed = client.post(f'/api/drills/{sid}/route-check', headers=auth_headers(), json={
+        'current_fen': _fen_after(line), 'current_ply': len(line), 'decision_id': decision['decision_id'],
+    })
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()['status'] == 'root_reached'
+    assert confirmed.json()['drill_root_reached_ply'] == len(line)
+
+
+def _post_root_reply(client, auth_headers, sid: str, moves: list[str], fallback):
+    with patch('app.opponent_move_controller.choose_move', return_value=fallback) as maia:
+        response = client.post('/api/game/next-opponent-move', headers=auth_headers(), json={
+            'session_id': sid, 'fen': _fen_after(moves), 'moves': moves,
+        })
+    assert response.status_code == 200, response.text
+    return response.json(), maia
+
+
+def test_tree_non_registered_in_book_target_prefers_the_tree_route(client, auth_headers):
+    from app.opponent_move_controller import ControllerMove
+
+    target = _tree_pick(client, auth_headers, 'white', TREE_IN_BOOK)
+    assert get_opening_roots().get_root(target) is None
+    response = client.post('/api/drills/start', headers=auth_headers(), json={
+        'opening_key': target, 'player_color': 'white', 'engine_elo': 1500,
+        'strictness': 'standard', 'route_mode': 'prefer_line', 'line': TREE_IN_BOOK,
+    })
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body['route_mode'] == 'prefer_line'
+    assert body['depth'] == len(TREE_IN_BOOK)
+    assert body['opening_name']
+
+    sid = body['session_id']
+    assert _served(client, auth_headers, sid, ['g1f3']) == 'g8f6'
+    assert _route_status(client, auth_headers, sid, ['g1f3', 'g8f6', 'e2e4']) == 'on_route'
+    _arrive_by_opponent(client, auth_headers, sid, TREE_IN_BOOK)
+
+    alternate = _tree_drill(client, auth_headers, target, TREE_IN_BOOK, 'white', 'prefer_line')
+    assert _route_status(client, auth_headers, alternate, ['e2e4']) == 'on_route'
+    assert _served(client, auth_headers, alternate, ['e2e4']) == 'b8c6'
+
+    # The target stays in the graph, so post-root play keeps structural guidance.
+    fallback = ControllerMove(uci='a7a6', san='a6', method='maia3_local')
+    reply, maia = _post_root_reply(client, auth_headers, sid, TREE_IN_BOOK + ['e4e5'], fallback)
+    maia.assert_not_called()
+    assert reply['mode'] == 'ghost'
+    assert reply['move']['uci'] == 'f6g4'
+
+
+def test_tree_off_book_target_follows_the_tail_then_plays_freely(client, auth_headers):
+    from app.opponent_move_controller import ControllerMove
+
+    target = _fen_after(TREE_OFF_BOOK)
+    assert not routing_view(get_opening_graph()).has_position(target)
+    response = client.post('/api/drills/start', headers=auth_headers(), json={
+        'opening_key': target, 'player_color': 'white', 'engine_elo': 1500,
+        'strictness': 'standard', 'route_mode': 'prefer_line', 'line': TREE_OFF_BOOK,
+    })
+    assert response.status_code == 201, response.text
+    assert response.json()['route_mode'] == 'prefer_line'
+    assert response.json()['opening_name']
+
+    sid = response.json()['session_id']
+    assert _served(client, auth_headers, sid, ['g1f3']) == 'g8f6'
+    assert _served(client, auth_headers, sid, TREE_OFF_BOOK[:3]) == 'd7d5'
+    assert _route_status(client, auth_headers, sid, TREE_OFF_BOOK[:5]) == 'on_route'
+    _arrive_by_opponent(client, auth_headers, sid, TREE_OFF_BOOK)
+
+    # A known route to the in-book ancestor is accepted; the off-book tail is still preferred.
+    alternate = _tree_drill(client, auth_headers, target, TREE_OFF_BOOK, 'white', 'prefer_line')
+    assert _route_status(client, auth_headers, alternate, ['d2d4']) == 'on_route'
+    assert _served(client, auth_headers, alternate, ['d2d4']) == 'd7d5'
+    assert _route_status(client, auth_headers, alternate, ['d2d4', 'd7d5', 'g1f3']) == 'on_route'
+    assert _served(client, auth_headers, alternate, ['d2d4', 'd7d5', 'g1f3']) == 'g8f6'
+    via_alternate = ['d2d4', 'd7d5', 'g1f3', 'g8f6', 'h2h3']
+    assert _route_status(client, auth_headers, alternate, via_alternate) == 'on_route'
+    assert _served(client, auth_headers, alternate, via_alternate) == 'h7h6'
+
+    unreachable = _tree_drill(client, auth_headers, target, TREE_OFF_BOOK, 'white', 'prefer_line')
+    assert _route_status(client, auth_headers, unreachable, ['a2a4']) == 'failed'
+
+    fallback = ControllerMove(uci='a7a6', san='a6', method='maia3_local')
+    reply, maia = _post_root_reply(client, auth_headers, sid, TREE_OFF_BOOK + ['e2e3'], fallback)
+    maia.assert_called_once()
+    assert reply['mode'] == 'engine'
+    assert reply['move']['uci'] == 'a7a6'

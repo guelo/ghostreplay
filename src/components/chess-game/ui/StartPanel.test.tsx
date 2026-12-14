@@ -13,10 +13,7 @@ vi.mock("./OpeningPicker", () => ({
   }: {
     openingFamilies: Array<{ roots: OpeningRootItem[] }> | null;
     playerColor: "white" | "black";
-    onSelect: (selection: {
-      opening: OpeningRootItem;
-      line: string[] | null;
-    }) => void;
+    onSelect: (selection: DrillSelection) => void;
     onPlayerColorChange: (color: "white" | "black") => void;
   }) => (
     <div>
@@ -27,7 +24,7 @@ vi.mock("./OpeningPicker", () => ({
       <button
         type="button"
         onClick={() =>
-          onSelect({ opening: openingFamilies![0].roots[0], line: null })
+          onSelect({ opening: openingFamilies![0].roots[0], line: null, routeMode: "auto" })
         }
       >
         Pick registered opening
@@ -44,6 +41,7 @@ vi.mock("./OpeningPicker", () => ({
               depth: 3,
             },
             line: ["e2e4", "c7c5", "g1f3"],
+            routeMode: "prefer_line",
           })
         }
       >
@@ -174,16 +172,20 @@ describe("StartPanel", () => {
     );
   });
 
-  it("preserves a confirmed Tree line through strictness choice and Start Drill", () => {
+  it("switches an automatic seed to the confirmed Tree route through strictness choice and Start Drill", () => {
     const props = {
       ...baseProps(),
       isDrillMode: true,
       seedSelection: { opening: registered, line: null, routeMode: "auto" as const },
     };
     render(<StartPanel {...props} />);
+    expect(screen.getByRole("note", { name: "Route guidance" })).toHaveTextContent(/automatic/i);
 
     fireEvent.click(
       screen.getByRole("button", { name: /pick deep tree opening/i }),
+    );
+    expect(screen.getByRole("note", { name: "Route guidance" })).toHaveTextContent(
+      "Opponent follows the selected route when possible; other routes are allowed.",
     );
     fireEvent.click(screen.getByRole("button", { name: /^standard$/i }));
     fireEvent.click(screen.getByRole("button", { name: /start drill/i }));
@@ -201,7 +203,7 @@ describe("StartPanel", () => {
         depth: 3,
       },
       line: ["e2e4", "c7c5", "g1f3"],
-      routeMode: "auto",
+      routeMode: "prefer_line",
       },
     });
   });

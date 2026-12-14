@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import {
   MemoryRouter,
@@ -14,6 +15,15 @@ import {
   useNavigate,
 } from "react-router-dom";
 import type { TreeColumn, TreeNode, TreeResponse } from "../utils/api";
+import {
+  A46_FEN,
+  CYCLIC_LINE,
+  E4_C5_FEN,
+  E4_FEN,
+  NF3_D4_FEN,
+  NF3_D4_LINE,
+  fenAfter,
+} from "../openings/__fixtures__/drillLines";
 
 const getOpeningTreeMock = vi.fn();
 const getOpeningTreeStatusMock = vi.fn();
@@ -155,7 +165,7 @@ const WHITE_E4 = tr({
     tc(
       0,
       [
-        tn({ uci: "e2e4", san: "e4", ply: 1, opening_score: 61 }),
+        tn({ uci: "e2e4", san: "e4", ply: 1, opening_score: 61, child_fen: E4_FEN }),
         tn({ uci: "d2d4", san: "d4", ply: 1, opening_score: 55 }),
       ],
       "e2e4",
@@ -200,7 +210,7 @@ const WHITE_SICILIAN = tr({
     tc(
       0,
       [
-        tn({ uci: "e2e4", san: "e4", ply: 1, opening_score: 61 }),
+        tn({ uci: "e2e4", san: "e4", ply: 1, opening_score: 61, child_fen: E4_FEN }),
         tn({ uci: "d2d4", san: "d4", ply: 1, opening_score: 55 }),
       ],
       "e2e4",
@@ -213,6 +223,7 @@ const WHITE_SICILIAN = tr({
           san: "c5",
           ply: 2,
           opening_score: 50,
+          child_fen: E4_C5_FEN,
           drill_opening_key: "sicilian-key",
         }),
         tn({ uci: "e7e5", san: "e5", ply: 2, opening_score: 52 }),
@@ -395,6 +406,40 @@ function squareStyles(): Record<string, React.CSSProperties> {
   return (
     (boardOptions.squareStyles as Record<string, React.CSSProperties>) ?? {}
   );
+}
+
+/** A settled response selecting `line`, with `frontier` as the next options. */
+function alongLine(line: string[], sans: string[], frontier: TreeNode[]): TreeResponse {
+  return tr({
+    canonical_line: [...line],
+    columns: [
+      ...line.map((uci, index) =>
+        tc(
+          index,
+          [
+            tn({
+              uci,
+              san: sans[index],
+              ply: index + 1,
+              child_fen: fenAfter(line.slice(0, index + 1)),
+            }),
+          ],
+          uci,
+        ),
+      ),
+      tc(line.length, frontier),
+    ],
+  });
+}
+
+/** Click a compact card in the frontier (last) column by its move. */
+function clickFrontierMove(san: string) {
+  const columns = screen.getAllByTestId("tree-column");
+  const frontier = columns[columns.length - 1];
+  const label = within(frontier)
+    .getAllByText(/\S/, { selector: ".tree-node-card__move-list-last" })
+    .find((el) => (el.textContent ?? "").replace(/^\d+\./, "") === san);
+  fireEvent.click((label as HTMLElement).closest("button") as HTMLButtonElement);
 }
 
 beforeEach(() => {
@@ -1097,13 +1142,73 @@ describe("OpeningsPage tree", () => {
     // backend validates the line and synthesizes metadata to match the card.
     expect(JSON.parse(probe.getAttribute("data-state") ?? "null")).toEqual({
       drillSetup: {
-        targetFen: "child",
+        targetFen: E4_C5_FEN,
         line: ["e2e4", "c7c5"],
         displayName: null,
         eco: null,
         playerColor: "white",
       },
     });
+  });
+
+  it("keeps a valid transposed frontier card drillable when its children fail to load", async () => {
+    getOpeningTreeMock.mockResolvedValueOnce(
+      alongLine(NF3_D4_LINE.slice(0, 3), ["Nf3", "Nf6", "d4"], [
+        tn({ uci: "d7d5", san: "d5", ply: 4, child_fen: NF3_D4_FEN }),
+      ]),
+    );
+    renderAt("/openings?color=white&move=g1f3&move=g8f6&move=d2d4");
+    await waitFor(() => expect(lineIndexes()).toEqual([-1, 0, 1, 2, 3]));
+
+    getOpeningTreeMock.mockRejectedValueOnce(new Error("append down"));
+    clickFrontierMove("d5");
+    expect(await screen.findByText("append down")).toBeInTheDocument();
+
+    const drillButton = screen.getByRole("button", { name: /start drill/i });
+    expect(drillButton).toBeEnabled();
+    fireEvent.click(drillButton);
+    expect(location()).toBe("/play");
+    expect(
+      JSON.parse(screen.getByTestId("route-location").getAttribute("data-state") ?? "null"),
+    ).toMatchObject({
+      drillSetup: { targetFen: NF3_D4_FEN, line: NF3_D4_LINE, playerColor: "white" },
+    });
+  });
+
+  it("blocks a provisional cyclic book edge until the backend truncates it", async () => {
+    const settledLine = CYCLIC_LINE.slice(0, 6);
+    const settled = alongLine(settledLine, ["Nf3", "Nf6", "d4", "Ng8", "Ng1", "Nf6"], [
+      tn({ uci: "g1f3", san: "Nf3", ply: 7, child_fen: A46_FEN }),
+    ]);
+    getOpeningTreeMock.mockResolvedValueOnce(settled);
+    renderAt(`/openings?color=white${settledLine.map((uci) => `&move=${uci}`).join("")}`);
+    await waitFor(() => expect(lineIndexes()).toHaveLength(8));
+    expect(screen.getByRole("button", { name: /start drill/i })).toBeEnabled();
+
+    // 4.Nf3 repeats the position after 2.d4: blocked while the append fails…
+    getOpeningTreeMock.mockRejectedValueOnce(new Error("append down"));
+    clickFrontierMove("Nf3");
+    expect(await screen.findByText("append down")).toBeInTheDocument();
+    const blocked = screen.getByRole("button", { name: /start drill/i });
+    expect(blocked).toBeDisabled();
+    expect(
+      document.getElementById(blocked.getAttribute("aria-describedby") ?? ""),
+    ).toHaveTextContent(/revisits a position/);
+    fireEvent.click(blocked);
+    expect(location()).not.toBe("/play");
+
+    // …and while the retry loads; the truncated response re-enables it.
+    const pending = deferred<TreeResponse>();
+    getOpeningTreeMock.mockReturnValueOnce(pending.promise);
+    getOpeningTreeMock.mockResolvedValue(settled);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByRole("button", { name: /start drill/i })).toBeDisabled();
+    await act(async () => {
+      pending.resolve(settled);
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /start drill/i })).toBeEnabled(),
+    );
   });
 
   it("omits Start Drill on the synthesized root card (no move selected)", async () => {

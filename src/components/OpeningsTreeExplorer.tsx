@@ -20,6 +20,10 @@ import {
 } from "../openings/treeView";
 import { useTreeConnectors } from "../openings/useTreeConnectors";
 import {
+  validateDrillLine,
+  type DrillLineValidation,
+} from "../openings/drillSelection";
+import {
   useOpeningsTree,
   type OpeningsTreeRoute,
 } from "../hooks/useOpeningsTree";
@@ -59,6 +63,8 @@ function TreeColumnView({
   registerSelectedNode,
   onSelect,
   expandedAction,
+  expandedLineValidation,
+  expandedActionReasonId,
 }: {
   column: DisplayColumn;
   columnIndex: number;
@@ -73,6 +79,10 @@ function TreeColumnView({
   registerSelectedNode: (idx: number, el: HTMLElement | null) => void;
   onSelect: (line: string[]) => void;
   expandedAction?: OpeningsTreeExplorerProps["expandedAction"];
+  // Route validity of the expanded node: a provisional frontier click (a cycle
+  // or an 81st ply the backend has not yet truncated) cannot guide a drill.
+  expandedLineValidation: DrillLineValidation | null;
+  expandedActionReasonId: string;
 }) {
   // The column hosting the expanded (deepest selected) card is the active one.
   const isActive = column.nodes.some((node) => node.isExpanded);
@@ -128,22 +138,46 @@ function TreeColumnView({
               // The synthesized root has no target FEN, so it never receives an
               // expanded action. Callers choose the label and behavior.
               footerAction={
-                node.childFen != null && expandedAction ? (
-                  <button
-                    type="button"
-                    className="tree-node-card__action-button"
-                    onClick={() =>
-                      expandedAction.onSelect({
-                        targetFen: node.childFen as string,
-                        line: node.selectLine,
-                        displayName: node.view.openingName,
-                        eco: node.view.eco,
-                      })
-                    }
-                  >
-                    {expandedAction.label}
-                  </button>
-                ) : undefined
+                node.childFen != null && expandedAction
+                  ? (() => {
+                      const canSelect = expandedLineValidation?.ok === true;
+                      const reason =
+                        expandedLineValidation && !expandedLineValidation.ok
+                          ? expandedLineValidation.reason
+                          : null;
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            className="tree-node-card__action-button"
+                            disabled={!canSelect}
+                            aria-describedby={
+                              reason ? expandedActionReasonId : undefined
+                            }
+                            onClick={() => {
+                              if (!canSelect) return;
+                              expandedAction.onSelect({
+                                targetFen: node.childFen as string,
+                                line: node.selectLine,
+                                displayName: node.view.openingName,
+                                eco: node.view.eco,
+                              });
+                            }}
+                          >
+                            {expandedAction.label}
+                          </button>
+                          {reason && (
+                            <p
+                              className="tree-node-card__action-reason"
+                              id={expandedActionReasonId}
+                            >
+                              {reason}
+                            </p>
+                          )}
+                        </>
+                      );
+                    })()
+                  : undefined
               }
             />
           ) : (
@@ -211,6 +245,7 @@ function OpeningsTreeExplorer({
   const instanceId = useId().replace(/:/g, "");
   const boardId = `openings-tree-board-${instanceId}`;
   const arrowMarkerId = `openings-tree-arrowhead-${instanceId}`;
+  const expandedActionReasonId = `${instanceId}-action-reason`;
   const selectedArrowMarkerId = `${arrowMarkerId}-selected`;
 
   const {
@@ -271,6 +306,22 @@ function OpeningsTreeExplorer({
 
   const columns = view?.columns ?? null;
   const selectionLine = useMemo(() => view?.selectionLine ?? [], [view]);
+  const expandedNode = useMemo(() => {
+    for (const column of columns ?? []) {
+      const node = column.nodes.find((candidate) => candidate.isExpanded);
+      if (node) return node;
+    }
+    return null;
+  }, [columns]);
+  // Pure client-side route validity, not isSettled: a valid frontier card stays
+  // drillable when fetching its children fails; an invalid one stays disabled.
+  const expandedLineValidation = useMemo(
+    () =>
+      expandedAction && expandedNode && expandedNode.childFen != null
+        ? validateDrillLine(expandedNode.selectLine, expandedNode.childFen)
+        : null,
+    [expandedAction, expandedNode],
+  );
   const columnCount = columns?.length ?? 0;
   // An off-tree board move is loading when the deepest rendered column has a
   // move selected at its ply (it's in the line) that is NOT among its nodes —
@@ -829,6 +880,8 @@ function OpeningsTreeExplorer({
                         registerSelectedNode={registerSelectedNode}
                         onSelect={selectLine}
                         expandedAction={expandedAction}
+                        expandedLineValidation={expandedLineValidation}
+                        expandedActionReasonId={expandedActionReasonId}
                       />
                     ))}
 
