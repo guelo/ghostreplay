@@ -90,6 +90,25 @@ Exit status:
 The old `select-release` spelling is deliberately rejected with a retirement message. It is
 not an alias.
 
+## Count frontier exposure
+
+`count_frontier_exposure.py` counts how much of a frozen cohort has the shape the
+frontier-credit candidates act on. It reads the artifact through the same load guard, prints
+three aggregates pooled over all pairs, computes no score and writes nothing:
+
+```bash
+cd backend
+source .venv/bin/activate
+python scripts/count_frontier_exposure.py --artifact /absolute/private/store/cohort.json
+```
+
+The printed output may be recorded in Beads; it is the one exception to the rule under
+[Candidate interpretation](#candidate-interpretation). The aggregates are sums over the cohort,
+so the pair with the most evidence dominates them. The weight shares are also printed with each
+pair counted equally; a wide gap between the two means the pooled figure mostly describes the
+largest pairs. They show how common the shape is, not how far a score
+moves; `sign_test_opening_score.py` measures that.
+
 ## Assess cutoff-cohort readiness
 
 The readiness command evaluates whether a current-model population is mature enough to begin
@@ -159,7 +178,9 @@ does not itself approve a cutoff or product change.
 
 Review the private result with the artifact/provenance pair and record the product decision in
 the normal change review. Never copy real scores, cohort operands, or grades derived from a
-real player into issue tracking, shell history, or this repository.
+real player into issue tracking, shell history, or this repository. The only exception is the
+pooled output of `count_frontier_exposure.py`, which holds structural counts and no scores; it
+may go into issue tracking.
 
 ## Tests and release-only benchmark
 
