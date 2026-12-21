@@ -12,8 +12,14 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from app.database_url import is_deploy_platform
+
 JWT_ALGORITHM = "HS256"
 DEFAULT_TOKEN_TTL = timedelta(days=7)
+# Local development only: it is public, so anyone can sign a token with it.
+DEV_JWT_SECRET = "dev-secret"
+# PyJWT's minimum HMAC key length for SHA-256.
+MIN_JWT_SECRET_BYTES = 32
 
 
 @dataclass(frozen=True)
@@ -44,7 +50,34 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 
 def get_jwt_secret() -> str:
-    return os.environ.get("JWT_SECRET", "dev-secret")
+    return os.environ.get("JWT_SECRET", DEV_JWT_SECRET)
+
+
+def _auth_bypass_enabled() -> bool:
+    return os.environ.get("AUTH_BYPASS", "").lower() == "true"
+
+
+def validate_auth_config() -> None:
+    """Refuse to start on a deploy platform with forgeable or bypassed auth.
+
+    Messages name the variable and never include its value.
+    """
+    if not is_deploy_platform():
+        return
+    if _auth_bypass_enabled():
+        raise RuntimeError("AUTH_BYPASS must not be enabled on a deploy platform.")
+    secret = os.environ.get("JWT_SECRET", "")
+    if not secret.strip():
+        raise RuntimeError("JWT_SECRET must be set on a deploy platform.")
+    if secret == DEV_JWT_SECRET:
+        raise RuntimeError(
+            "JWT_SECRET must not be the development default on a deploy platform."
+        )
+    if len(secret.encode("utf-8")) < MIN_JWT_SECRET_BYTES:
+        raise RuntimeError(
+            f"JWT_SECRET must be at least {MIN_JWT_SECRET_BYTES} bytes on a "
+            "deploy platform."
+        )
 
 
 def create_access_token(
@@ -106,7 +139,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         # TODO: remove this dev-only escape hatch once auth endpoints are live.
-        if os.environ.get("AUTH_BYPASS", "").lower() == "true":
+        if _auth_bypass_enabled():
             request.state.user = TokenPayload(
                 user_id=int(request.headers.get("X-User-Id", "1")),
                 username=request.headers.get("X-Username", "dev"),

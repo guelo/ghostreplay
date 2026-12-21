@@ -42,7 +42,7 @@ from app.session_activity import dispose_activity_engine
 from app.srs_write_telemetry import get_store as initialize_srs_telemetry
 from app.session_evidence_scheduler import get_evidence_scheduler
 from app.posthog_client import shutdown as posthog_shutdown
-from app.security import AuthMiddleware
+from app.security import AuthMiddleware, validate_auth_config
 from app.http_logging import HTTPLoggingMiddleware
 from app.logging_config import configure_logging
 
@@ -51,6 +51,9 @@ configure_logging()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # First: a deployment that would accept forged tokens must never serve.
+    validate_auth_config()
+
     # Reject a mistyped rollout setting before accepting traffic or starting workers.
     storage_format = default_storage_format()
     logging.getLogger(__name__).info(

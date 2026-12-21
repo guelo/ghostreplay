@@ -9,7 +9,7 @@ The root `render.yaml` defines:
 - `ghostreplay-api`: Python web service for the FastAPI backend.
 - `ghostreplay-db`: managed Render Postgres database.
 - `DATABASE_URL`: injected from the Render Postgres internal connection string.
-- `JWT_SECRET`: dashboard-provided secret. Reuse the current Railway value if existing user sessions should survive the cutover.
+- `JWT_SECRET`: dashboard-provided secret. Reuse the current Railway value if existing user sessions should survive the cutover. It must be at least 32 bytes and not the development default; otherwise the API refuses to start.
 
 The backend already accepts Render's `postgresql://...` database URL and normalizes it to `postgresql+psycopg://...` for SQLAlchemy.
 

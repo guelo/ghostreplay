@@ -468,7 +468,9 @@ there is no cross-tab branch merge protocol.
   [auth routes](backend/app/api/auth.py), and
   [token security](backend/app/security.py).
 - **Authorization and visibility.** FastAPI authorizes every account-scoped
-  game, target, review, history, and progress read or write. A saved game becomes
+  game, target, review, history, and progress read or write. On a deploy platform
+  the API refuses to start without a strong token-signing secret, or with the
+  development auth bypass enabled. A saved game becomes
   a history/review surface only when it meets the
   [session-visibility rule](backend/app/session_contracts.py).
 - **Evidence boundaries.** Reusable analysis is not assumed trustworthy merely
