@@ -741,28 +741,29 @@ OPPONENT_DECISION_RETENTION_ENABLED=1 OPPONENT_DECISION_RETENTION_SECONDS=604800
 Expected, and not a fault: **exit `1`**, because the remaining backlog still
 exceeds the 24-hour lag window; and `facts_deleted: 0`, because envelopes and
 facts share one run budget and the envelope pass runs first, so a 500-row budget
-is spent before the fact pass starts. What the run proves is that deletion is
+is spent before the fact pass starts. The row budget is checked between
+batches, so a run can exceed it by up to one batch, less a row: the 2026-12-21
+run with `--run-rows 500` deleted 550. What the run proves is that deletion is
 authorized, bounded and atomic. A missing or mistyped switch is a refusal
 (exit `2`), never a silent dry run.
 
 ### Scheduling it — the cleanup service
 
-A **new** Railway service in the same project, same repo and branch, same image
-and same primary database, running on a `0 * * * *` cron schedule. It is called
-the *cleanup service* throughout this runbook.
+A **new** Railway service in the same project, same repo and branch, and same
+primary database, running on a `0 * * * *` cron schedule. Its image is a separate
+build from the API's, without the Maia3 engine. It is called the *cleanup
+service* throughout this runbook.
 
-**Configure it in the service's settings.** New Railway services cannot use
-Config as Code, and this repo no longer has a `railway.toml`. This repo's
-`.railway/railway.ts` is a named partial that declares only the API service, so
-services it does not declare are left alone. The cleanup service can stay in the
-dashboard or be added to that file.
+**It is declared in `.railway/railway.ts` as `decision-cleanup`.** Change its
+settings there, then plan and apply as `AGENTS.md` describes; a push alone does
+not. Its variables are not managed by that file and are set on the service.
 
 What must be set on the service, and why each one:
 
 **Custom Start Command** — required, not optional:
 
 ```bash
-if [ -d backend ]; then cd backend; fi; /opt/venv/bin/python scripts/retain_opponent_decisions.py --apply
+/opt/venv/bin/python scripts/retain_opponent_decisions.py --apply
 ```
 
 Without an explicit start command nothing starts this job correctly. With root
@@ -781,17 +782,33 @@ to its retry count every hour and turn a refusal into a restart loop.
 **Healthcheck** none. A short-lived job has nothing to health-check.
 
 `/opt/venv/bin/python` rather than a bare `python`: the interpreter is the
-nixpacks venv, not a `python` on `PATH`. The `cd backend` guard covers both image
-layouts (nixpacks normally flattens `backend/` into `/app`); the script puts its
-own parent directory on `sys.path`, so it does not depend on the working
-directory for imports. Confirm the actual layout and the command that ran from
-the deployment logs.
+nixpacks venv, not a `python` on `PATH`. The relative script path relies on root
+directory `/backend`, as the API's start command does. Confirm the actual layout
+and the command that ran from the deployment logs.
 
-Variables **on this service**: `OPPONENT_DECISION_CLEANUP_ENABLED=1` and
-`OPPONENT_DECISION_CLEANUP_NOT_BEFORE=<recorded instant>` live here and nowhere
-else; all three shared switches — including `RETENTION_SECONDS`, or every run
-refuses — are *referenced*, not copied; and the database URL is the same
-variable reference the API service uses.
+Variables **on this service**, in this order:
+
+1. `NIXPACKS_INSTALL_CMD`, which pins the dependencies. The API's own copy is set
+   on the API service and is not inherited. This is that command without the
+   Maia3 packages:
+
+   ```
+   python -m venv --copies /opt/venv && /opt/venv/bin/python -m pip install -r requirements.txt -c requirements.production.constraints.txt
+   ```
+
+   Without it, the build installs `requirements.txt` unpinned, and permanent
+   deletions run on library versions nobody has tested.
+2. `OPPONENT_DECISION_CLEANUP_NOT_BEFORE=<recorded instant>`, which lives only
+   here; all three shared switches — including `RETENTION_SECONDS`, or every run
+   refuses — *referenced*, not copied; and the database URL, the same variable
+   reference the API service uses.
+3. Deploy, then read the build log of **that** deployment. The build made when
+   the service was created predates these variables and does not count. Confirm
+   the installed SQLAlchemy and psycopg versions match
+   `requirements.production.constraints.txt` (2.0.54 and 3.3.6 on 2026-12-21).
+4. `OPPONENT_DECISION_CLEANUP_ENABLED=1`, **last**, only here, and only after
+   step 3 passes. Until it is set and deployed, `--apply` cannot delete anything.
+   Check the resulting deployment's versions too if it rebuilt.
 
 Private networking can need a moment to initialize in a freshly started
 container — never an issue for a long-running API, occasionally one for a

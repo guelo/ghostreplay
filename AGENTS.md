@@ -32,7 +32,7 @@ If pytests fail due to temp dir, use TMPDIR=/Users/mvargas/src/ghostreplay/backe
 
 ## Railway Config
 
-The API service's build and deploy settings live in `.railway/railway.ts`. Railway does not read that file during deploys, so **a push does not change them**, and nothing detects drift. To check for drift:
+The build and deploy settings of the API service and the hourly `decision-cleanup` service live in `.railway/railway.ts`. Railway does not read that file during deploys, so **a push does not change them**, and nothing detects drift. To check for drift:
 
     npm install
     railway config plan --detailed-exit-code   # 0 clean, 2 changes pending
