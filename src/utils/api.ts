@@ -2,6 +2,7 @@
  * API client for Ghost Replay backend
  */
 import { captureEvent } from '../analytics/posthog'
+import { AUTH_STORAGE_KEYS } from '../contexts/authStorage'
 
 const isLocalHostname = (hostname: string): boolean =>
   hostname === 'localhost' || hostname === '127.0.0.1'
@@ -282,7 +283,7 @@ export const reportApiRequest = (params: {
  * Get headers for authenticated API requests, including JWT token if available.
  */
 const getAuthHeaders = (): Record<string, string> => {
-  const token = localStorage.getItem('ghost_replay_token')
+  const token = localStorage.getItem(AUTH_STORAGE_KEYS.token)
   return {
     'Content-Type': 'application/json',
     ...(token && { Authorization: `Bearer ${token}` }),

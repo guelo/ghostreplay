@@ -185,7 +185,7 @@ describe('startGame', () => {
   })
 
   it('includes JWT token in headers when available', async () => {
-    localStorage.setItem('ghost_replay_token', 'test-jwt-token')
+    localStorage.setItem('ghost_replay_token_v2', 'test-jwt-token')
     mockResponse({ session_id: 'sess-1', engine_elo: 1500 })
 
     await startGame()
@@ -725,7 +725,7 @@ describe('recordBlunder', () => {
   })
 
   it('sends auth headers', async () => {
-    localStorage.setItem('ghost_replay_token', 'jwt-123')
+    localStorage.setItem('ghost_replay_token_v2', 'jwt-123')
     mockResponse({ blunder_id: 1, position_id: 1, positions_created: 1, is_new: true })
 
     await recordBlunder('sess-1', '1. e4', 'fen', 'e4', 'd4', 50, -100)
@@ -1284,7 +1284,7 @@ describe('getStatsSummary', () => {
 describe('getStatsActivity', () => {
   beforeEach(() => {
     fetchMock.mockReset()
-    mockStore = { ghost_replay_token: 'activity-token' }
+    mockStore = { ghost_replay_token_v2: 'activity-token' }
   })
 
   it('sends an authenticated GET and returns the focused wire shape', async () => {
@@ -1386,7 +1386,7 @@ describe('getOpeningFamilyScores', () => {
   })
 
   it('includes auth headers', async () => {
-    localStorage.setItem('ghost_replay_token', 'opening-token')
+    localStorage.setItem('ghost_replay_token_v2', 'opening-token')
     mockResponse({
       player_color: 'black',
       families: [],

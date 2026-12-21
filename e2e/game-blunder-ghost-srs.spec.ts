@@ -35,7 +35,7 @@ const playMove = async (
 
 const getToken = async (page: Page): Promise<string> => {
   const token = await page.evaluate(() =>
-    localStorage.getItem("ghost_replay_token"),
+    localStorage.getItem("ghost_replay_token_v2"),
   );
   if (!token) {
     throw new Error("Expected auth token in localStorage");

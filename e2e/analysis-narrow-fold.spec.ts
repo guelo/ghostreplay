@@ -130,7 +130,7 @@ const openHistory = async (page: Page): Promise<void> => {
 const openGame = async (page: Page): Promise<void> => {
   await page.goto("/history");
   const token = await page.evaluate(() =>
-    localStorage.getItem("ghost_replay_token"),
+    localStorage.getItem("ghost_replay_token_v2"),
   );
   const res = await page.request.get(`${apiURL}/api/history?limit=1`, {
     headers: { Authorization: `Bearer ${token}` },

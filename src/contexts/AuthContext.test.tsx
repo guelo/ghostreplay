@@ -101,7 +101,7 @@ describe('AuthContext', () => {
       expect(screen.getByTestId('user-id')).toHaveTextContent('123')
       expect(screen.getByTestId('is-anonymous')).toHaveTextContent('true')
       expect(mockLocalStorage['ghost_replay_credentials']).toBeDefined()
-      expect(mockLocalStorage['ghost_replay_token']).toBe('mock-jwt-token')
+      expect(mockLocalStorage['ghost_replay_token_v2']).toBe('mock-jwt-token')
     })
   })
 
@@ -133,6 +133,50 @@ describe('AuthContext', () => {
       )
 
       expect(screen.getByTestId('user-id')).toHaveTextContent('123')
+    })
+
+    it('ignores a token under the pre-rotation key and logs in again', async () => {
+      const newToken = makeJwt({
+        sub: '42',
+        username: 'ghost_existing',
+        is_anonymous: true,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      })
+      mockLocalStorage['ghost_replay_token'] = makeJwt({
+        sub: '42',
+        username: 'ghost_existing',
+        is_anonymous: true,
+        exp: Math.floor(Date.now() / 1000) + 7200,
+      })
+      mockLocalStorage['ghost_replay_credentials'] = JSON.stringify({
+        username: 'ghost_existing',
+        password: 'existing-password-12345678',
+      })
+
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({ token: newToken, user_id: 42, username: 'ghost_existing' }),
+      })
+
+      render(
+        <AuthProvider>
+          <TestConsumer />
+        </AuthProvider>
+      )
+
+      await waitFor(() => {
+        expect(screen.getByTestId('loading')).toHaveTextContent('false')
+      })
+
+      // One call, to login: a register would have made a new account.
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      expect(mockFetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/auth/login'),
+        expect.objectContaining({ method: 'POST' })
+      )
+      expect(screen.getByTestId('user-id')).toHaveTextContent('42')
+      expect(mockLocalStorage['ghost_replay_token_v2']).toBe(newToken)
     })
 
     it('keeps credentials on transient server error', async () => {
@@ -240,7 +284,7 @@ describe('AuthContext', () => {
         is_anonymous: false,
         exp: Math.floor(Date.now() / 1000) + 3600,
       })
-      mockLocalStorage['ghost_replay_token'] = token
+      mockLocalStorage['ghost_replay_token_v2'] = token
 
       render(
         <AuthProvider>
@@ -266,7 +310,7 @@ describe('AuthContext', () => {
         is_anonymous: true,
         exp: Math.floor(Date.now() / 1000) + 3600,
       })
-      mockLocalStorage['ghost_replay_token'] = token
+      mockLocalStorage['ghost_replay_token_v2'] = token
 
       render(
         <AuthProvider>
@@ -290,7 +334,7 @@ describe('AuthContext', () => {
         is_anonymous: false,
         exp: Math.floor(Date.now() / 1000) - 60,
       })
-      mockLocalStorage['ghost_replay_token'] = expiredToken
+      mockLocalStorage['ghost_replay_token_v2'] = expiredToken
       mockLocalStorage['ghost_replay_credentials'] = JSON.stringify({
         username: 'claimed_user',
         password: 'my-secure-password-123',
@@ -317,7 +361,7 @@ describe('AuthContext', () => {
         expect.objectContaining({ method: 'POST' })
       )
       // Expired token should have been cleared
-      expect(mockLocalStorage['ghost_replay_token']).toBe('mock-jwt-token')
+      expect(mockLocalStorage['ghost_replay_token_v2']).toBe('mock-jwt-token')
     })
   })
 
@@ -458,7 +502,7 @@ describe('AuthContext', () => {
         is_anonymous: false,
         exp: Math.floor(Date.now() / 1000) + 3600,
       })
-      mockLocalStorage['ghost_replay_token'] = token
+      mockLocalStorage['ghost_replay_token_v2'] = token
 
       render(
         <AuthProvider>
@@ -555,7 +599,7 @@ describe('AuthContext', () => {
         is_anonymous: true,
         exp: Math.floor(Date.now() / 1000) + 3600,
       })
-      mockLocalStorage['ghost_replay_token'] = token
+      mockLocalStorage['ghost_replay_token_v2'] = token
 
       const { result } = renderHook(() => useAuth(), { wrapper: AuthProvider })
 

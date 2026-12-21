@@ -444,7 +444,7 @@ test.describe("game", () => {
     // is { games: [{ session_id }] } (see api.ts fetchHistory).
     await page.goto("/history");
     const token = await page.evaluate(() =>
-      localStorage.getItem("ghost_replay_token"),
+      localStorage.getItem("ghost_replay_token_v2"),
     );
     const historyRes = await page.request.get(
       `${apiURL}/api/history?limit=1`,

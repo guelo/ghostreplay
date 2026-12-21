@@ -1,6 +1,9 @@
 export const AUTH_STORAGE_KEYS = {
   credentials: 'ghost_replay_credentials',
-  token: 'ghost_replay_token',
+  // Renamed when the production signing key was rotated (g-api-jwt-secret).
+  // Tokens under the old key no longer verify, and ignoring them makes the
+  // browser log in again with its stored credentials.
+  token: 'ghost_replay_token_v2',
 } as const
 
 export const hasNoStoredAuthIdentity = (): boolean => {

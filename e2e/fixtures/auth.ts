@@ -59,7 +59,7 @@ export const test = base.extend<AuthFixtures>({
       const payload = (await response.json()) as { token: string }
       await page.addInitScript(
         ({ token, credentials }) => {
-          localStorage.setItem('ghost_replay_token', token)
+          localStorage.setItem('ghost_replay_token_v2', token)
           localStorage.setItem(
             'ghost_replay_credentials',
             JSON.stringify(credentials),
