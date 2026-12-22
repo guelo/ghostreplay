@@ -35,6 +35,8 @@ from app.opening_cache import evidence_derivation_fingerprint
 from app.opening_evidence import EdgeEvidence, EvidenceOverlay, NodeEvidence, PhaseSample
 from app.opening_graph import OpeningGraph, OpeningGraphNode
 from app.opening_rootcalc import (
+    FRONTIER_CREDIT_MODES,
+    READINESS_RAMP_MODES,
     CalcTelemetry,
     NodeDebug,
     RootCalcConfig,
@@ -471,6 +473,10 @@ _CELL_AXES = {
     "report_self_term",
     "branch_norm",
     "branch_share",
+    "frontier_credit",
+    "frontier_unprepared_credit",
+    "readiness_ramp",
+    "readiness_ramp_k",
 }
 
 
@@ -484,7 +490,8 @@ def _opponent_root_overlay():
     roots = _roots(_root(opp, "After e4"))
     overlay = EvidenceOverlay(1, "white")
     overlay.nodes[covered] = NodeEvidence(
-        fen=covered, quality_sum=4.0, quality_count=4, live_attempts=4
+        fen=covered, quality_sum=4.0, quality_count=4, live_attempts=4,
+        session_ids={"a", "b", "c", "d"},
     )
     return graph, overlay, roots, opp
 
@@ -531,6 +538,7 @@ class TestArmGrid:
             *cal.arm1_cells(),
             *cal.arm2_cells(),
             *cal.arm3_cells(),
+            *cal.arm4_cells(),
             cal.B1_CELL,
         }
         assert set(cells) == expected
@@ -657,9 +665,10 @@ class TestArmGrid:
         # Grid ORDER, not set iteration order -- the per-pair grids and fingerprint maps
         # are built from this, so it must not depend on PYTHONHASHSEED.
         assert list(sel) == [c for c in cal.build_arm_grid().cells if c in frozenset(sel)]
-        # ARM-3 is in the report grid and NOT on the selector path.
-        assert set(cal.arm3_cells()) <= set(cal.build_arm_grid().cells)
-        assert not (set(cal.arm3_cells()) & set(sel))
+        # ARM-3 and ARM-4 are in the report grid and NOT on the selector path.
+        report_only = {*cal.arm3_cells(), *cal.arm4_cells()}
+        assert report_only <= set(cal.build_arm_grid().cells)
+        assert not (report_only & set(sel))
 
     def test_selector_required_cells_refuses_to_silently_drop_a_release_cell(
         self, monkeypatch
@@ -711,6 +720,59 @@ class TestArmGrid:
         assert cal._opp_behavior_key(cal.arm3_cells()[1]) != cal._opp_behavior_key(
             cal.arm3_cells()[2]
         )
+
+    def test_grid_cell_canonicalizes_inert_frontier_axes(self):
+        # Same rule as branch_share: an axis nothing reads must not make a second cell.
+        plain = cal.GridCell(1.0, "gate", branch_norm="ratio")
+        companions = dataclasses.replace(
+            plain, frontier_unprepared_credit=0.5, readiness_ramp_k=2.0
+        )
+        assert companions == plain and cal._cfg_fp(companions) == cal._cfg_fp(plain)
+        # With the gate off every reply is credited in full: "neutral" and the ramp do
+        # nothing, but "unprepared_charged" still charges.
+        off = dataclasses.replace(plain, coverage_fold="off")
+        for inert in (
+            {"frontier_credit": "neutral"},
+            {"readiness_ramp": "sessions", "readiness_ramp_k": 2.0},
+        ):
+            assert dataclasses.replace(plain, **inert) != plain
+            assert dataclasses.replace(off, **inert) == off
+        charged = {"frontier_credit": "unprepared_charged", "frontier_unprepared_credit": 0.0}
+        assert dataclasses.replace(off, **charged) != off
+        # Under "sums" the axes are unsupported, not inert. Collapsing would score a
+        # different cell from the one asked for, so the config refuses it, gate or no gate.
+        for fold in ("gate", "off"):
+            for unsupported in (
+                {"frontier_credit": "neutral"},
+                {"readiness_ramp": "sessions", "readiness_ramp_k": 2.0},
+            ):
+                with pytest.raises(ValueError, match="branch_norm='ratio'"):
+                    cal.GridCell(1.0, fold, **unsupported).config
+
+    def test_arm4_crosses_every_frontier_credit_with_the_ramp(self):
+        arm4 = cal.arm4_cells()
+        grid = cal.build_arm_grid()
+        # The one point missing from the cross is its comparator, which arm 3 owns.
+        assert len(arm4) == len(set(arm4)) == 2 * len(cal.FRONTIER_CREDIT_GRID) - 1
+        assert cal.SM_V2_7_CANDIDATE_CELL not in arm4
+        assert {c.frontier_credit for c in arm4} == FRONTIER_CREDIT_MODES
+        assert {c.readiness_ramp for c in arm4} == READINESS_RAMP_MODES
+        for cell in arm4:
+            assert grid.roles_by_cell[cell] == ("arm4",)
+            assert cal._graded_for(cell, ()) == "selection"
+            # Nothing but the frontier axes separates it from the comparator.
+            assert dataclasses.replace(
+                cell, frontier_credit="charge", readiness_ramp="step"
+            ) == cal.SM_V2_7_CANDIDATE_CELL
+        # Each cell stays distinct wherever cells are keyed, fingerprinted or named.
+        cells = (cal.SM_V2_7_CANDIDATE_CELL, *arm4)
+        for identity in (
+            cal._cfg_fp,
+            cal._opp_behavior_key,
+            cal._user_behavior_key,
+            lambda cell: cal._cell_label({"cell": cal._cell_axes(cell)}),
+        ):
+            assert len({identity(cell) for cell in cells}) == len(cells)
 
     def test_role_wrapper_merged_label(self):
         # builder-only p=0 path (CLI rejects 0): ARM-2 at p=0 canonicalizes onto CURRENT
@@ -897,7 +959,7 @@ class TestGridReport:
         keys = original["deltas_vs_current"]["per_pair"][0]["keys"]
         assert keys and "current_score" in keys[0] and "delta" in keys[0]
 
-    def test_cohort_rows_six_axis_identity_unique(self):
+    def test_cohort_rows_full_axis_identity_unique(self):
         cells = cal.build_arm_grid().cells
         pair_grids = [self._pair_grid(cells)]
         report = cal.build_grid_report(cells, pair_grids, min_observations=0)
@@ -1093,7 +1155,7 @@ class TestDiagnostics:
         assert by_roles[("original",)]["graded_for"] == "none"
         assert by_roles[("current",)]["graded_for"] == "none"
         arm_rows = [r for r in diag["rows"] if r["graded_for"] == "selection"]
-        assert len(arm_rows) == 13  # 4 arm1 + 4 arm2 + 5 arm3
+        assert len(arm_rows) == 22  # 4 arm1 + 4 arm2 + 5 arm3 + 9 arm4
         assert not all(
             cal.grade_rank(cal.fixed_band(r["user_tp_score"])) >= cal.grade_rank("C")
             for r in arm_rows
@@ -1149,7 +1211,8 @@ class TestDiagnostics:
             r for r in diag["rows"] if r["graded_for"] == "selection" and r["applicable"]
         ]
         assert all(
-            r["roles"] in {("arm1",), ("arm2",), ("arm3",)} for r in selection
+            r["roles"] in {("arm1",), ("arm2",), ("arm3",), ("arm4",)}
+            for r in selection
         )
         b1 = next(r for r in diag["rows"] if r["roles"] == ("b1",))
         assert b1 not in selection
@@ -1170,12 +1233,15 @@ class TestDiagnostics:
                 "broad_guard_opp_score",
                 "deep_guard_opp_score",
                 "deep_guard_unprepared_tail_opp_score",
+                "mix_guard_opp_score",
+                "unprepared_guard_opp_score",
                 "specialist_pre_fold_quality",
             } <= set(row)
-        # ARM-1 (gate off) and ARM-3 (a traversal axis) are applicable on the opponent
+        # ARM-1 (gate off), ARM-3 and ARM-4 (traversal axes) are applicable on the opponent
         # turn; a scope="user" report fold and drop_user never reach opponent reports.
         assert all(by_roles_applicable[("arm1",)])
         assert all(by_roles_applicable[("arm3",)])
+        assert all(by_roles_applicable[("arm4",)])
         assert not any(by_roles_applicable[("arm2",)])
         assert not any(by_roles_applicable[("b1",)])
 
@@ -1280,6 +1346,79 @@ class TestDiagnostics:
             frontier_credit="unprepared_charged", frontier_unprepared_credit=0.0
         )
 
+    def test_unprepared_guard_scenario_has_one_tried_position_with_no_move(self):
+        """The topology self-check for _unprepared_guard_scenario, through the scorer."""
+        graph, overlay, roots, target = cal._unprepared_guard_scenario()
+        calc = _SharedCalculator(
+            "white", graph, overlay, roots,
+            cal.SM_V2_7_CANDIDATE_CELL.config, cal.SYNTHETIC_AS_OF,
+        )
+        charged = [
+            fen
+            for fen in calc._score_reachable(_normalized(target))
+            if calc._is_user_turn(fen)
+            and not calc._get_weights(fen)
+            and calc._book_continues(fen)
+        ]
+        assert len(charged) == 1
+        # Tried, so the gate above lets its score through. An untried one scores zero there
+        # under every candidate, which is why the deep guard's tail is blind to the charge.
+        assert calc._subtree_passes_readiness_gate(charged[0])
+
+    def test_every_arm4_cell_moves_a_guard_scenario_the_expected_way(self):
+        """No arm-4 cell is invisible, each compared ONE axis apart.
+
+        Visible is not the same as failable. Without the ramp, no arm-4 cell lowers a GRADED
+        score: "neutral" only raises one and "unprepared_charged" moves only a reported one.
+        """
+        def step(cell):
+            return dataclasses.replace(cell, readiness_ramp="step")
+
+        def charge(cell):
+            return dataclasses.replace(cell, frontier_credit="charge")
+
+        mix, unprepared = cal.run_mix_guard_diagnostic, cal.run_unprepared_guard_diagnostic
+        for cell in cal.arm4_cells():
+            if cell.frontier_credit == "neutral":
+                assert mix(cell) > mix(charge(cell)) + 1.0
+            if cell.frontier_credit == "unprepared_charged":
+                assert unprepared(cell) < unprepared(charge(cell)) - 0.05
+                # The mix guard cannot see this one, so it needs the other scenario.
+                assert mix(cell) == mix(charge(cell))
+            if cell.readiness_ramp == "sessions":
+                assert mix(cell) < mix(step(cell))
+                assert unprepared(cell) < unprepared(step(cell)) - 0.5
+        # The lower the credit, the bigger the charge.
+        by_credit = {
+            c.frontier_unprepared_credit: unprepared(c)
+            for c in cal.arm4_cells()
+            if c.frontier_credit == "unprepared_charged" and c.readiness_ramp == "step"
+        }
+        assert by_credit[0.0] < by_credit[0.5] < by_credit[0.9]
+
+    def test_mix_guard_fires_on_the_high_lambdas(self):
+        """MEASURED: the mix guard fires on arm 3's two highest lambdas under "charge" only.
+
+        Under "neutral" the same two cells pass, so neither failure can be read apart from
+        the frontier-credit decision. No arm-4 cell fires: they sit at the inherited share.
+        """
+        diag = cal.run_opponent_guard_diagnostic(cal.build_arm_grid())
+        reference = diag["reference"]["mix_guard_opp_score"]
+        fired = [
+            r["cell"]["branch_share"]
+            for r in cal._selection_rows(diag["rows"])
+            if cal._opp_guard_fires(r["mix_guard_opp_score"], reference)
+        ]
+        assert fired == [3.0 / 4.0, 4.0 / 5.0]
+
+        for share in fired:
+            neutral = dataclasses.replace(
+                cal.SM_V2_7_CANDIDATE_CELL, branch_share=share, frontier_credit="neutral"
+            )
+            assert not cal._opp_guard_fires(
+                cal.run_mix_guard_diagnostic(neutral), reference
+            )
+
     def test_deep_guard_non_vacuity_is_asserted_one_axis_apart(self):
         """The arm-3 inherited-share cell and SM_V2_6_DEFAULT_CELL differ in
         branch_norm and NOTHING else, so a difference between them is the
@@ -1335,21 +1474,20 @@ class TestDiagnostics:
         reference_tail = diag["reference"]["deep_guard_unprepared_tail_opp_score"]
         assert not any(cal._opp_guard_fires(tail, reference_tail) for tail in tails)
         assert min(tails) < reference_tail < max(tails)
-        # The aggregate's only failure remains ARM-1's leak (see the test below).
+        # ARM-1's leak alone fails the aggregate (see the test below), and so does the mix
+        # guard on the two highest lambdas (see test_mix_guard_fires_on_the_high_lambdas).
         assert diag["passed"] is False
 
     def test_the_unprepared_tail_operand_never_reaches_the_guard(self, monkeypatch):
         """The tail row measures the frontier-expansion drag that g-ratio-frontier-drag
-        exists to decide. It must be REPORTED and never graded, and the only honest way
-        to pin that is to watch every value the guard predicate is asked about.
+        exists to decide, and the unprepared guard measures the same kind of charge. Both
+        must be REPORTED and never graded, and the only honest way to pin that is to
+        watch every value the guard predicate is asked about.
 
-        Graded on the grid with the ARM-1 cells REMOVED, and that is what makes the
-        watch exhaustive rather than decorative. On the FULL grid the aggregate's
-        ``all(...)`` short-circuits on the first ARM-1 row -- its leak guard fires --
-        after exactly 2 predicate calls against 9 graded rows, and no arm-3 row is ever
-        reached: a tail check added to arm 3 would sail straight through a spy run
-        there. With ARM-1 gone nothing fires, the generator is consumed to the end, and
-        every graded operand of every remaining row passes under the spy.
+        Two things keep the watch exhaustive. The aggregate stops at the first guard that
+        fires, so any row after it would go unwatched: the ARM-1 cells, whose LEAK guard
+        fires, are removed, and the spy answers False, because the mix guard fires on two
+        arm-3 cells. What is under test is which operands get asked about, not the verdict.
         """
         full = cal.build_arm_grid()
         arm1 = set(cal.arm1_cells())
@@ -1360,33 +1498,33 @@ class TestDiagnostics:
             },
         )
         seen: list[float] = []
-        real = cal._opp_guard_fires
 
         def spy(measured, reference):
             seen.append(measured)
-            return real(measured, reference)
+            return False
 
         monkeypatch.setattr(cal, "_opp_guard_fires", spy)
         diag = cal.run_opponent_guard_diagnostic(grid)
-        # Nothing fires on this grid, so `all(...)` ran to exhaustion. This assertion is
-        # load-bearing: it is what rules out a silent return to the short-circuit that
-        # makes the watch below vacuous.
+        # Load-bearing: True means no guard stopped the aggregate, the leak guard included,
+        # so every graded row was watched to the end.
         assert diag["passed"] is True
         graded_rows = cal._selection_rows(diag["rows"])
         # ARM-2 and B1 share CURRENT's _opp_behavior_key, so with ARM-1 removed the
-        # graded set is exactly ARM-3 -- the rows the tail operand rides on.
-        assert {r["roles"] for r in graded_rows} == {("arm3",)}
-        assert len(graded_rows) == len(cal.arm3_cells())
-        # TWO calls per graded row and no more: the broad operand and the deep one.
-        # A third check on any row -- the tail among them -- breaks this count.
-        assert len(seen) == 2 * len(graded_rows)
-        tails = {r["deep_guard_unprepared_tail_opp_score"] for r in graded_rows}
-        deep = {r["deep_guard_opp_score"] for r in graded_rows}
-        broad = {r["broad_guard_opp_score"] for r in graded_rows}
-        # EVERY value the predicate was asked about is a graded operand (equality now,
-        # not a subset), and no tail value is among them.
-        assert set(seen) == (deep | broad)
-        assert tails and not (tails & set(seen))
+        # graded set is exactly the arms that sweep a traversal axis.
+        assert {r["roles"] for r in graded_rows} == {("arm3",), ("arm4",)}
+        assert len(graded_rows) == len(cal.arm3_cells()) + len(cal.arm4_cells())
+        # Exactly the broad, deep and mix operands of each row, in row order: one more
+        # check on any row, or a reported operand in place of a graded one, breaks this.
+        graded = ("broad_guard_opp_score", "deep_guard_opp_score", "mix_guard_opp_score")
+        assert seen == [r[name] for r in graded_rows for name in graded]
+        reported = {
+            r[name]
+            for r in graded_rows
+            for name in (
+                "deep_guard_unprepared_tail_opp_score", "unprepared_guard_opp_score"
+            )
+        }
+        assert reported and not (reported & set(seen))
 
     def test_leak_operand_unmasked(self):
         # ARM-1's ungated pre_fold_quality is STRICTLY GREATER than its reported opp
@@ -1427,11 +1565,11 @@ class TestDiagnostics:
         assert ref_rows[2]["thin_score"] == pytest.approx(0.0)
         assert ref_rows[2]["reviewed_score"] > 0.0
         assert ref_rows[1]["thin_score"] == pytest.approx(ref_rows[1]["reviewed_score"])
-        # cliff rows carry the new eight-axis cell identity
+        # cliff rows carry the full cell identity
         assert set(diag["rows"][0]["cell"].keys()) == _CELL_AXES
 
     def test_cliff_rows_cell_axes_match_effective_threshold(self):
-        # The serialized eight-axis identity must reflect the threshold actually scored,
+        # The serialized identity must reflect the threshold actually scored,
         # not the base cell's threshold (else a threshold-2 row's cell says threshold 1).
         diag = cal.run_cliff_diagnostic(cal.build_arm_grid())
         seen_thresholds = set()
@@ -1456,7 +1594,7 @@ class TestDiagnostics:
 
     def test_diagnostic_rows_json_primitive_no_default_str(self):
         # Every user14/opponent_guard row json.dumps WITHOUT default=str (a stray
-        # dataclass/datetime would raise), row["cell"] is an eight-axis dict, and the
+        # dataclass/datetime would raise), row["cell"] is the full axis dict, and the
         # NAMED *_pre_fold_quality operands are float-or-None with no generic key.
         diag = cal.run_diagnostics(cal.build_arm_grid())
         checks = {
@@ -3710,12 +3848,12 @@ class TestBuildSelectionInputs:
     def test_scores_required_cells_and_diagnostics_over_required_plus_demo(self, tmp_path):
         graph, roots, ap, pp, _as_of, prov = _bsi_artifact(tmp_path)
         si = cal._build_selection_inputs(ap, provenance_path=pp, graph=graph, roots=roots)
-        # The SELECTOR's set, not the reporting grid: the grid also carries ARM-3, which
-        # no release arm claims, and _check_required_cells demands exact equality.
+        # The SELECTOR's set, not the reporting grid: the grid also carries ARM-3 and
+        # ARM-4, which no release arm claims, and _check_required_cells demands exact equality.
         required = set(cal.selector_required_cells())
         assert required == cal._required_cells(cal.RELEASE_ARMS)
         assert required < set(cal.build_arm_grid().cells)
-        assert not (set(cal.arm3_cells()) & required)
+        assert not ({*cal.arm3_cells(), *cal.arm4_cells()} & required)
         assert si.cohort.required_cells == frozenset(required)
         assert set(si.cohort.config_fingerprints) == required
         for p in si.cohort.pairs:
@@ -3877,14 +4015,14 @@ class TestSurrogateUserIdBinding:
 
 
 class TestGridCellKeying:
-    """GridCell.label is a HUMAN label, not an identity. It folds 2 of the 6 behavioral
+    """GridCell.label is a HUMAN label, not an identity. It folds 2 of the 12 behavioral
     axes, so keying per-cell results by it silently merges distinct cells — which is how
     the two-clock determinism proof came to cover 3 of 11 required cells. Anything keyed
     per cell must use the GridCell itself or _cfg_fp(cell)."""
 
     def test_label_collides_across_behaviorally_distinct_cells(self):
         cells = cal.build_arm_grid().cells
-        assert len({c.label for c in cells}) < len(cells)  # lossy: 3 labels, 11 cells
+        assert len({c.label for c in cells}) < len(cells)  # lossy
 
     def test_cell_and_config_fingerprint_are_lossless(self):
         cells = cal.build_arm_grid().cells

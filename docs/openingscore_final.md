@@ -727,17 +727,38 @@ The choice, including keeping `"charge"` and accepting the drag, is
 `branch_norm` and `branch_share` are landed **dormant**: `"sums"` remains the default,
 every served number and every config fingerprint is unchanged, and the axes exist so the
 calibration grid's arm 3 can score and grade the candidate. The flip to `"ratio"` is
-`g-sm-v2-7-release`. `frontier_credit` and `readiness_ramp` are dormant in the same way, and
-no calibration arm carries them yet (`g-mix-guard-arm4`).
+`g-sm-v2-7-release`. `frontier_credit` and `readiness_ramp` are dormant in the same way.
+Arm 4 carries them: every frontier credit tabulated above, with and without the ramp at
+`k = 1.96`, on the sm-v2-7 candidate cell.
 
-Arm 3 lives in the **reporting** grid only. It is deliberately absent from
-`RELEASE_ARMS`, so it is never on the selector path: the two producers there score
+The opponent guard grades arms 3 and 4 on a third shape, a position with two prepared moves
+(`mix_guard_opp_score`). It fires on a **drop** only, so a pass says nothing about how far
+`"neutral"` inflates that score (+4.865), or the ungraded
+`deep_guard_unprepared_tail_opp_score` (+10.241); read the operands.
+`unprepared_guard_opp_score` is the row that sees `"unprepared_charged"`. It is reported and
+never graded, like the deep guard's unprepared tail, because both measure the charge
+`g-ratio-frontier-drag` is to decide.
+
+The mix guard also fires on arm 3 at `branch_share` 0.75 and 0.8. Both failures depend on
+that same decision, and on how much evidence the replies carry. Drop against the reference,
+limit 12:
+
+| two unmet book replies | 0.75 | 0.8 |
+| --- | --- | --- |
+| as graded, `"charge"` | 13.32, fires | 16.18, fires |
+| as graded, `"neutral"` | 6.02 | 8.55 |
+| each met by 1 perfect session, `"charge"` | 12.21, fires | 14.94, fires |
+| each met by 4 | 10.48 | 13.01, fires |
+| each met by 8 | 8.74 | 11.03 |
+
+Arms 3 and 4 live in the **reporting** grid only. They are deliberately absent from
+`RELEASE_ARMS`, so they are never on the selector path: the two producers there score
 `selector_required_cells()`, and `_check_required_cells` demands exactly that set.
-Keeping it out is not bookkeeping — the selector's `_opp_guard` reads only
-`broad_guard_opp_score`, and `DiagnosticCellResult` carries no deep-guard operand, so a
+Keeping them out is not bookkeeping — the selector's `_opp_guard` reads only
+`broad_guard_opp_score`, and `DiagnosticCellResult` carries no deep or mix operand, so a
 cell on the selector path today would pass the opponent guard on a shape that cannot see
 the branch-normalisation axes at all. Generalising the arm descriptor and giving the
-release path the deep-guard operand are flip-time work.
+release path those operands are flip-time work.
 
 ## Confidence Model
 

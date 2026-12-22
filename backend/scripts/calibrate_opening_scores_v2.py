@@ -746,12 +746,13 @@ INHERITED_BRANCH_SHARE = RootCalcConfig.gamma / (1.0 + RootCalcConfig.gamma)
 class GridCell:
     """One point of the readiness-fold calibration grid.
 
-    Eight behavioral axes. The two existing positional fields (lcb_z, coverage_fold)
+    Twelve behavioral axes. The two existing positional fields (lcb_z, coverage_fold)
     stay first so every current 2-arg ``GridCell(lcb_z, coverage_fold)`` call keeps
-    compiling; the six additions default to their identity values, so a bare 2-arg
-    cell is a no-fold cell (threshold=1, p=0, keep, sums). ``__post_init__``
-    canonicalizes the INERT axes — report_fold_scope (inert when report_fold_p == 0)
-    and branch_share (inert under branch_norm == "sums") — so GridCell's native
+    compiling; the ten additions default to their identity values, so a bare 2-arg
+    cell is a no-fold cell (threshold=1, p=0, keep, sums, charge, step).
+    ``__post_init__`` canonicalizes the INERT axes — report_fold_scope (inert when
+    report_fold_p == 0), branch_share (inert under branch_norm == "sums") and the
+    frontier axes wherever nothing reads them — so GridCell's native
     ``eq``/``hash`` IS the behavioral key: ``set[GridCell]`` dedupe and
     ``dict[GridCell, PairScore]`` scoring maps collapse behaviorally-equal cells with
     zero call-site discipline. report_self_term IS a genuine behavioral axis
@@ -767,6 +768,10 @@ class GridCell:
     report_self_term: str = "keep"
     branch_norm: str = "sums"
     branch_share: float | None = None
+    frontier_credit: str = "charge"
+    frontier_unprepared_credit: float | None = None
+    readiness_ramp: str = "step"
+    readiness_ramp_k: float | None = None
 
     def __post_init__(self) -> None:
         # Inert-axis canonicalization: with no report fold (p == 0) the scope selects
@@ -789,6 +794,20 @@ class GridCell:
             or self.branch_share == INHERITED_BRANCH_SHARE
         ):
             object.__setattr__(self, "branch_share", None)
+        # And for the frontier axes (g-frontier-axes). With the coverage gate off every
+        # reply is credited in full, so "neutral" and the ramp change nothing; each
+        # companion number is read under one mode only. A non-default mode under "sums"
+        # is NOT collapsed, gate or no gate: it is unsupported there rather than inert, so
+        # ``.config`` raises instead of scoring a different cell from the one asked for.
+        if self.coverage_fold == "off" and self.branch_norm == "ratio":
+            if self.frontier_credit == "neutral":
+                object.__setattr__(self, "frontier_credit", "charge")
+            if self.readiness_ramp == "sessions":
+                object.__setattr__(self, "readiness_ramp", "step")
+        if self.frontier_credit != "unprepared_charged":
+            object.__setattr__(self, "frontier_unprepared_credit", None)
+        if self.readiness_ramp != "sessions":
+            object.__setattr__(self, "readiness_ramp_k", None)
 
     @property
     def config(self) -> RootCalcConfig:
@@ -801,6 +820,10 @@ class GridCell:
             report_self_term=self.report_self_term,
             branch_norm=self.branch_norm,
             branch_share=self.branch_share,
+            frontier_credit=self.frontier_credit,
+            frontier_unprepared_credit=self.frontier_unprepared_credit,
+            readiness_ramp=self.readiness_ramp,
+            readiness_ramp_k=self.readiness_ramp_k,
         )
 
     @property
@@ -853,10 +876,10 @@ ORIGINAL_CELL = GridCell(
 
 
 def _cell_axes(cell: GridCell) -> dict[str, object]:
-    """The EIGHT behavioral axes as JSON primitives (never a raw GridCell).
+    """The TWELVE behavioral axes as JSON primitives (never a raw GridCell).
 
     The single module-level helper both the cohort grid report rows and the diagnostic
-    CellRows use, so every serialized row identifies its cell by all eight axes and no
+    CellRows use, so every serialized row identifies its cell by all twelve axes and no
     two swept cells collide. Reports are emitted via ``json.dumps(..., default=str)``,
     under which a raw GridCell would serialize as its dataclass repr STRING and hide
     the axes; ``_cell_axes`` makes the axes survive that (``default=str`` becomes only
@@ -871,6 +894,10 @@ def _cell_axes(cell: GridCell) -> dict[str, object]:
         "report_self_term": cell.report_self_term,
         "branch_norm": cell.branch_norm,
         "branch_share": cell.branch_share,
+        "frontier_credit": cell.frontier_credit,
+        "frontier_unprepared_credit": cell.frontier_unprepared_credit,
+        "readiness_ramp": cell.readiness_ramp,
+        "readiness_ramp_k": cell.readiness_ramp_k,
     }
 
 
@@ -900,7 +927,7 @@ def _cfg_fp(cell_or_config: "GridCell | RootCalcConfig") -> str:
 # demo — matching the anchor-first cells order) and sort + dedupe every merged tuple by
 # it at the ONE point roles_by_cell is built, so every downstream read is already
 # stable. An unknown label raises KeyError (fail-closed, like grade_rank).
-ROLE_ORDER = ("original", "current", "arm1", "arm2", "arm3", "b1", "demo")
+ROLE_ORDER = ("original", "current", "arm1", "arm2", "arm3", "arm4", "b1", "demo")
 _ROLE_RANK = {role: i for i, role in enumerate(ROLE_ORDER)}
 
 
@@ -1075,6 +1102,46 @@ def arm3_cells(
 SM_V2_7_CANDIDATE_CELL = arm3_cells()[0]
 
 
+# ARM-4 — "frontier credit" (g-mix-guard-arm4): the alternatives to charging a position
+# for replies nobody has played, each with and without the readiness ramp because the
+# release turns the ramp on beside whichever one is picked. The credits and the ramp
+# scale are the ones docs/openingscore_final.md tabulates; k is one reference point, not
+# a sweep, and choosing it is g-sm-v2-7-release's.
+FRONTIER_CREDIT_GRID: tuple[tuple[str, float | None], ...] = (
+    ("charge", None),
+    ("neutral", None),
+    ("unprepared_charged", 0.0),
+    ("unprepared_charged", 0.5),
+    ("unprepared_charged", 0.9),
+)
+ARM4_READINESS_RAMP_K = 1.96
+
+
+def arm4_cells() -> tuple[GridCell, ...]:
+    """SM_V2_7_CANDIDATE_CELL under every frontier credit, stepped then ramped.
+
+    Its comparator is that candidate cell (arm 3 at the inherited share), which is
+    "charge" with the step gate and is therefore left out here. Like arm 3 it is graded
+    in the report and absent from ``RELEASE_ARMS``.
+
+    No single guard scenario sees every cell. ``_mix_guard_scenario`` sees "neutral" and
+    the ramp, ``_unprepared_guard_scenario`` sees "unprepared_charged" and the ramp; on
+    the broad guard and the specialist only the ramp moves anything.
+    """
+    cells = (
+        replace(
+            SM_V2_7_CANDIDATE_CELL,
+            frontier_credit=mode,
+            frontier_unprepared_credit=credit,
+            readiness_ramp=ramp,
+            readiness_ramp_k=ramp_k,
+        )
+        for ramp, ramp_k in (("step", None), ("sessions", ARM4_READINESS_RAMP_K))
+        for mode, credit in FRONTIER_CREDIT_GRID
+    )
+    return tuple(cell for cell in cells if cell != SM_V2_7_CANDIDATE_CELL)
+
+
 # B1 — "drop_user self-term": keep the gate, NO fold (fold+drop_user is disqualified),
 # drop the user self-mastery term. A single literal — never swept over the p-grid.
 B1_CELL = GridCell(
@@ -1115,8 +1182,9 @@ def build_arm_grid(p_grid: tuple[float, ...] = REPORT_FOLD_P_GRID) -> ArmGrid:
 
     Emits exactly ``{ORIGINAL_CELL, CURRENT_SM_V2_3_CELL, ARM-1×p_grid, ARM-2×p_grid,
     SM_V2_6_DEFAULT_CELL (ARM-3's comparator; already an ARM-2 cell at the default
-    p_grid), ARM-3×BRANCH_SHARE_GRID, B1}``, deduped by native identity (inert-axis canonicalization collapses any
-    accidental p=0 / scope overlap onto an anchor), ordered anchors-first. role is
+    p_grid), ARM-3×BRANCH_SHARE_GRID, ARM-4, B1}``, deduped by native identity
+    (inert-axis canonicalization collapses any accidental p=0 / scope overlap onto an
+    anchor), ordered anchors-first. role is
     carried OUTSIDE the cell in ``roles_by_cell``: when one deduped cell earns more than
     one role (an anchor value that also lands in an arm's p-sweep — only reachable via a
     DIRECT builder call with p=0; the CLI parser rejects 0), its label tuple MERGES both
@@ -1134,6 +1202,7 @@ def build_arm_grid(p_grid: tuple[float, ...] = REPORT_FOLD_P_GRID) -> ArmGrid:
         # entry dedupes onto it and changes nothing (roles are set-deduped).
         (SM_V2_6_DEFAULT_CELL, "arm2"),
         *[(cell, "arm3") for cell in arm3_cells()],
+        *[(cell, "arm4") for cell in arm4_cells()],
         (B1_CELL, "b1"),
     ]
     cells: list[GridCell] = []
@@ -1403,7 +1472,7 @@ def build_cell_report(
     REFERENCE cell (CURRENT_SM_V2_3_CELL) omits deltas — deltas against itself are all
     zero and carry no signal; ORIGINAL_CELL now EMITS deltas like any non-reference
     cell, so its continuity column carries a real delta-vs-current. Each row's cell
-    identity is the full EIGHT-axis ``_cell_axes(cell)`` dict, not a flat two-field pair
+    identity is the full TWELVE-axis ``_cell_axes(cell)`` dict, not a flat two-field pair
     (which would collide across the arm p-cells and B1), plus explicit ``is_original``
     / ``is_reference`` booleans so a consumer can identify each anchor unambiguously.
     """
@@ -2996,10 +3065,11 @@ def _diag_roots(*fens: str) -> OpeningRoots:
 
 
 def _fixture_sessions(count: int) -> set[str]:
-    """``count`` distinct session ids for one fixture edge, nested across edges.
+    """``count`` distinct session ids for one fixture edge or node, nested across them.
 
     ``report_fold_visit_k`` counts distinct sessions per position and refuses a traversed
-    edge that names none, so every synthetic edge says who played it.
+    edge that names none, so every synthetic edge says who played it. ``readiness_ramp``
+    does the same with played nodes, so every node a ramped cell scores does too.
     """
     return {f"s-{i}" for i in range(count)}
 
@@ -3014,7 +3084,8 @@ def _specialist_scenario() -> tuple[OpeningGraph, EvidenceOverlay, OpeningRoots,
     )
     overlay = EvidenceOverlay(0, "white")
     overlay.nodes[strong] = NodeEvidence(
-        fen=strong, quality_sum=4.0, quality_count=4, live_attempts=4
+        fen=strong, quality_sum=4.0, quality_count=4, live_attempts=4,
+        session_ids=_fixture_sessions(4),
     )
     overlay.edges[(opp, strong)] = EdgeEvidence(
         opp, strong, "e7e5", traversal_count=4, session_ids=_fixture_sessions(4)
@@ -3036,7 +3107,8 @@ def _broad_guard_scenario() -> tuple[OpeningGraph, EvidenceOverlay, OpeningRoots
     overlay = EvidenceOverlay(0, "white")
     for uci, reply in zip(("e7e5", "c7c5", "e7e6"), replies, strict=True):
         overlay.nodes[reply] = NodeEvidence(
-            fen=reply, quality_sum=4.0, quality_count=4, live_attempts=4
+            fen=reply, quality_sum=4.0, quality_count=4, live_attempts=4,
+            session_ids=_fixture_sessions(4),
         )
         overlay.edges[(opp, reply)] = EdgeEvidence(
             opp, reply, uci, traversal_count=4, session_ids=_fixture_sessions(4)
@@ -3104,7 +3176,8 @@ def _deep_guard_scenario(
                 # contrast this shape exists to hold.
                 continue
             overlay.nodes[fens[ply]] = NodeEvidence(
-                fen=fens[ply], quality_sum=4.0, quality_count=4, live_attempts=4
+                fen=fens[ply], quality_sum=4.0, quality_count=4, live_attempts=4,
+                session_ids=_fixture_sessions(4),
             )
         for ply, uci in enumerate(line):
             parent, child = fens[ply], fens[ply + 1]
@@ -3143,12 +3216,10 @@ def _mix_guard_scenario() -> tuple[OpeningGraph, EvidenceOverlay, OpeningRoots, 
     second move is weighted cannot move their scores. Partially met replies are NOT
     unique to this one: the Black side of ``_user14_scenario`` has them too.
 
-    Evidence is laid per drilled session, so the shared prefix carries both lines' and
-    every node names its sessions. The other scenarios omit ``session_ids`` on nodes;
-    anything counting a node's distinct sessions would read this one as unplayed
-    without them. Edges name their sessions in every scenario.
+    Evidence is laid per drilled session, so the shared prefix carries both lines'.
 
-    Not wired into ``run_opponent_guard_diagnostic``; that belongs to g-mix-guard-arm4.
+    It cannot see "unprepared_charged": every position played here has a prepared move.
+    ``_unprepared_guard_scenario`` is the one that can.
     """
     opp = _diag_positions(["e2e4"])[1]
     graph = _diag_graph(
@@ -3178,6 +3249,52 @@ def _mix_guard_scenario() -> tuple[OpeningGraph, EvidenceOverlay, OpeningRoots, 
     return graph, overlay, _diag_roots(opp), opp
 
 
+def _unprepared_guard_scenario() -> tuple[
+    OpeningGraph, EvidenceOverlay, OpeningRoots, str
+]:
+    """A drilled line whose next position was tried once, failed, and left unprepared.
+
+    The book continues there and no move is prepared, which is the one shape
+    ``frontier_credit="unprepared_charged"`` charges. The attempt matters: a position
+    nobody played is stopped by the readiness gate above it and scores zero either way.
+    """
+    line = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6"]
+    fens = _diag_positions(line)
+    tried = 4  # after 2...Nc6
+    overlay = EvidenceOverlay(0, "white")
+    for ply in range(0, tried + 1, 2):
+        failed = ply == tried
+        sessions = 1 if failed else 8
+        overlay.nodes[fens[ply]] = NodeEvidence(
+            fen=fens[ply],
+            quality_sum=0.5 if failed else 8.0,
+            quality_count=sessions,
+            live_attempts=sessions,
+            live_passes=0 if failed else sessions,
+            live_fails=1 if failed else 0,
+            session_ids=_fixture_sessions(sessions),
+        )
+        overlay.edges[(fens[ply], fens[ply + 1])] = EdgeEvidence(
+            fens[ply],
+            fens[ply + 1],
+            line[ply],
+            traversal_count=sessions,
+            live_attempts=sessions,
+            live_passes=0 if failed else sessions,
+            live_fails=1 if failed else 0,
+            session_ids=_fixture_sessions(sessions),
+        )
+    for ply, sessions in ((1, 8), (3, 1)):
+        overlay.edges[(fens[ply], fens[ply + 1])] = EdgeEvidence(
+            fens[ply],
+            fens[ply + 1],
+            line[ply],
+            traversal_count=sessions,
+            session_ids=_fixture_sessions(sessions),
+        )
+    return _diag_graph([line]), overlay, _diag_roots(fens[1]), fens[1]
+
+
 def _cliff_scenario(
     *, reviewed: bool
 ) -> tuple[OpeningGraph, EvidenceOverlay, OpeningRoots, str]:
@@ -3195,6 +3312,7 @@ def _cliff_scenario(
         quality_count=1,
         live_attempts=1,
         review_attempts=1 if reviewed else 0,
+        session_ids=_fixture_sessions(1),
     )
     overlay.edges[(opp, reply)] = EdgeEvidence(
         opp, reply, "e7e5", traversal_count=1, session_ids=_fixture_sessions(1)
@@ -3241,13 +3359,16 @@ def _user14_scenario() -> tuple[
         # because _mastery is defined for user-turn nodes; quality on the OPPONENT Caro
         # node would be INERT. Exactly THREE non-zero quality_sum nodes.
         overlay.nodes[root_fen] = NodeEvidence(
-            fen=root_fen, quality_sum=54.0, quality_count=60, live_attempts=60
+            fen=root_fen, quality_sum=54.0, quality_count=60, live_attempts=60,
+            session_ids=_fixture_sessions(60),
         )
         overlay.nodes[mid_fen] = NodeEvidence(
-            fen=mid_fen, quality_sum=38.8, quality_count=40, live_attempts=40
+            fen=mid_fen, quality_sum=38.8, quality_count=40, live_attempts=40,
+            session_ids=_fixture_sessions(40),
         )
         overlay.nodes[leaf_fen] = NodeEvidence(
-            fen=leaf_fen, quality_sum=16.0, quality_count=20, live_attempts=20
+            fen=leaf_fen, quality_sum=16.0, quality_count=20, live_attempts=20,
+            session_ids=_fixture_sessions(20),
         )
         # Prepared-child status is set by EDGE evidence (_prepared_children reads edges,
         # not node evidence): the two USER moves c7c6 (root->caro) and d7d5 (mid->deep)
@@ -3342,13 +3463,16 @@ def _fold_mirror_scenario() -> tuple[
         # evidence read from both sides is what makes the two multipliers comparable at all.
         overlay = EvidenceOverlay(14, color)
         overlay.nodes[root_fen] = NodeEvidence(
-            fen=root_fen, quality_sum=30.0, quality_count=60, live_attempts=60
+            fen=root_fen, quality_sum=30.0, quality_count=60, live_attempts=60,
+            session_ids=_fixture_sessions(60),
         )
         overlay.nodes[a_fen] = NodeEvidence(
-            fen=a_fen, quality_sum=20.0, quality_count=40, live_attempts=40
+            fen=a_fen, quality_sum=20.0, quality_count=40, live_attempts=40,
+            session_ids=_fixture_sessions(40),
         )
         overlay.nodes[a1_fen] = NodeEvidence(
-            fen=a1_fen, quality_sum=10.0, quality_count=20, live_attempts=20
+            fen=a1_fen, quality_sum=10.0, quality_count=20, live_attempts=20,
+            session_ids=_fixture_sessions(20),
         )
         # Deliberately no edge leaves root_fen: black (user turn) must use the same full
         # fallback breadth that white (opponent turn) uses. The deeper traversal credits A
@@ -3618,9 +3742,9 @@ def _opp_behavior_key(cell: GridCell) -> tuple[object, ...]:
     # Axes that determine an OPPONENT node's reported score: LCB + gate (+ threshold)
     # + the report fold ONLY when it reaches opponent reports (scope="all"). A
     # scope="user" fold and drop_user never touch opponent reports -> excluded here.
-    # branch_norm/branch_share are TRAVERSAL axes, not report-stage transforms: they
-    # change the recursion at EVERY node, so unlike a scope="user" report fold they do
-    # reach opponent rows and belong in this key. Without them an arm-3 cell would
+    # branch_norm/branch_share and the frontier axes are TRAVERSAL axes, not report-stage
+    # transforms: they change the recursion itself, so unlike a scope="user" report fold
+    # they do reach opponent rows and belong in this key. Without them an arm-3 cell would
     # share CURRENT's key and be skipped by the applicable() filters entirely.
     opp_fold_p = cell.report_fold_p if cell.report_fold_scope == "all" else 0.0
     return (
@@ -3630,6 +3754,10 @@ def _opp_behavior_key(cell: GridCell) -> tuple[object, ...]:
         opp_fold_p,
         cell.branch_norm,
         cell.branch_share,
+        cell.frontier_credit,
+        cell.frontier_unprepared_credit,
+        cell.readiness_ramp,
+        cell.readiness_ramp_k,
     )
 
 
@@ -3644,6 +3772,10 @@ def _user_behavior_key(cell: GridCell) -> tuple[object, ...]:
         cell.report_self_term,
         cell.branch_norm,
         cell.branch_share,
+        cell.frontier_credit,
+        cell.frontier_unprepared_credit,
+        cell.readiness_ramp,
+        cell.readiness_ramp_k,
     )
 
 
@@ -3686,7 +3818,7 @@ def _diagnostic_rows(
 
     ``operands(cell)`` returns the per-cell operand fields (mapped 1:1 into
     DiagnosticCellResult downstream); ``applicable(cell)`` is Filter 2 on the
-    diagnostic's RELEVANT turn. CellRow["cell"] is the eight-axis primitive dict (never a
+    diagnostic's RELEVANT turn. CellRow["cell"] is the twelve-axis primitive dict (never a
     raw GridCell), so every operand survives ``json.dumps`` WITHOUT relying on
     ``default=str``.
     """
@@ -3856,6 +3988,22 @@ def run_deep_guard_diagnostic(
     return _score_target(target, graph, overlay, roots, cell.config, now=as_of)
 
 
+def run_mix_guard_diagnostic(
+    cell: GridCell, *, as_of: datetime = SYNTHETIC_AS_OF
+) -> float:
+    """Mix-guard OPERAND producer: the broad guard's question on a two-child shape."""
+    graph, overlay, roots, target = _mix_guard_scenario()
+    return _score_target(target, graph, overlay, roots, cell.config, now=as_of)
+
+
+def run_unprepared_guard_diagnostic(
+    cell: GridCell, *, as_of: datetime = SYNTHETIC_AS_OF
+) -> float:
+    """The REPORTED-ONLY operand that sees "unprepared_charged"; never graded."""
+    graph, overlay, roots, target = _unprepared_guard_scenario()
+    return _score_target(target, graph, overlay, roots, cell.config, now=as_of)
+
+
 def run_specialist_diagnostic(
     cell: GridCell, *, as_of: datetime = SYNTHETIC_AS_OF
 ) -> float:
@@ -3874,21 +4022,28 @@ def run_specialist_diagnostic(
 def run_opponent_guard_diagnostic(
     grid: ArmGrid, *, demo_cells: tuple[GridCell, ...] = (), as_of: datetime = SYNTHETIC_AS_OF
 ) -> dict[str, object]:
-    """Opponent regression guard (TWO shapes) + unprepared-branch leak.
+    """Opponent regression guard (THREE shapes) + unprepared-branch leak.
 
     Calls the re-wired broad-guard (NOT-crater operand), the DEEP guard (the same
-    question on a shape that can see the branch-normalisation axes) and the specialist
-    (leak operand) producers under debug=True. AGGREGATE passed: True iff for every
-    graded-for-selection arm row with opponent_moves_vs_current, BOTH opponent-drop
-    guards and the leak guard hold. ARM-2 and B1 share CURRENT's _opp_behavior_key, so
-    only the ARM-1 p-cells and the ARM-3 lambda cells are applicable here; without these
-    guards the grid could select a cell that fixes Black roots while silently making
+    question on a shape that can see the branch-normalisation axes), the MIX guard (on a
+    shape with two prepared moves at one position) and the specialist (leak operand)
+    producers. AGGREGATE passed: True iff for every graded-for-selection arm row with
+    opponent_moves_vs_current, all three opponent-drop guards and the leak guard hold.
+    ARM-2 and B1 share CURRENT's _opp_behavior_key, so only the ARM-1 p-cells, the ARM-3
+    lambda cells and the ARM-4 frontier cells are applicable here; without these guards
+    the grid could select a cell that fixes Black roots while silently making
     White/opponent cards unusably low.
 
-    The deep guard is graded on the FULLY PREPARED overlay only. Its unprepared-tail
-    variant is reported beside it and never reaches ``_opp_guard_fires``: that row
-    measures the frontier-expansion drag, a leaf-credit semantics decision owned by
-    g-ratio-frontier-drag, and the release aggregate must not silently adjudicate it.
+    Every opponent guard fires on a DROP. "neutral" moves the mix guard UP, so for it the
+    operand is there to be read and the guard passing says nothing about the inflation.
+
+    Two operands are reported and never reach ``_opp_guard_fires``: the deep guard's
+    unprepared tail and the unprepared guard. Both score a player who is NOT prepared
+    everywhere, so they measure how unmet continuations are charged. That is a semantics
+    decision owned by g-ratio-frontier-drag, and the release aggregate must not silently
+    adjudicate it. The mix guard is graded although two of its book replies are unmet, so
+    its drop includes some of that charge: arm 3 fires at lambda 0.75 and 0.8 under
+    "charge" and at neither under "neutral".
     """
 
     def operands(cell: GridCell) -> dict[str, object]:
@@ -3899,6 +4054,11 @@ def run_opponent_guard_diagnostic(
             "deep_guard_unprepared_tail_opp_score": run_deep_guard_diagnostic(
                 cell, prepared_tail=False, as_of=as_of
             ),
+            "mix_guard_opp_score": run_mix_guard_diagnostic(cell, as_of=as_of),
+            # REPORTED ONLY, like the tail.
+            "unprepared_guard_opp_score": run_unprepared_guard_diagnostic(
+                cell, as_of=as_of
+            ),
             "specialist_pre_fold_quality": run_specialist_diagnostic(cell, as_of=as_of),
         }
 
@@ -3906,8 +4066,11 @@ def run_opponent_guard_diagnostic(
         return _opp_behavior_key(cell) != _opp_behavior_key(CURRENT_SM_V2_3_CELL)
 
     rows, reference = _diagnostic_rows(grid, demo_cells, operands, applicable)
-    reference_opp_score = reference["broad_guard_opp_score"]
-    reference_deep_opp_score = reference["deep_guard_opp_score"]
+    graded_opp_operands = (
+        "broad_guard_opp_score",
+        "deep_guard_opp_score",
+        "mix_guard_opp_score",
+    )
     reference_gated_quality = reference["specialist_pre_fold_quality"]
     selection = _selection_rows(rows)
     passed: bool | None
@@ -3915,9 +4078,9 @@ def run_opponent_guard_diagnostic(
         passed = None
     else:
         passed = all(
-            not _opp_guard_fires(r["broad_guard_opp_score"], reference_opp_score)
-            and not _opp_guard_fires(
-                r["deep_guard_opp_score"], reference_deep_opp_score
+            not any(
+                _opp_guard_fires(r[name], reference[name])
+                for name in graded_opp_operands
             )
             and not _leak_fires(
                 r["specialist_pre_fold_quality"], reference_gated_quality
@@ -3925,7 +4088,7 @@ def run_opponent_guard_diagnostic(
             for r in selection
         )
     return {
-        "name": "opponent regression guards (broad + deep) + unprepared-branch leak",
+        "name": "opponent regression guards (broad + deep + mix) + unprepared-branch leak",
         "reference": reference,
         "rows": rows,
         "passed": passed,
@@ -3949,7 +4112,7 @@ def run_cliff_diagnostic(
     for cell in grid.cells:
         for threshold in thresholds:
             # Serialize the PROBE cell (the base cell at the swept threshold) so the
-            # eight-axis identity matches the config actually scored — otherwise a
+            # full-axis identity matches the config actually scored — otherwise a
             # threshold-2 row would carry cell.coverage_live_threshold == 1, an identity
             # that contradicts its own coverage_live_threshold field. is_reference stays
             # keyed off the BASE cell (a threshold-independent probe tag): the probe is
@@ -6414,7 +6577,8 @@ ARM2 = Arm(role="arm2", scope="user", cells=arm2_cells(REPORT_FOLD_P_GRID), fold
 # ARM-3 (branch_norm/branch_share, g-branch-ratio-norm) is intentionally absent: an Arm
 # is a report-fold p-sweep by construction, and arm 3 sweeps lambda at a fixed p. It is
 # scored and graded through build_arm_grid and the diagnostics; it enters the selector
-# only at the flip. See arm3_cells.
+# only at the flip. See arm3_cells. ARM-4 (the frontier axes) is absent for the same
+# reason. See arm4_cells.
 RELEASE_ARMS: tuple[Arm, ...] = (ARM1, ARM2)
 
 
@@ -6432,7 +6596,7 @@ def selector_required_cells() -> tuple[GridCell, ...]:
 
     The reporting grid and the selector's required-cell set are NOT the same thing.
     ``build_arm_grid().cells`` is the REPORTING grid and may carry cells no release arm
-    claims — today ARM-3, which is graded in the report but deliberately absent from
+    claims — today ARM-3 and ARM-4, graded in the report but deliberately absent from
     ``RELEASE_ARMS``. ``_check_required_cells`` demands EXACT equality with
     ``_required_cells(RELEASE_ARMS)``, so a producer that scores the grid instead makes
     select-candidates refuse every artifact with a binding error (exit 4). Both producers
@@ -7814,10 +7978,10 @@ def render_text(report: dict[str, object]) -> str:
 
 
 def _cell_label(entry: dict[str, object]) -> str:
-    """Compact eight-axis label from a report/diagnostic row's nested ``cell`` dict.
+    """Compact twelve-axis label from a report/diagnostic row's nested ``cell`` dict.
 
     Reads ``entry["cell"]`` (the ``_cell_axes`` primitive dict) so the arm p-cells and
-    the arm-3 lambda cells that share lcb_z/coverage_fold are distinguishable in text,
+    the arm-3 and arm-4 cells that share lcb_z/coverage_fold are distinguishable in text,
     not only in --json. ``GridCell.label`` stays the two-axis short form.
     """
     cell = entry["cell"]
@@ -7832,6 +7996,12 @@ def _cell_label(entry: dict[str, object]) -> str:
         label += f",norm={cell['branch_norm']}"
     if cell["branch_share"] is not None:
         label += f",lam={cell['branch_share']:g}"
+    if cell["frontier_credit"] != "charge":
+        label += f",frontier={cell['frontier_credit']}"
+    if cell["frontier_unprepared_credit"] is not None:
+        label += f",u={cell['frontier_unprepared_credit']:g}"
+    if cell["readiness_ramp"] != "step":
+        label += f",ramp={cell['readiness_ramp']}/{cell['readiness_ramp_k']:g}"
     return label
 
 
@@ -7935,7 +8105,14 @@ def _render_diagnostics(diagnostics: dict[str, object], lines: list[str]) -> Non
     _render_paired_diagnostic(
         diagnostics["opponent_guard"],
         lines,
-        ("broad_guard_opp_score", "specialist_pre_fold_quality"),
+        (
+            "broad_guard_opp_score",
+            "deep_guard_opp_score",
+            "deep_guard_unprepared_tail_opp_score",
+            "mix_guard_opp_score",
+            "unprepared_guard_opp_score",
+            "specialist_pre_fold_quality",
+        ),
     )
 
     cliff = diagnostics["cliff"]
