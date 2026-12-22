@@ -71,9 +71,10 @@ let engineListeners: EngineListeners | null = null;
  * enough to bound live-play latency WILL truncate healthy depth-17 searches, demote
  * those moves to `browser-game-v1`, and change their classifications. There is no
  * "conservative provisional value" that both bounds latency and fires only on a
- * genuine hang — at depth 17, bounding latency IS the behavior change. The finite
- * value is therefore ratified and enabled TOGETHER with the `MAX_DEVICE_DEPTH`
- * raise, under the same benchmark gate, so this landing is a true no-op.
+ * genuine hang — at depth 17, bounding latency IS the behavior change. A finite
+ * value was therefore gated TOGETHER with the `MAX_DEVICE_DEPTH` raise, and that
+ * gate FAILED (g-depth-latency-gate, 2026-12-22): most measured phone moves
+ * already exceed the 1.2 s p95 target at depth 17, so this stays `null`.
  *
  * ORTHOGONAL to the inactivity watchdog, not "below" it. The coordinator's ~8s
  * `ANALYSIS_INACTIVITY_TIMEOUT_MS` is an INACTIVITY bound, continuously reset by

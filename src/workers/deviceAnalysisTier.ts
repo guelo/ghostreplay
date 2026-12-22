@@ -27,11 +27,14 @@ export const BASELINE_DEPTH = 17
 /**
  * Ceiling on the nominal search DEPTH.
  *
- * Currently pinned AT the baseline: this lands as a strict behavioral parity
- * no-op. Raising it is gated on the §1.5 latency acceptance benchmark (per-move
- * p95/p99 on the WEAKEST device each tier admits, including the adversarial
- * 8-core / `deviceMemory`-unavailable cell that `computeDeviceAnalysisDepth`
- * routes to the high tier), and is enabled TOGETHER with the worker's
+ * Pinned AT the baseline, so every device searches to 17, because raising it
+ * FAILED its latency gate (g-depth-latency-gate, 2026-12-22): per-move p95 <=
+ * 1.2 s on the WEAKEST device each tier admits. Measured p95 already misses that
+ * at depth 17: 2.9 s on a Pixel 7 Pro (8 cores, `deviceMemory` unavailable: the
+ * high tier), 2.4 s on an iPhone XR (mid), 1.5 s on an M1 MacBook Pro (high).
+ * Projections from node counts put the Pixel near 5.4 s at 18 and 10.4 s at 20.
+ *
+ * Raising it needs a new gate decision, and is enabled TOGETHER with the worker's
  * `MAX_ANALYSIS_MS` wall-clock cap — because the depth ceiling alone does NOT
  * bound latency (`go depth N` has no time limit).
  *
