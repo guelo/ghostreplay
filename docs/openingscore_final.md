@@ -541,14 +541,194 @@ left is a semantics decision about leaf credit, owned by `g-ratio-frontier-drag`
 The claim above — **unprepared self-lines do not drag the score down** — still holds
 under both modes, since unprepared children stay out of the weight set entirely. The
 caveat is the frontier one: once a self-line **is** prepared, its own unmet
-continuations do count against it.
+continuations do count against it. `frontier_credit`, next, changes both halves of that:
+`"neutral"` stops counting unmet continuations, and `"unprepared_charged"` charges a
+position that has no prepared move.
+
+#### Frontier credit and the readiness ramp — **landed dormant**
+
+Two axes offer alternatives to that charge. Both need `branch_norm="ratio"`, and both
+change only the natural score channel: confidence, Coverage, `weighted_depth` and the
+perfect pass stay bit-identical.
+
+- **`frontier_credit`** sets how a user position scores a continuation it has not met.
+  - `"charge"` (default) is the behaviour described above.
+  - `"neutral"` averages over **met** replies only.
+  - `"unprepared_charged"` charges a position that has no prepared move although its book
+    continues, down to `frontier_unprepared_credit` (`u`) of its continuation:
+    `S = p * ((1 - lambda) + lambda * u)`. Preparing the first move then costs less, or
+    nothing. A finished book line is never charged, so a perfectly played one still
+    scores 100. This is the "asymmetric leaf charge" of older notes, renamed because it
+    does not touch leaves.
+- **`readiness_ramp="sessions"`** replaces the 0/1 readiness gate with
+  `1 - exp(-n / readiness_ramp_k)`, over the `n` distinct sessions with user-move evidence
+  at or below the reply. A closed gate still gives 0, so reviews alone earn nothing.
+
+`"neutral"` is a pooled mean:
+
+```text
+S_user(n)   = p_n * ( (1 - lambda) + lambda * sum_e w_e * S(child_e) / sum_e w_e * credited_e )
+credited_e  = sum_j w_j * branch_cov_j      # 1 if the move ends the book
+S_user(n)   = p_n                           # if no reply below any prepared move is met
+```
+
+`credited` is in the denominator **only**, because `S(child_e)` already contains it: the
+opponent node multiplied each reply by `branch_cov_j`. Putting it in the numerator too
+applies it twice. On the "multi-reply" shape that turns 15 correct drills from +1.807 with
+no falling step into -0.250 with 15 of 15 falling, and with one prepared move it is just
+`"charge"` again.
+
+**No candidate meets the contract "a strong drill never lowers a row".** All figures in
+this section are points on synthetic fixtures, with `branch_share` at its default and the
+ramp at `k = 1.96`. They come from the named mode of `sign_test_opening_score.py`, with
+three exceptions: the credit applied twice and the damped mix were measured with throwaway
+subclasses of the calculator, and stop counts other than 8 vary the schedule of a `phase`
+shape. The main limits are pinned at the end of `test_opening_rootcalc.py`.
+
+| | second move at a position: total over 15 correct drills (`phase`) | new reply, 384 row steps per sibling: falls / worst (`sweep`) |
+| --- | --- | --- |
+| `charge` | -4.065, all 15 fall | 0 |
+| `unprepared_charged`, credit 0.0 | -4.065, all 15 fall | 0 |
+| `neutral` | +1.599, none fall | 7 / -11.564 |
+| `neutral` + ramp | +1.599, none fall | 14 / -6.540 |
+
+`sweep` never gives a position two prepared moves, so read both columns together.
+`"neutral"` does not remove the drag on every shape either: on a new line four user moves
+deep its admission costs -0.829 against -0.624 under `"charge"` (`phase`, "new line (4 user
+plies)").
+
+##### What `neutral` trades
+
+Its pooled mean is also an average of per-child means:
+
+```text
+sum_e w_e * S(child_e) / sum_e w_e * credited_e
+  = sum_e (w_e * credited_e) * ( S(child_e) / credited_e ) / sum_e w_e * credited_e
+```
+
+Credited mass is no longer a charge but a **mixing weight**: gaining credit moves share
+between branches. Three defects follow.
+
+1. **Breadth inverts.** Meeting a new reply adds its own low mean to an average instead of
+   adding credit, so repeating a known reply scores higher than covering all three.
+2. **The ramp reopens a fall of the starting row.** A correcting attempt takes a branch
+   from one session to two and its ramp credit from 0.40 to 0.64. A below-average branch
+   gains share, and the row above falls.
+3. **The ramp cannot repair the inversion**, because it scales the same credit that became
+   the weight. With one prepared move and equally drilled replies it cancels exactly.
+
+The same share shift makes **sudden drops** when a reply is first met, which is what
+`sweep` counts. Both cases here are `phase`, "stop-then-meet, lone". With `1.e4 c5` drilled
+40 times, the first game to reach `1...e5` lowers the starting row by 7.945 (4.477 with the
+ramp), where `"charge"` raises it by 2.632. A position with a single prepared move is worse:
+it keeps its full mastery until a reply is met, then takes the whole charge at once. **The
+drop grows with practice**, and the ramp does not change it:
+
+| drills that stopped at the move | 2 | 8 | 16 | 40 | 400 |
+| --- | --- | --- | --- | --- | --- |
+| `neutral`, ramp or not | -6.843 | -19.283 | -23.551 | -26.773 | -29.285 |
+| `charge` | +5.094 | +2.430 | +1.922 | +1.768 | +1.826 |
+
+Breadth (`breadth`): the same number of drills spent on one of three replies, or spread
+over all three. Row = the position after `1.e4 e5`. `"unprepared_charged"` equals
+`"charge"` here.
+
+One prepared move:
+
+| | 3 drills: one / spread / difference | 24 drills: one / spread / difference |
+| --- | --- | --- |
+| `charge` | 25.592 / 26.740 / **+1.148** | 47.469 / 54.364 / **+6.895** |
+| `charge` + ramp | 25.259 / 25.125 / **-0.134** | 47.469 / 54.166 / **+6.697** |
+| `charge`, `coverage_fold="off"` | 26.965 / 26.950 / **-0.015** | 50.067 / 55.281 / **+5.214** |
+| `neutral`, ramp or not | 32.379 / 28.892 / **-3.487** | 68.787 / 63.756 / **-5.031** |
+
+Beside a second move drilled 40 times:
+
+| | 3 drills: one / spread / difference | 24 drills: one / spread / difference |
+| --- | --- | --- |
+| `charge` | 65.508 / 65.699 / **+0.192** | 62.416 / 65.257 / **+2.841** |
+| `charge` + ramp | 65.452 / 65.430 / **-0.022** | 62.416 / 65.175 / **+2.759** |
+| `neutral` | 71.524 / 70.306 / **-1.217** | 73.955 / 72.099 / **-1.855** |
+| `neutral` + ramp | 71.597 / 71.211 / **-0.386** | 73.955 / 72.117 / **-1.838** |
+
+**The ramp costs `"charge"` breadth too.** At 3 drills it turns both margins negative, so
+repeating one reply beats covering all three. By 24 drills covering all three wins again.
+`"unprepared_charged"` shares this cost. `g-sm-v2-7-release` plans to turn the ramp on.
+
+##### One correcting attempt after a failed one
+
+`flip`, starting row: smallest change, and how many of 72 grid points fall, by the quality
+of the failed attempt.
+
+| | 0.2 | 0.5 | 0.7 |
+| --- | --- | --- | --- |
+| `charge` | +0.473 / 0 | -0.094 / 25 | -0.516 / 35 |
+| `charge` + ramp | +0.603 / 0 | +0.069 / 0 | -0.326 / 10 |
+| `neutral` | +1.339 / 0 | +0.993 / 0 | +0.727 / 0 |
+| `neutral` + ramp | **-0.553 / 25** | **-0.396 / 25** | **-0.300 / 25** |
+| `unprepared_charged`, 0.9 | +0.549 / 0 | +0.034 / 0 | -0.351 / 32 |
+| `unprepared_charged`, 0.5 | +0.852 / 0 | +0.540 / 0 | +0.305 / 0 |
+| `unprepared_charged`, 0.0 | +1.232 / 0 | +1.173 / 0 | +1.119 / 0 |
+
+`"charge"` has a fall of about the same size, but only after a marginal fail; `"neutral"`
+plus the ramp also falls after a hard one. The ramp helps `"charge"` on this row, and only
+`"neutral"` starts to fall because of it. It can still cost `"unprepared_charged"`: at credit
+0.0 and fail quality 0.2 it cuts the smallest gain from +1.232 to +1.015.
+
+`flip`, the position holding the attempt: score before / smallest / largest change.
+
+| | 0.2 | 0.5 | 0.7 |
+| --- | --- | --- | --- |
+| `charge` | 9.506 / +2.633 / +7.151 | 15.849 / -0.514 / +5.194 | 20.392 / -2.835 / +3.700 |
+| `neutral`, ramp or not | 9.506 / +7.354 / +12.344 | 15.849 / +5.450 / +11.755 | 20.392 / +3.993 / +11.212 |
+| `unprepared_charged`, 0.9 | 9.084 / +3.056 / +7.574 | 15.145 / +0.191 / +5.898 | 19.486 / -1.928 / +4.606 |
+| `unprepared_charged`, 0.5 | 7.394 / +4.746 / +9.264 | 12.327 / +3.008 / +8.716 | 15.861 / +1.697 / +8.232 |
+| `unprepared_charged`, 0.0 | 5.281 / +6.858 / +11.376 | 8.805 / +6.530 / +12.238 | 11.329 / +6.229 / +12.763 |
+
+Every candidate makes the largest one-attempt swing **bigger**, even where it fixes the
+sign. `"unprepared_charged"` does it by lowering the score before the attempt, `"neutral"`
+by landing higher after it.
+
+This table covers one correcting attempt only. Over all the shapes measured, `"neutral"` has
+the largest swings: the first drill of an unplayed position moves it by +15.404, against
++8.558 for `"unprepared_charged"` at 0.0 and +4.219 for `"charge"` (`phase`,
+"stop-then-meet, lone"), and it has the sudden drops above.
+
+##### Rejected: damping the weight mix
+
+Replacing the `live_attempts` part of `basis_e` with the saturating
+`d * (1 - exp(-live_attempts / d))` was meant to slow the new move's growing weight. It
+compresses the established move's 40 attempts far more than the new move's one, so it tends
+to uniform weights and makes the total decline worse at every `d`. "New move only", same
+row, `"charge"`:
+
+| `d` | admission | 15 drills after it | total | new move's share, drill 1 / 16 | `weighted_depth`, drill 16 |
+| --- | --- | --- | --- | --- | --- |
+| none (served basis) | -0.888 | -4.065 | -4.953 | 4.7% / 29.3% | 1.4891 |
+| 16 | -2.316 | -5.367 | -7.683 | 11.2% / 41.5% | 1.3865 |
+| 4 | -5.880 | -3.637 | -9.516 | 27.4% / 49.6% | 1.3176 |
+| 1 | -9.737 | +0.138 | -9.599 | 44.9% / 50.0% | 1.3145 |
+
+The same weights feed confidence and `weighted_depth`, which is served, so it would not
+have been a score-only change. No axis was landed.
+
+##### Not built: partial credit
+
+`den = (1 - alpha) + alpha * sum_e w_e * credited_e` runs from `"charge"` (`alpha = 0`) to
+`"neutral"` (`alpha = 1`), damping the share shift. It is unmeasured, so nothing shows that
+some `alpha` avoids both the drag and the defects above. `phase`, `sweep`, `breadth` and
+`flip` can measure it without new instruments.
+
+The choice, including keeping `"charge"` and accepting the drag, is
+`g-ratio-frontier-drag`.
 
 #### Status
 
 `branch_norm` and `branch_share` are landed **dormant**: `"sums"` remains the default,
 every served number and every config fingerprint is unchanged, and the axes exist so the
 calibration grid's arm 3 can score and grade the candidate. The flip to `"ratio"` is
-`g-sm-v2-7-release`.
+`g-sm-v2-7-release`. `frontier_credit` and `readiness_ramp` are dormant in the same way, and
+no calibration arm carries them yet (`g-mix-guard-arm4`).
 
 Arm 3 lives in the **reporting** grid only. It is deliberately absent from
 `RELEASE_ARMS`, so it is never on the selector path: the two producers there score

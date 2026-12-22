@@ -59,8 +59,22 @@ rewritten. If a contributing session is deleted or becomes unclassifiable after 
 the post-snapshot fence treats that as movement and retries; an invalid mapping already present
 inside the snapshot remains a hard refusal.
 
-Review that record before committing it. The artifact remains private and untracked. Do not
-recapture merely to rerun analysis unless the source/artifact/provenance pair has changed.
+Review that record before committing it. The artifact remains private and untracked.
+
+Do not recapture just to rerun analysis. Editing the scorer, changing a `RootCalcConfig`
+default, bumping the model version, or upgrading Python or python-chess does not invalidate an
+artifact. The source digest, revision and versions stored in it are checked against its
+provenance record, never against the current checkout. Recapture when:
+
+- the artifact schema version, opening graph, named roots, evidence derivation (divider
+  version, move-quality version, `TAU_WC`, `TAU_CP` or evidence-inputs version), release-guard
+  openings, cohort rules or minimum observations changed. The loader refuses the artifact in
+  each case;
+- the analysis needs newer evidence, such as a later readiness snapshot. `cutoff-readiness` also
+  fails its `captured_model_current` check on an artifact captured under an older model version.
+
+A new capture does not help a reporting-only arm. `select-candidates` scores only the cells the
+selector requires; the other arms are scored by `report`, which reads the live database.
 
 ## Analyze candidates
 
