@@ -923,6 +923,7 @@ None of those are required for MVP tuning.
 | `coverage_live_threshold` | 1 |
 | `report_fold_p` | 0.5 |
 | `report_fold_scope` | `user` |
+| `report_fold_visit_k` | unset (binary visit bit) |
 | `report_self_term` | `keep` |
 | `coverage_review_threshold` | `1 live + 1 review` |
 | `tau_wc` | 0.20 |
@@ -996,6 +997,67 @@ reporting funnel applies
 `reported = pre_fold_quality × coverage_fraction**0.5` only when the reported
 row is the user's turn. Opponent-turn rows keep multiplier `1.0`, avoiding a
 second coverage penalty, and full coverage is identity on either turn.
+
+#### Session-ramped visit credit — **landed dormant** (`report_fold_visit_k`)
+
+The fold reads Coverage's binary visit bit, so one first visit moves the whole score by
+a step. `RootCalcConfig.report_fold_visit_k = k` gives the fold its own operand instead.
+Displayed Coverage stays binary. The default `None` is the served behavior;
+`g-sm-v2-7-release` picks `k` and turns it on.
+
+- **Visit credit.** A position earns `1 - exp(-n / k)` over the `n` distinct sessions
+  that traversed any edge touching it.
+- **Best-covered route.** Displayed Coverage averages the user's chosen moves equally. At
+  a user turn the ramped operand reads whichever is best for the row: one chosen book
+  move, or the all-book-moves average that an unchosen position gets. Under an equal
+  average, one strong first drill of `2.Bc4` or `1.d4` beside a 40-session `1.e4 e5
+  2.Nf3` line cost its row 15-20% at `k=3` on the shipped book.
+- **Moves with little book.** A chosen move with less book below it than the average book
+  move there is padded, uncovered, to that average. Unpadded, ten drills of `2.a3`, which the
+  book does not continue, doubled that same row.
+- **Off-book moves.** The off-book bucket ramps in with its own sessions, on top of the
+  book moves' shares rather than taking weight from them. A chosen book move is read
+  without the user's own off-book moves.
+
+Together these mean no session can lower the operand. What follows from that:
+
+- Credit diminishes only while the best route stays the same. When a drill makes another
+  route the best one, that drill can add more than the one before it. A **new user move**
+  shows this most: it adds little or nothing until it is covered better than the
+  established one, then lifts the row.
+- **Beside a well-practised line, the largest one-drill rise is smaller than the binary
+  bit's.** In a sweep of 186 alternative user moves beside four White lines on the shipped
+  book, the largest rise in the fold multiplier was 35% / 18% / 9% at `k=1` / `3` / `8`
+  with 40 sessions on the line, and 35% / 23% / 19% with 8, against 42% for the binary
+  bit. This compares the largest rises, not each move with itself: at `k=1`, 52 of the
+  186 moves rise by more than they do under the binary bit, by up to 5 percentage points.
+- **On thinly practised lines it can be larger**, because the ramp is still paying out
+  credit that the binary bit gave all at once. The second session on a line raises the
+  multiplier by 17% / 31% / 37%, where the binary bit adds nothing. Beside a line with 3
+  sessions, a new move can add up to 37% at `k=8` where the binary bit's largest is 32%.
+  In points the early jumps are small: on a new `1.e4 e5` line the biggest is 4.4 at
+  `k=3`, against 8.3 for the binary bit.
+- **The total after several drills can end higher than the binary bit's**, even beside a
+  well-practised line. In the same sweep, seven drills added up to 69% / 61% / 30% with
+  40 sessions on the line and 69% / 67% / 63% with 8, against 42%. For example, ten drills
+  of `2.Qg4`, which the book continues only briefly, take the 40-session `1.e4 e5` row
+  from 27.3 to 46.2 / 45.5 / 40.2 points, against 39.2.
+- A user whose only move has less book below it than the average book move there reads
+  below displayed Coverage. That is 28% of the moves the book continues, at positions
+  with a choice of book moves; fully practised, they typically score about 4% lower, and
+  19% at worst. A dead end costs most: ten sessions of `2.a3` alone score about a third
+  lower than under the binary bit. This is forced. If such a move alone read 100%, adding
+  a real route beside it could not read less.
+- The operand is not bounded by displayed Coverage and does not converge to it. A row
+  with one well-covered and one thin user move scores as the well-covered one; a row
+  whose book move sits beside off-book moves loses the credit the latter gave it.
+- The pre-fold quality can still fall on a drill. The ramp does not address that.
+- The ramp needs `EdgeEvidence.session_ids` and raises if a traversed edge has none.
+  Edges rebuilt from `OpeningPositionEdge` rows have none; scoring never reads those.
+- It lowers thinly practised user-turn rows. `sign_test_opening_score.py anchors` prints
+  how far on the public anchors, and `sign_test_opening_score.py fold` splits one drill's
+  change into its quality and fold parts on the shipped book, always under both
+  `branch_norm` modes.
 
 The diagnostic `gate_x_cov` arm consumes the sm-v2-6 visited-node Coverage
 channel. Its outputs are not numerically comparable across the sm-v2-5/sm-v2-6

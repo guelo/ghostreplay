@@ -1,6 +1,7 @@
 import copy
 import json
 import math
+import random
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -3942,3 +3943,300 @@ def test_lambda_is_the_continuation_share_of_a_user_non_leaf():
     assert high_root - low_root == pytest.approx(
         p_user * share * (high_child - low_child)
     )
+
+
+# ---------------------------------------------------------------------------
+# Report-fold visit ramp (g-report-fold-ramp).
+#
+# report_fold_visit_k swaps the fold's binary visit bit for 1 - exp(-n / k) over the n
+# distinct sessions that reached a position, read along the user's best-covered route. It
+# lands DORMANT (None), and the displayed Coverage channel stays binary on or off. The k
+# values here are arbitrary: g-sm-v2-7-release picks the constant.
+# ---------------------------------------------------------------------------
+
+
+def test_visit_ramp_lands_dormant_and_moves_the_fingerprint_when_active():
+    assert RootCalcConfig().report_fold_visit_k is None
+    assert root_calc_config_fingerprint(RootCalcConfig()) == GOLDEN
+    on = {
+        root_calc_config_fingerprint(RootCalcConfig(report_fold_visit_k=k))
+        for k in (2.0, 3.0)
+    }
+    assert len(on | {GOLDEN}) == 3
+    assert root_calc_config_fingerprint(
+        RootCalcConfig(report_fold_visit_k=2)
+    ) == root_calc_config_fingerprint(RootCalcConfig(report_fold_visit_k=2.0))
+    # With the fold off nothing reads the ramp, so it must not split the fingerprint.
+    assert root_calc_config_fingerprint(
+        _sm_v2_3_config(report_fold_visit_k=2.0)
+    ) == SM_V2_3_GOLDEN
+
+
+@pytest.mark.parametrize("bad_k", [0, -1.0, float("nan"), float("inf"), 10**400])
+def test_config_rejects_out_of_domain_visit_k(bad_k):
+    with pytest.raises(ValueError):
+        RootCalcConfig(report_fold_visit_k=bad_k)
+
+
+@pytest.mark.parametrize("bad_k", [True, "2", 1j])
+def test_config_rejects_non_real_visit_k(bad_k):
+    with pytest.raises(TypeError):
+        RootCalcConfig(report_fold_visit_k=bad_k)
+
+
+@pytest.mark.parametrize("branch_norm", ["sums", "ratio"])
+def test_visit_ramp_moves_only_the_user_turn_score(branch_norm):
+    axes = sign_test.Axes(branch_norm=branch_norm)
+    graph = sign_test._build_graph(
+        sign_test.MATURE_SANS, sign_test.FRESH_SANS, *sign_test.SIBLING_SANS
+    )
+    fens, _ = sign_test._path(sign_test.FRESH_SANS)
+    roots = sign_test._roots_for(fens[:3])
+    overlay = sign_test._build_overlay(
+        [(sign_test.FRESH_SANS, 6, "base"), (sign_test.FOLD_DRILL_SANS, 1, "drill")]
+    )
+
+    def rows(visit_k):
+        calc = _SharedCalculator(
+            "white", graph, overlay, roots,
+            sign_test._fold_config(visit_k, axes), sign_test.NOW,
+        )
+        return {fen: calc._direct_metrics(fen) for fen in fens[:3]}
+
+    binary, ramped = rows(None), rows(3.0)
+    for fen in fens[:3]:
+        # Confidence, displayed Coverage and weighted depth are byte-identical.
+        assert ramped[fen][1:] == binary[fen][1:]
+        if active_color(fen) == "white":
+            assert ramped[fen][0] < binary[fen][0]
+        else:
+            assert ramped[fen][0] == binary[fen][0]
+
+
+@pytest.mark.parametrize("branch_norm", ["sums", "ratio"])
+def test_repeat_drills_give_diminishing_never_negative_fold_credit(branch_norm):
+    runs = sign_test._fold_runs(6, sign_test.Axes(branch_norm=branch_norm))
+    points, binary = runs[3.0], runs[None]
+    for row, ply in sign_test.FOLD_ROWS.items():
+        multipliers = [point[row][2] for point in points]
+        if ply == 1:
+            assert multipliers == [1.0] * len(points)
+            continue
+        steps = [after - before for before, after in zip(multipliers, multipliers[1:])]
+        assert all(step > 0.0 for step in steps)
+        assert all(later < earlier for earlier, later in zip(steps, steps[1:]))
+        # The cliff this axis exists for: the first drill's step shrinks.
+        assert steps[0] < binary[1][row][2] - binary[0][row][2]
+
+
+@pytest.mark.parametrize("visit_k", [1.0, 3.0, 8.0])
+@pytest.mark.parametrize("drill", list(sign_test.FOLD_DRILLS))
+def test_the_ramped_fold_never_costs_a_drill_anything(drill, visit_k):
+    """Including a NEW USER MOVE beside a mature one, at both user-turn rows: an equal
+    share of the denominator for a move with one session's credit cost up to 25%. Any
+    drop left in the score is the pre-fold quality's own, never the fold's."""
+    sans = sign_test.FOLD_DRILLS[drill]
+    points = sign_test._fold_runs(6, sign_test.Axes(branch_norm="ratio"), sans)[visit_k]
+    for row in sign_test.FOLD_ROWS:
+        for before, after in zip(points, points[1:]):
+            score, quality, fold, _ = before[row]
+            later_score, later_quality, later_fold, _ = after[row]
+            assert later_fold >= fold - 1e-12
+            assert later_score - score >= fold * (later_quality - quality) - 1e-9
+
+
+@pytest.mark.parametrize("visit_k", [1.0, 3.0, 8.0])
+def test_leaving_the_book_adds_no_fold_credit_to_a_chosen_book_move(visit_k):
+    points = sign_test._fold_runs(
+        6, sign_test.Axes(branch_norm="ratio"), sign_test.FOLD_DRILLS["off-book 2.g4"]
+    )[visit_k]
+    row = "1.e4 e5 (user)"
+    assert [point[row][2] for point in points] == pytest.approx(
+        [points[0][row][2]] * len(points)
+    )
+
+
+def test_a_dead_end_book_move_cannot_stand_in_for_a_deep_route():
+    """The shipped book does not continue 2.a3, so a few drills leave nothing below it to
+    cover. Unpadded, it replaced a 40-session line and doubled the row in ten drills."""
+    row = "1.e4 e5 (user)"
+    runs = sign_test._fold_runs(
+        10,
+        sign_test.Axes(branch_norm="ratio"),
+        sign_test.FOLD_DRILLS["dead end 2.a3"],
+        rows={row: 2},
+        shipped_book=True,
+    )
+
+    def gains(visit_k):
+        scores = [point[row][0] for point in runs[visit_k]]
+        steps = [after - before for before, after in zip(scores, scores[1:])]
+        return max(steps), scores[-1] / scores[0]
+
+    binary_step, binary_total = gains(None)
+    for visit_k in (1.0, 3.0, 8.0):
+        step, total = gains(visit_k)
+        assert step < binary_step / 2
+        assert total < binary_total
+
+
+def test_off_book_reply_does_not_shrink_a_well_covered_branch():
+    """An off-book reply inside the covered half of a row. Averaging its one-ply bucket
+    into that deep branch would shrink the branch's mass, and so lower the row."""
+    covered = ["e4", "e5", "Nf3", "Nc6", "Bb5", "a6", "Ba4", "Nf6"]
+    unmet = ["e4", "c5", "Nf3", "d6", "d4", "cxd4", "Nxd4", "Nf6"]
+    graph = sign_test._build_graph(covered, unmet)
+    root = sign_test._path(covered)[0][0]
+
+    def fold(off_book_sessions: int) -> float:
+        overlay = sign_test._build_overlay(
+            [
+                (covered, 40, "base"),
+                (["e4", "e5", "Nf3", "g5"], off_book_sessions, "off"),
+            ]
+        )
+        return _SharedCalculator(
+            "white", graph, overlay, sign_test._roots_for([root]),
+            RootCalcConfig(report_fold_visit_k=3.0), sign_test.NOW,
+        )._fold_coverage_fraction(root)
+
+    values = [fold(count) for count in (0, 1, 2, 5, 20)]
+    assert values == sorted(values)
+    assert values[0] < values[1]
+
+
+def test_no_session_ever_lowers_the_ramped_fold_on_random_books():
+    """The guarantee itself: new routes, off-book moves, transpositions and repeats."""
+
+    def wander(rng, board, sans, plies):
+        for _ in range(plies):
+            if board.is_game_over():
+                break
+            move = rng.choice(sorted(board.legal_moves, key=lambda m: m.uci()))
+            sans.append(board.san(move))
+            board.push(move)
+        return sans
+
+    def replay(sans):
+        board = chess.Board()
+        for san in sans:
+            board.push_san(san)
+        return board
+
+    checked = 0
+    for seed in range(12):
+        rng = random.Random(seed)
+        lines = [wander(rng, chess.Board(), [], 8)]
+        for _ in range(9):
+            source = rng.choice(lines)
+            stem = source[: rng.randrange(len(source))]
+            lines.append(wander(rng, replay(stem), list(stem), rng.randint(1, 8)))
+        graph = sign_test._build_graph(*lines)
+        rows = sorted({fen for sans in lines for fen in sign_test._path(sans)[0]})
+        config = RootCalcConfig(report_fold_visit_k=rng.choice([0.5, 1.0, 3.0, 8.0]))
+        played: list[tuple[list[str], int, str]] = []
+        before: dict[str, float] = {}
+        for session in range(8):
+            sans = list(rng.choice(lines))
+            if rng.random() < 0.35:
+                sans = sans[: rng.randrange(len(sans))]
+                sans = wander(rng, replay(sans), sans, 2)
+            played.append((sans, rng.choice([1, 1, 12]), f"s{session}"))
+            calc = _SharedCalculator(
+                "white", graph, sign_test._build_overlay(played),
+                sign_test._roots_for(rows), config, sign_test.NOW,
+            )
+            for fen in rows:
+                try:
+                    value = calc._fold_coverage_fraction(fen)
+                except OpeningCoverageValidationError:
+                    continue  # random moves made a cyclic book
+                assert 0.0 <= value <= 1.0
+                assert value >= before.get(fen, 0.0) - 1e-12, (seed, session, fen)
+                before[fen] = value
+                checked += 1
+    assert checked > 1000
+
+
+def test_visit_ramp_counts_sessions_not_traversals_on_either_side():
+    """One user row over one opponent position over one user leaf: ``root -> opp ->
+    leaf``. Repeats inside a session, and one session meeting a position through two
+    edges, both count once."""
+    root, opp, leaf = _positions(["e2e4", "e7e5"])
+    graph = _graph([["e2e4", "e7e5"]])
+    k = 2.0
+    decay = RootCalcConfig.coverage_depth_decay
+
+    def fraction(first: set[str], second: set[str], traversals: int) -> float:
+        overlay = EvidenceOverlay(1, "white")
+        overlay.nodes[root] = _quality(root, 1.0)
+        overlay.edges[(root, opp)] = EdgeEvidence(
+            root, opp, "e2e4", traversal_count=traversals, session_ids=first
+        )
+        overlay.edges[(opp, leaf)] = EdgeEvidence(
+            opp, leaf, "e7e5", traversal_count=traversals, session_ids=second
+        )
+        calc = _shared_calc(
+            graph, overlay, _roots(_root(root)), RootCalcConfig(report_fold_visit_k=k)
+        )
+        assert calc._coverage_fraction(root) == pytest.approx(1.0)
+        return calc._fold_coverage_fraction(root)
+
+    def expected(opp_sessions: int, leaf_sessions: int) -> float:
+        def ramp(n: int) -> float:
+            return 1.0 - math.exp(-n / k)
+
+        return (ramp(opp_sessions) + decay * ramp(leaf_sessions)) / (1.0 + decay)
+
+    assert fraction({"a"}, {"a"}, 1) == pytest.approx(expected(1, 1))
+    assert fraction({"a"}, {"a"}, 9) == pytest.approx(expected(1, 1))
+    # The opponent-turn position unions its incoming and outgoing edges.
+    assert fraction({"a", "b"}, {"b", "c"}, 9) == pytest.approx(expected(3, 2))
+
+
+def test_calibration_sweep_and_production_share_one_visit_credit():
+    fens, _ = sign_test._path(sign_test.FRESH_SANS)
+    graph = sign_test._build_graph(sign_test.FRESH_SANS, *sign_test.SIBLING_SANS)
+    roots = sign_test._roots_for([fens[0]])
+    overlay = sign_test._build_overlay(
+        [(sign_test.FRESH_SANS, 5, "base"), (sign_test.FOLD_DRILL_SANS, 1, "drill")]
+    )
+    decay = RootCalcConfig.coverage_depth_decay
+    calc = _SharedCalculator(
+        "white", graph, overlay, roots,
+        RootCalcConfig(report_fold_visit_k=3.0), sign_test.NOW,
+    )
+    for visit_k, production in (
+        (None, calc._coverage_fraction(fens[0])),
+        (3.0, calc._fold_coverage_fraction(fens[0])),
+    ):
+        swept = compute_root_coverage_decay_sweep(
+            fens[0], "white", graph, overlay, roots, (decay,), visit_k=visit_k
+        )
+        assert swept[decay] == pytest.approx(production)
+
+
+def test_visit_ramp_refuses_traversed_edges_without_session_ids():
+    # Edges rebuilt from OpeningPositionEdge rows look exactly like this. Reading them
+    # as unvisited would silently lower every user-turn row.
+    graph, overlay, roots, root, _opp, _covered = _fold_fixture()
+    _fold_calc(graph, overlay, roots, RootCalcConfig())._direct_metrics(root)
+    calc = _fold_calc(graph, overlay, roots, RootCalcConfig(report_fold_visit_k=3.0))
+    with pytest.raises(ValueError, match="session_ids"):
+        calc._direct_metrics(root)
+
+
+def test_visit_ramp_drop_on_public_anchors_fades_with_practice():
+    """The user-turn drop the ramp costs, on a public anchor and the User-14 fixture.
+    ``sign_test_opening_score.py anchors`` prints every anchor."""
+    rows = sign_test._anchor_drops((1.0, 5.0), names=("white_line", "user14"))
+    line = {count: lost for name, count, _, lost in rows if name == "white_line"}
+    (user14,) = [lost for name, _, _, lost in rows if name == "user14"]
+
+    # A line played once is one visit everywhere, so the loss is the ramp itself.
+    for k, lost in line[1].items():
+        assert lost == pytest.approx(1.0 - math.sqrt(1.0 - math.exp(-1.0 / k)))
+    for k in (1.0, 5.0):
+        assert line[1][k] > line[3][k] > line[10][k] > 0.0
+    # Well-practised positions keep nearly all of their score.
+    assert 0.0 <= user14[1.0] <= user14[5.0] < 0.01

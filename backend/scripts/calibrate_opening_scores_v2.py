@@ -2995,6 +2995,15 @@ def _diag_roots(*fens: str) -> OpeningRoots:
     return OpeningRoots(roots, {fen: frozenset([fen]) for fen in fens})
 
 
+def _fixture_sessions(count: int) -> set[str]:
+    """``count`` distinct session ids for one fixture edge, nested across edges.
+
+    ``report_fold_visit_k`` counts distinct sessions per position and refuses a traversed
+    edge that names none, so every synthetic edge says who played it.
+    """
+    return {f"s-{i}" for i in range(count)}
+
+
 def _specialist_scenario() -> tuple[OpeningGraph, EvidenceOverlay, OpeningRoots, str]:
     """One-variation specialist: strong in ONE opponent reply, unprepared for the
     siblings. The scored root is the opponent node after 1.e4 (black to move)."""
@@ -3008,7 +3017,7 @@ def _specialist_scenario() -> tuple[OpeningGraph, EvidenceOverlay, OpeningRoots,
         fen=strong, quality_sum=4.0, quality_count=4, live_attempts=4
     )
     overlay.edges[(opp, strong)] = EdgeEvidence(
-        opp, strong, "e7e5", traversal_count=4
+        opp, strong, "e7e5", traversal_count=4, session_ids=_fixture_sessions(4)
     )
     return graph, overlay, _diag_roots(opp), opp
 
@@ -3030,7 +3039,7 @@ def _broad_guard_scenario() -> tuple[OpeningGraph, EvidenceOverlay, OpeningRoots
             fen=reply, quality_sum=4.0, quality_count=4, live_attempts=4
         )
         overlay.edges[(opp, reply)] = EdgeEvidence(
-            opp, reply, uci, traversal_count=4
+            opp, reply, uci, traversal_count=4, session_ids=_fixture_sessions(4)
         )
     return graph, overlay, _diag_roots(opp), opp
 
@@ -3107,6 +3116,7 @@ def _deep_guard_scenario(
                 traversal_count=4,
                 live_attempts=4 if is_user_move else 0,
                 live_passes=4 if is_user_move else 0,
+                session_ids=_fixture_sessions(4),
             )
     return graph, overlay, _diag_roots(opp), opp
 
@@ -3134,8 +3144,9 @@ def _mix_guard_scenario() -> tuple[OpeningGraph, EvidenceOverlay, OpeningRoots, 
     unique to this one: the Black side of ``_user14_scenario`` has them too.
 
     Evidence is laid per drilled session, so the shared prefix carries both lines' and
-    every node names its sessions. The other scenarios omit ``session_ids``; anything
-    counting distinct sessions would read this one as unplayed without them.
+    every node names its sessions. The other scenarios omit ``session_ids`` on nodes;
+    anything counting a node's distinct sessions would read this one as unplayed
+    without them. Edges name their sessions in every scenario.
 
     Not wired into ``run_opponent_guard_diagnostic``; that belongs to g-mix-guard-arm4.
     """
@@ -3160,6 +3171,7 @@ def _mix_guard_scenario() -> tuple[OpeningGraph, EvidenceOverlay, OpeningRoots, 
                 (parent, child), EdgeEvidence(parent, child, uci)
             )
             edge.traversal_count += sessions
+            edge.session_ids.update(f"mix-{i}-{k}" for k in range(sessions))
             if ply % 2 == 0:
                 edge.live_attempts += sessions
                 edge.live_passes += sessions
@@ -3185,7 +3197,7 @@ def _cliff_scenario(
         review_attempts=1 if reviewed else 0,
     )
     overlay.edges[(opp, reply)] = EdgeEvidence(
-        opp, reply, "e7e5", traversal_count=1
+        opp, reply, "e7e5", traversal_count=1, session_ids=_fixture_sessions(1)
     )
     return graph, overlay, _diag_roots(opp), opp
 
@@ -3249,9 +3261,14 @@ def _user14_scenario() -> tuple[
             traversal_count=60,
             live_attempts=60,
             live_passes=60,
+            session_ids=_fixture_sessions(60),
         )
         overlay.edges[(child_fen, mid_fen)] = EdgeEvidence(
-            child_fen, mid_fen, "d2d4", traversal_count=40
+            child_fen,
+            mid_fen,
+            "d2d4",
+            traversal_count=40,
+            session_ids=_fixture_sessions(40),
         )
         overlay.edges[(mid_fen, deep_fen)] = EdgeEvidence(
             mid_fen,
@@ -3260,9 +3277,14 @@ def _user14_scenario() -> tuple[
             traversal_count=40,
             live_attempts=40,
             live_passes=40,
+            session_ids=_fixture_sessions(40),
         )
         overlay.edges[(deep_fen, leaf_fen)] = EdgeEvidence(
-            deep_fen, leaf_fen, "e4d5", traversal_count=20
+            deep_fen,
+            leaf_fen,
+            "e4d5",
+            traversal_count=20,
+            session_ids=_fixture_sessions(20),
         )
         return overlay
 
@@ -3338,6 +3360,7 @@ def _fold_mirror_scenario() -> tuple[
             traversal_count=40,
             live_attempts=40,
             live_passes=40,
+            session_ids=_fixture_sessions(40),
         )
         return overlay
 
@@ -3430,7 +3453,11 @@ def _coverage_anchor_sweep(
     overlay = EvidenceOverlay(0, player_color)
     for parent_fen, uci, child_fen in edges:
         overlay.edges[(parent_fen, child_fen)] = EdgeEvidence(
-            parent_fen, child_fen, uci, traversal_count=1
+            parent_fen,
+            child_fen,
+            uci,
+            traversal_count=1,
+            session_ids=_fixture_sessions(1),
         )
     return compute_root_coverage_decay_sweep(
         root_fen,
@@ -3443,14 +3470,11 @@ def _coverage_anchor_sweep(
     )
 
 
-def run_coverage_depth_decay_diagnostic(
-    graph: OpeningGraph | None = None,
-    routing_snapshot: DensifiedEdges | None = None,
-) -> CoverageDepthDecayDiagnostic:
-    """Re-derive the served decay from public committed opening topology only."""
+def _coverage_anchor_inputs(
+    graph: OpeningGraph, routing_snapshot: DensifiedEdges
+) -> dict[str, tuple[str, str, tuple[tuple[str, str, str], ...]]]:
+    """The four public anchors as ``name -> (root FEN, player color, edges)``."""
 
-    graph = graph or get_opening_graph()
-    routing_snapshot = routing_snapshot or load_strict_densified_edges(graph)
     white_moves = (
         "e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6", "e1g1"
     )
@@ -3461,7 +3485,7 @@ def run_coverage_depth_decay_diagnostic(
     black_positions = _diag_positions(list(black_moves))
     white_root = white_positions[0]
     black_root = black_positions[1]
-    anchor_inputs = {
+    return {
         "white_line": (
             white_root,
             "white",
@@ -3484,6 +3508,16 @@ def run_coverage_depth_decay_diagnostic(
         ),
     }
 
+
+def run_coverage_depth_decay_diagnostic(
+    graph: OpeningGraph | None = None,
+    routing_snapshot: DensifiedEdges | None = None,
+) -> CoverageDepthDecayDiagnostic:
+    """Re-derive the served decay from public committed opening topology only."""
+
+    graph = graph or get_opening_graph()
+    routing_snapshot = routing_snapshot or load_strict_densified_edges(graph)
+    anchor_inputs = _coverage_anchor_inputs(graph, routing_snapshot)
     decays = tuple(hundredths / 100.0 for hundredths in range(50, 96))
     anchor_sweeps = {
         name: _coverage_anchor_sweep(

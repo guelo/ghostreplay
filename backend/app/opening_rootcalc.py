@@ -5,7 +5,7 @@ import math
 from collections import deque
 from dataclasses import dataclass, fields, replace
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from app.fen import active_color, normalize_fen
 from app.game_phase import is_middlegame_position
@@ -276,6 +276,14 @@ class RootCalcConfig:
     #     INERT under "sums" (rejected there; see __post_init__).
     branch_norm: str = "sums"
     branch_share: float | None = None
+    # Visit credit read by the report fold ONLY (g-report-fold-ramp). ``None`` == the
+    # binary visit bit the displayed Coverage uses, so the fold reads Coverage itself.
+    # A positive k ramps each position's credit over the n distinct sessions that
+    # reached it, ``1 - exp(-n / k)``, and reads the user's best-covered route instead
+    # of the average of their moves, so no session can lower the fold (see
+    # ``_fold_coverage_fraction``). Displayed Coverage stays binary either way.
+    # Dormant until g-sm-v2-7-release. Inert while report_fold_p == 0.
+    report_fold_visit_k: float | None = None
 
     @property
     def branch_lambda(self) -> float:
@@ -409,6 +417,24 @@ class RootCalcConfig:
             if share == self.gamma / (1.0 + self.gamma):
                 share = None
             object.__setattr__(self, "branch_share", share)
+        visit_k = self.report_fold_visit_k
+        if visit_k is not None:
+            if isinstance(visit_k, bool) or not isinstance(visit_k, (int, float)):
+                raise TypeError(
+                    "report_fold_visit_k must be a real number or None; "
+                    f"got {visit_k!r}"
+                )
+            try:
+                visit_k = float(visit_k)
+            except OverflowError:
+                raise ValueError(
+                    "report_fold_visit_k must be finite; got out-of-range int"
+                ) from None
+            if not math.isfinite(visit_k) or visit_k <= 0.0:
+                raise ValueError(
+                    f"report_fold_visit_k must be finite and > 0; got {visit_k!r}"
+                )
+            object.__setattr__(self, "report_fold_visit_k", visit_k)
 
 
 # The report-fold axes are appended to the fingerprint payload ONLY when active, so
@@ -421,6 +447,7 @@ _COMPATIBILITY_FIELD_NAMES = (
     "report_self_term",
     "branch_norm",
     "branch_share",
+    "report_fold_visit_k",
 )
 
 
@@ -437,7 +464,7 @@ def _report_fold_fingerprint_tokens(config: RootCalcConfig) -> list[str]:
       scope at p == 0 must share a fingerprint.
     - ``report_self_term``: an orthogonal pre-fold quality choice that applies even
       at p == 0, so it is emitted whenever it is not the ``"keep"`` identity.
-    - ``branch_norm`` / ``branch_share``: appended LAST, in that order, so every
+    - ``branch_norm`` / ``branch_share``: appended after those, in that order, so every
       currently-active non-identity fingerprint (including the served sm-v2-6 default
       at report_fold_p=0.5) stays byte-stable. ``branch_norm`` is emitted when it is
       not the ``"sums"`` identity. ``branch_share`` is emitted ONLY under ``"ratio"``
@@ -446,6 +473,8 @@ def _report_fold_fingerprint_tokens(config: RootCalcConfig) -> list[str]:
       and canonicalizes the gamma-derived duplicate to ``None``, so both conditions
       are unreachable by construction here; they remain as the defensive statement of
       the invariant.
+    - ``report_fold_visit_k``: appended LAST, and only when it is set AND p is active,
+      since a fold that is off reads no visit credit.
     """
     tokens: list[str] = []
     if config.coverage_depth_decay != RootCalcConfig.coverage_depth_decay:
@@ -463,6 +492,8 @@ def _report_fold_fingerprint_tokens(config: RootCalcConfig) -> list[str]:
         tokens.append(f"branch_norm={config.branch_norm!r}")
         if config.branch_share is not None:
             tokens.append(f"branch_share={config.branch_share!r}")
+    if p != 0.0 and config.report_fold_visit_k is not None:
+        tokens.append(f"report_fold_visit_k={config.report_fold_visit_k!r}")
     return tokens
 
 
@@ -532,7 +563,8 @@ class NodeDebug:
     #     opening_score returned for the row.
     #   - report_fold_multiplier: bounded_coverage_fraction ** report_fold_p for an
     #     active, in-scope row, after an epsilon-tolerant bounds check and [0, 1]
-    #     clamp; 1.0 for a dormant fold or an out-of-scope row.
+    #     clamp; 1.0 for a dormant fold or an out-of-scope row. The fraction is the
+    #     displayed Coverage unless report_fold_visit_k ramps the visit credit.
     #   - report_self_term_effective: which self-term arm scored the row (see
     #     :data:`ReportSelfTermEffective`).
     pre_fold_quality: float | None = None
@@ -657,6 +689,27 @@ def _iter_named_roots(roots: OpeningRoots) -> list[OpeningRoot]:
     return result
 
 
+# One way to continue from a position in the ramped fold: settled ``(earned, available)``
+# plus the weighted children whose own route still depends on the row being scored.
+_FoldOption = tuple[float, float, tuple[tuple[float, str], ...]]
+
+
+class _FoldNode(NamedTuple):
+    """One position compiled for :meth:`_SharedCalculator._fold_coverage_fraction`."""
+
+    credit: float
+    options: tuple[_FoldOption, ...]
+    # Inclusive ``(earned, available)`` when nothing at or below it is a choice.
+    settled: tuple[float, float] | None
+    # Inclusive ``available`` of the bare book from here on, whatever has been played.
+    book_size: float
+
+
+def _session_ramp(sessions: int, visit_k: float) -> float:
+    """``1 - exp(-n / k)``: the fold's credit for n distinct sessions."""
+    return -math.expm1(-sessions / visit_k)
+
+
 class _SharedCalculator:
     def __init__(
         self,
@@ -717,6 +770,8 @@ class _SharedCalculator:
         self._coverage_off_book_cache: dict[str, tuple[str, ...]] = {}
         self._coverage_weights_cache: dict[str, dict[str, float]] = {}
         self._coverage_masses: dict[str, tuple[float, float]] = {}
+        self._fold_nodes: dict[str, _FoldNode | None] = {}
+        self._visit_session_counts: dict[str, int] | None = None
         self._coverage_failures: dict[str, _CoverageFailure] = {}
         self._coverage_active: set[str] = set()
         self._coverage_reachable_cache: dict[str, set[str]] = {}
@@ -1143,6 +1198,171 @@ class _SharedCalculator:
             return 1.0
         fraction = earned / available
         return min(1.0, max(0.0, fraction))
+
+    def _visit_sessions(self) -> dict[str, int]:
+        """Distinct sessions that traversed any edge touching each position.
+
+        Edges are the only source that covers both turns: ``NodeEvidence.session_ids``
+        exists for evaluated user moves only.
+        """
+        if self._visit_session_counts is None:
+            sessions: dict[str, set[str]] = {}
+            for (parent, child), evidence in self._overlay_edges.items():
+                if evidence.traversal_count <= 0:
+                    continue
+                if not evidence.session_ids:
+                    # An edge rebuilt from OpeningPositionEdge has no session ids.
+                    # Scoring it as unvisited would silently lower the row.
+                    raise ValueError(
+                        "report_fold_visit_k needs session_ids on every traversed edge"
+                    )
+                sessions.setdefault(parent, set()).update(evidence.session_ids)
+                sessions.setdefault(child, set()).update(evidence.session_ids)
+            self._visit_session_counts = {
+                position: len(ids) for position, ids in sessions.items()
+            }
+        return self._visit_session_counts
+
+    def _fold_node(
+        self, fen: str, decay: float, visit_k: float, nodes: dict[str, _FoldNode | None]
+    ) -> _FoldNode:
+        """Compile one position, and everything below it, for the ramped fold walk."""
+        if fen in nodes:
+            node = nodes[fen]
+            if node is None:
+                raise OpeningCoverageValidationError(
+                    _CoverageFailure(cause="opportunity_invariant", normalized_fen=fen)
+                )
+            return node
+        nodes[fen] = None  # in progress: meeting it again below is a cycle
+        credit = _session_ramp(self._visit_sessions().get(fen, 0), visit_k)
+        structural = self._coverage_structural_children(fen)
+        off_book_sessions: set[str] = set()
+        for child in self._coverage_off_book_children(fen):
+            off_book_sessions |= self._overlay_edges[(fen, child)].session_ids
+        admitted = _session_ramp(len(off_book_sessions), visit_k)
+        below = {
+            child: self._fold_node(child, decay, visit_k, nodes) for child in structural
+        }
+        average_size = 0.0
+        # Each route: child weights, off-book mass, and uncovered padding.
+        routes: list[tuple[dict[str, float], float, float]] = [({}, admitted, 0.0)]
+        if structural:
+            share = 1.0 / len(structural)
+            average_size = share * sum(node.book_size for node in below.values())
+            routes = [(dict.fromkeys(structural, share), share * admitted, 0.0)]
+            if self._is_user_turn(fen) and (len(structural) > 1 or admitted):
+                traversed = self._traversed_children.get(fen, set())
+                routes += [
+                    ({child: 1.0}, 0.0, max(0.0, average_size - node.book_size))
+                    for child, node in below.items()
+                    if child in traversed
+                ]
+
+        options: list[_FoldOption] = []
+        for weights, off_book, padding in routes:
+            earned, available = off_book, off_book + padding
+            undecided: list[tuple[float, str]] = []
+            for child, weight in weights.items():
+                mass = below[child].settled
+                if mass is None:
+                    undecided.append((weight, child))
+                else:
+                    earned += weight * mass[0]
+                    available += weight * mass[1]
+            options.append((earned, available, tuple(undecided)))
+        settled = None
+        if len(options) == 1 and not options[0][2]:
+            earned, available, _ = options[0]
+            settled = credit + decay * earned, 1.0 + decay * available
+        node = _FoldNode(
+            credit, tuple(options), settled, 1.0 + decay * average_size
+        )
+        nodes[fen] = node
+        return node
+
+    def _fold_coverage_fraction(
+        self,
+        fen: str,
+        *,
+        decay: float | None = None,
+        visit_k: float | None = None,
+        nodes: dict[str, _FoldNode | None] | None = None,
+    ) -> float:
+        """The report fold's ramped coverage operand (``report_fold_visit_k`` set).
+
+        ``earned / available`` as in :meth:`_coverage_fraction`, with four changes that
+        together mean NO session can lower it:
+
+        - A position's visit bit becomes ``1 - exp(-n / k)`` over its n sessions.
+        - Displayed Coverage averages the user's chosen moves equally, so a new move
+          takes a full share of the denominator before it has earned any credit. Here
+          each user turn takes whichever is best for the row: ONE chosen book move, or
+          the average over every book move that an unchosen position gets. A new move
+          cannot count against an established one; it counts once it is the better route.
+        - A chosen move with less book below it than the average book move there is
+          padded, uncovered, to that average. Otherwise a dead-end move (2.a3) would be
+          fully covered after a few sessions and replace a deep, well-practised route.
+          So a user whose ONLY move has less book than average reads below displayed
+          Coverage, most of all for a dead end: if that move alone read 100%, adding a
+          real route could not read less.
+        - The off-book bucket ramps in with its sessions, at full credit, ON TOP of the
+          book moves' shares instead of taking weight from them. A chosen book move is
+          read without the user's own off-book moves, so those cannot inflate it.
+
+        For a fixed route both sums are the book's constants (padding included) plus
+        non-negative multiples of the ramps, and a ramp that enters ``available`` enters
+        ``earned`` equally. The ratio is at most 1, so it never falls as sessions are
+        added. Playing only adds routes, so the maximum never falls either. It is NOT
+        bounded by displayed Coverage: a row with one well-covered and one thin user move
+        reads the former.
+
+        The routes are chosen jointly for the root's ratio (choosing the best ratio at
+        each position separately is not monotone), by Dinkelbach's iteration: maximize
+        ``earned - ratio * available`` position by position, then raise ``ratio`` until
+        it stops improving. ``decay``/``visit_k`` override the config for calibration;
+        ``nodes`` is only valid for one such pair.
+        """
+        if decay is None:
+            decay = self.config.coverage_depth_decay
+        if visit_k is None:
+            visit_k = self.config.report_fold_visit_k
+        assert visit_k is not None
+        if nodes is None:
+            nodes = {}
+        root = self._fold_node(_normalized(fen), decay, visit_k, nodes)
+
+        def best(
+            node: _FoldNode, ratio: float, masses: dict[str, tuple[float, float]]
+        ) -> tuple[float, float]:
+            chosen = 0.0, 0.0
+            chosen_value = -math.inf
+            for earned, available, undecided in node.options:
+                for weight, child in undecided:
+                    mass = masses.get(child)
+                    if mass is None:
+                        below = nodes[child]
+                        child_earned, child_available = best(below, ratio, masses)
+                        mass = (
+                            below.credit + decay * child_earned,
+                            1.0 + decay * child_available,
+                        )
+                        masses[child] = mass
+                    earned += weight * mass[0]
+                    available += weight * mass[1]
+                value = earned - ratio * available
+                if value > chosen_value:
+                    chosen, chosen_value = (earned, available), value
+            return chosen
+
+        ratio = 0.0
+        while True:
+            earned, available = best(root, ratio, {})
+            if available <= 0.0:
+                return 1.0
+            if earned / available <= ratio:
+                return min(1.0, ratio)
+            ratio = earned / available
 
     def _coverage_fraction_at_decay(self, fen: str, decay: float) -> float:
         """Evaluate the already-built coverage relation at another decay.
@@ -1609,10 +1829,11 @@ class _SharedCalculator:
         and its exponent operand is clamped to ``[0, 1]``. The fold touches ONLY
         ``opening_score`` — confidence, displayed coverage, and weighted_depth stay
         byte-identical to the pre-fold scorer, and ``_calc``'s coverage channel is
-        untouched. Scope ``"all"`` folds both turns; scope ``"user"`` folds only
-        user-turn rows. Rows that are out of scope, or that run at
-        ``report_fold_p == 0``, take an effective multiplier of 1.0 and never evaluate
-        the power or validate coverage.
+        untouched. With ``report_fold_visit_k`` set, the fraction is the session-ramped
+        :meth:`_fold_coverage_fraction` instead of the displayed one. Scope ``"all"``
+        folds both turns; scope ``"user"`` folds only user-turn rows. Rows that are out
+        of scope, or that run at ``report_fold_p == 0``, take an effective multiplier of
+        1.0 and never evaluate the power or validate coverage.
         """
         key = _normalized(fen)
         score, confidence, coverage, depth = self._calc(key, False)
@@ -1634,19 +1855,24 @@ class _SharedCalculator:
             # out-of-range (including NaN) values still fail closed rather than
             # returning a complex/NaN opening_score. Keep ``coverage`` itself raw so
             # the displayed channel remains byte-identical to the dormant scorer.
+            fold_coverage = (
+                coverage
+                if self.config.report_fold_visit_k is None
+                else self._fold_coverage_fraction(key, nodes=self._fold_nodes)
+            )
             if not (
                 -_REPORT_FOLD_COVERAGE_EPSILON
-                <= coverage
+                <= fold_coverage
                 <= 1.0 + _REPORT_FOLD_COVERAGE_EPSILON
             ):
                 raise OpeningCoverageValidationError(
                     _CoverageFailure(
                         cause="report_fold_bounds",
                         normalized_fen=key,
-                        coverage=coverage,
+                        coverage=fold_coverage,
                     )
                 )
-            bounded_coverage = min(1.0, max(0.0, coverage))
+            bounded_coverage = min(1.0, max(0.0, fold_coverage))
             multiplier = bounded_coverage**p
             opening_score *= multiplier
 
@@ -2212,9 +2438,14 @@ def compute_root_coverage_decay_sweep(
     roots: OpeningRoots,
     decays: tuple[float, ...],
     *,
+    visit_k: float | None = None,
     routing_snapshot: DensifiedEdges = EMPTY_DENSIFIED_EDGES,
 ) -> dict[float, float]:
-    """Evaluate one immutable coverage topology across calibration decays."""
+    """Evaluate one immutable coverage topology across calibration decays.
+
+    ``visit_k=None`` gives displayed Coverage; a positive value gives the operand the
+    report fold reads under ``RootCalcConfig(report_fold_visit_k=visit_k)``.
+    """
 
     if roots.get_root(opening_key) is None:
         raise ValueError(f"Unknown root: {opening_key}")
@@ -2222,6 +2453,7 @@ def compute_root_coverage_decay_sweep(
         RootCalcConfig(coverage_depth_decay=decay).coverage_depth_decay
         for decay in decays
     )
+    visit_k = RootCalcConfig(report_fold_visit_k=visit_k).report_fold_visit_k
     calculator = _SharedCalculator(
         player_color,
         graph,
@@ -2235,5 +2467,9 @@ def compute_root_coverage_decay_sweep(
     )
     return {
         decay: calculator._coverage_fraction_at_decay(opening_key, decay)
+        if visit_k is None
+        else calculator._fold_coverage_fraction(
+            opening_key, decay=decay, visit_k=visit_k
+        )
         for decay in canonical_decays
     }

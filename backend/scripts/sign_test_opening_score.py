@@ -20,6 +20,8 @@ Usage (from backend/, venv active):
     python scripts/sign_test_opening_score.py admit   # the admission step alone
     python scripts/sign_test_opening_score.py phase   # per-step + CUMULATIVE drag
     python scripts/sign_test_opening_score.py breadth # equal effort, narrow vs broad
+    python scripts/sign_test_opening_score.py fold    # report-fold step, binary vs ramped
+    python scripts/sign_test_opening_score.py anchors # score kept under the ramp, public anchors
 
 Every mode accepts the scorer axes ``--branch-norm``, ``--branch-share`` and
 ``--coverage-fold``. Every mode but ``sweep`` always prints the
@@ -33,7 +35,9 @@ at OPPONENT nodes, so no user node in them has two prepared children and the
 are the shapes that do exercise it, and they are the only instruments for the
 frontier-expansion drag owned by g-ratio-frontier-drag. ``breadth`` is the only mode
 that holds total EFFORT fixed and varies how it is spent, so it is the only one that
-can see a candidate reward repeating one reply over covering a new one.
+can see a candidate reward repeating one reply over covering a new one. Every mode
+above holds the report fold OFF; ``fold`` is the only one that reads the REPORTED score,
+so it is the instrument for ``report_fold_visit_k`` (g-report-fold-ramp).
 
 Every mode runs against the unmodified scorer.
 """
@@ -42,7 +46,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from itertools import groupby
 from pathlib import Path
@@ -173,6 +177,7 @@ def _lay(
             (parent, child), EdgeEvidence(parent, child, uci)
         )
         edge.traversal_count += sessions
+        edge.session_ids.update(f"{tag}-{i}" for i in range(sessions))
         if active_color(parent) != "white":
             continue
         edge.live_attempts += sessions
@@ -403,6 +408,7 @@ def _flip_overlay(
     child = ffens[3]
     edge = ov.edges.setdefault((head, child), EdgeEvidence(head, child, fucis[2]))
     edge.traversal_count = 2 if second else 1
+    edge.session_ids = set(node.session_ids)
     edge.live_attempts = 2 if second else 1
     edge.live_passes = 1 if second else 0
     return ov
@@ -714,6 +720,7 @@ def _lay_failed_new_move(overlay: EvidenceOverlay) -> None:
         (parent, child), EdgeEvidence(parent, child, ucis[reached])
     )
     edge.traversal_count += 1
+    edge.session_ids.add("fail-0")
     edge.live_attempts += 1
 
 
@@ -946,6 +953,208 @@ def run_breadth() -> None:
             )
 
 
+# ----------------------------------------------------------------------------- fold
+
+# Illustrative only: g-sm-v2-7-release picks the constant.
+VISIT_KS = (None, 1.0, 2.0, 3.0, 5.0, 8.0)
+# A mature 1.e4 e5 2.Nf3 line, then drills of something never played: a new opponent
+# reply, a new user move at either user-turn row, a user move the shipped book does not
+# continue, or a user move outside the book.
+FOLD_DRILL_SANS = SIBLING_SANS[0]
+FOLD_DRILLS = {
+    "new reply 2...": FOLD_DRILL_SANS,
+    "new move 2.Bc4": ["e4", "e5", "Bc4", "Nf6", "d3", "Nc6", "Nf3", "Bc5"],
+    "new move 1.d4": ["d4", "d5", "c4", "e6", "Nc3", "Nf6", "Bg5", "Be7"],
+    "dead end 2.a3": ["e4", "e5", "a3"],
+    "off-book 2.g4": ["e4", "e5", "g4", "d5"],
+}
+FOLD_ROWS = {"start (user)": 0, "1.e4 (opponent)": 1, "1.e4 e5 (user)": 2}
+
+
+def _fold_config(visit_k: float | None, axes: Axes | None = None) -> RootCalcConfig:
+    """The probed axes with the served user-turn square-root fold turned ON."""
+    return replace(
+        _config(axes=axes), report_fold_p=0.5, report_fold_visit_k=visit_k
+    )
+
+
+def _fold_runs(
+    drills: int,
+    axes: Axes | None = None,
+    drill_sans: list[str] = FOLD_DRILL_SANS,
+    *,
+    rows: dict[str, int] = FOLD_ROWS,
+    shipped_book: bool = False,
+) -> dict[float | None, list[dict[str, tuple[float, float, float, float]]]]:
+    """``k -> per drill count, row -> (reported, pre-fold, multiplier, Coverage)``.
+
+    The small book holds only the lines named here, so every one of them can reach full
+    coverage and dead ends weigh as much as real lines. ``shipped_book`` is slower and is
+    the one to read magnitudes from.
+    """
+    fens, _ = _path(FRESH_SANS)
+    options: dict = {}
+    if shipped_book:
+        from scripts import calibrate_opening_scores_v2 as cal
+
+        graph = cal.get_opening_graph()
+        options["routing_snapshot"] = cal.load_strict_densified_edges(graph)
+        options["seeds"] = [fens[min(rows.values())]]
+    else:
+        book = [sans for name, sans in FOLD_DRILLS.items() if "off-book" not in name]
+        graph = _build_graph(MATURE_SANS, FRESH_SANS, *SIBLING_SANS, *book)
+    roots = _roots_for([fens[ply] for ply in rows.values()])
+    config = _fold_config(None, axes)
+    runs: dict = {visit_k: [] for visit_k in VISIT_KS}
+    for drill in range(drills + 1):
+        overlay = _build_overlay(
+            [(FRESH_SANS, MATURE_SESSIONS, "base"), (drill_sans, drill, "drill")]
+        )
+        # The ramp moves only the multiplier, so one calculator serves every k.
+        calc = _SharedCalculator(
+            "white", graph, overlay, roots, config, NOW, debug=True, **options
+        )
+        for visit_k, points in runs.items():
+            point = {}
+            for row, ply in rows.items():
+                _, _, coverage, _ = calc._direct_metrics(fens[ply])
+                debug = calc.debug_nodes[_normalized(fens[ply])]
+                multiplier = debug.report_fold_multiplier
+                if visit_k is not None and active_color(fens[ply]) == "white":
+                    multiplier = (
+                        calc._fold_coverage_fraction(fens[ply], visit_k=visit_k)
+                        ** config.report_fold_p
+                    )
+                quality = debug.pre_fold_quality
+                point[row] = (quality * multiplier, quality, multiplier, coverage)
+            points.append(point)
+    return runs
+
+
+def run_fold(drills: int = 6) -> None:
+    """What one drill moves through the report fold, binary visit bit vs ramp.
+
+    ``d(reported) = M0*dQ + Q0*dM + dQ*dM`` for pre-fold quality Q and multiplier M, so
+    the three parts are the quality credit, the fold credit and their interaction, and
+    they sum to the total exactly. Runs on the shipped book and takes about a minute.
+    """
+    other = AXES if AXES.branch_norm == "ratio" else replace(AXES, branch_norm="ratio")
+    for axes in (AXES.reference, other):
+        print(f"\nnormalisation: {axes.label}   coverage_fold: {axes.coverage_fold}")
+        print(
+            f"{'drill':<15} {'row':<16} {'k':>6} {'before':>8} {'drill 1':>8} "
+            f"{'total':>8} {'quality':>8} {'fold':>8} {'inter':>8}"
+            "   fold step per drill, 1.."
+        )
+        print("-" * 134)
+        for name, sans in FOLD_DRILLS.items():
+            runs = _fold_runs(drills, axes, sans, shipped_book=True)
+            for row, ply in FOLD_ROWS.items():
+                if _path(FRESH_SANS)[0][ply] not in _path(sans)[0]:
+                    continue
+                if ply == 1 and sans is not FOLD_DRILL_SANS:
+                    continue  # never folded; one drill is enough to show it
+                for visit_k, run in runs.items():
+                    points = [point[row] for point in run]
+                    (before, q0, m0, _), (after, q1, m1, _) = points[:2]
+                    steps = " ".join(
+                        f"{q * (m_next - m):+7.3f}"
+                        for (_, q, m, _), (_, _, m_next, _) in zip(points, points[1:])
+                    )
+                    print(
+                        f"{name:<15} {row:<16} "
+                        f"{'binary' if visit_k is None else f'{visit_k:g}':>6} "
+                        f"{before:>8.3f} {after:>8.3f} {after - before:>+8.3f} "
+                        f"{m0 * (q1 - q0):>+8.3f} {q0 * (m1 - m0):>+8.3f} "
+                        f"{(q1 - q0) * (m1 - m0):>+8.3f}   {steps}"
+                    )
+
+
+ANCHOR_SESSIONS = (1, 3, 10)
+
+
+def _anchor_overlay(
+    color: str, edges: tuple[tuple[str, str, str], ...], sessions: int
+) -> EvidenceOverlay:
+    """Play an anchor's evidence tree ``sessions`` times per leaf, root to leaf.
+
+    A position near the root is therefore met by every session that passes through it,
+    as in real play, while a leaf is met by its own ``sessions`` only.
+    """
+    incoming = {child: (parent, uci) for parent, uci, child in edges}
+    parents = {parent for parent, _, _ in edges}
+    overlay = EvidenceOverlay(0, color)
+    for leaf in incoming.keys() - parents:
+        ids = {f"{leaf}#{i}" for i in range(sessions)}
+        child = leaf
+        while child in incoming:
+            parent, uci = incoming[child]
+            edge = overlay.edges.setdefault(
+                (parent, child), EdgeEvidence(parent, child, uci)
+            )
+            edge.traversal_count += sessions
+            edge.session_ids |= ids
+            child = parent
+    return overlay
+
+
+def _anchor_drops(
+    visit_ks: tuple[float, ...], names: tuple[str, ...] | None = None
+) -> list[tuple[str, int, float, dict[float, float]]]:
+    """How far the ramp lowers each public anchor's USER-turn row.
+
+    Each entry is ``(anchor, sessions per leaf, displayed Coverage, k -> fraction of the
+    reported score lost)``. The ramp only moves the multiplier, so the loss is
+    ``1 - ramped multiplier / binary multiplier`` whatever the pre-fold quality is. It is
+    negative where the best-covered route beats the average the binary fold reads.
+    """
+    from scripts import calibrate_opening_scores_v2 as cal
+
+    config = RootCalcConfig()
+    graph = cal.get_opening_graph()
+    routing = cal.load_strict_densified_edges(graph)
+    cases = [
+        (name, count, graph, _anchor_overlay(color, edges, count), root, color, routing)
+        for name, (root, color, edges) in cal._coverage_anchor_inputs(
+            graph, routing
+        ).items()
+        for count in ANCHOR_SESSIONS
+        if names is None or name in names
+    ]
+    if names is None or "user14" in names:
+        # Its own 60/40/20 sessions, on its own small book.
+        small, black, _, _, root, _ = cal._user14_scenario()
+        cases.append(("user14", 20, small, black, root, "black", None))
+    rows = []
+    for name, count, book, overlay, root, color, snapshot in cases:
+        extra = {} if snapshot is None else {"routing_snapshot": snapshot}
+        calc = _SharedCalculator(
+            color, book, overlay, _roots_for([root]), config, NOW, seeds=[root], **extra
+        )
+        coverage = calc._coverage_fraction(root)
+        lost = {}
+        for k in visit_ks:
+            ramped = calc._fold_coverage_fraction(root, visit_k=k)
+            lost[k] = 1.0 - (ramped / coverage) ** config.report_fold_p
+        rows.append((name, count, coverage, lost))
+    return rows
+
+
+def run_anchors() -> None:
+    visit_ks = tuple(k for k in VISIT_KS if k is not None)
+    print("\nshare of the reported user-turn score lost to the ramp, by k")
+    print(
+        f"{'anchor':<14} {'per leaf':>8} {'Coverage':>9} "
+        + " ".join(f"{f'k={k:g}':>7}" for k in visit_ks)
+    )
+    print("-" * 74)
+    for name, count, coverage, lost in _anchor_drops(visit_ks):
+        print(
+            f"{name:<14} {count:>8} {100 * coverage:>9.2f} "
+            + " ".join(f"{-100 * lost[k]:>+6.1f}%" for k in visit_ks)
+        )
+
+
 MODES = {
     "sweep": run_sweep,
     "mass": run_mass,
@@ -954,6 +1163,8 @@ MODES = {
     "admit": run_admit,
     "phase": run_phase,
     "breadth": run_breadth,
+    "fold": run_fold,
+    "anchors": run_anchors,
 }
 
 
