@@ -117,10 +117,13 @@ export const slotIsIdle = async (slot, portIsFree = isPortFree) => {
  *
  * The window this has to cover is small and specific: from the moment the seeder
  * creates the database to the moment the servers bind. Before that bind there is
- * nothing on the slot's ports to find, so a run in the middle of seeding looks
- * exactly like a run that is over. Seeding takes seconds; ten minutes is two
- * orders of magnitude of headroom, and being wrong the other way costs one file
- * surviving until the next run ten minutes later.
+ * nothing on the slot's ports to find, so a run that is still starting looks
+ * exactly like a run that is over. Seeding takes seconds, but the backend then
+ * builds its opening graph before it binds: 10-20s in a fresh checkout, and at
+ * most the 240s Playwright allows it to start (playwright.config.ts). Ten minutes
+ * is more than twice that limit, so keep it well above the limit if that grows.
+ * Being wrong the other way costs one file surviving until the next run ten
+ * minutes later.
  */
 export const ABANDONED_AFTER_MS = 10 * 60 * 1000
 

@@ -49,7 +49,11 @@ export default defineConfig({
     {
       command: 'bash scripts/e2e/start_backend.sh',
       url: `${apiURL}/health`,
-      timeout: 120_000,
+      // Covers building the opening graph from scratch, which this server does
+      // before it listens (backend/scripts/serve_e2e.py): 10-20s in a fresh
+      // checkout, several times that on a loaded machine. A server that fails to
+      // start exits, and Playwright reports that without waiting this out.
+      timeout: 240_000,
       reuseExistingServer: false,
       env: {
         ...process.env,

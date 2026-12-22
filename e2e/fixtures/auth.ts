@@ -21,8 +21,8 @@ const TRANSPORT_ERROR = /ECONNRESET|EPIPE|ECONNREFUSED|socket hang up/i
  * Playwright's request context pools sockets, so a login can land in the
  * window between the server closing an idle keep-alive connection and the
  * client noticing — it then fails with ECONNRESET before the test has done
- * anything of its own. scripts/e2e/start_backend.sh raises uvicorn's
- * --timeout-keep-alive above any gap a run produces, which shuts that window;
+ * anything of its own. backend/scripts/serve_e2e.py raises uvicorn's
+ * timeout_keep_alive above any gap a run produces, which shuts that window;
  * this retry keeps a stray transport hiccup from failing the whole gate over
  * something that is not a product defect. See g-e2e-login-econnreset.
  *

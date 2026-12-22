@@ -52,8 +52,9 @@ nothing holds that slot — reservation and both service ports free — and the 
 has not been written for ten minutes. "Is the pid in the name still alive?" would
 be wrong exactly where the reservation works, on a killed runner whose Playwright
 is still running against that database. The idle slot is not enough on its own
-either: a run that is still seeding has not bound anything yet, so it reads idle
-for a few seconds, and it is the ten minutes of silence that tells the two
+either: a run that is still seeding or building its opening graph may not have
+bound anything yet, so it can read idle for seconds, or up to the 240s startup
+limit in the worst case, and it is the ten minutes of silence that tells the two
 apart.
 
 **Measured envelope:** two pre-push suites at once pass cleanly on a quiet
@@ -146,7 +147,10 @@ Credentials can be overridden via environment variables:
 1. `scripts/e2e/start_backend.sh`:
    - activates `backend/.venv`
    - resets and seeds the E2E database named by `DATABASE_URL`
-   - runs FastAPI on `127.0.0.1:$BACKEND_PORT`
+   - builds the opening registry, then runs FastAPI on
+     `127.0.0.1:$BACKEND_PORT` (`backend/scripts/serve_e2e.py`). A fresh checkout
+     has no `backend/.opening_graph_cache`, so its first run starts 10-20s later;
+     no test pays for that build
 2. Vite dev server with `VITE_API_URL` pointed at that backend, started with
    `--strictPort` so a taken port fails immediately instead of quietly moving to
    the next one and leaving Playwright waiting on an empty `baseURL`.
