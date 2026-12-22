@@ -1,4 +1,5 @@
 """Real activity row contention, fold rechecks, SQL age and additive migration."""
+from dataclasses import replace
 from datetime import timedelta
 
 from alembic import command
@@ -7,7 +8,8 @@ from sqlalchemy import create_engine, event, inspect, select, update
 from conftest import pg_required
 from app import opportunity_fold as fold
 from app.models import GameSession, OpponentTargetFact
-from app.opportunity_cleanup import backlog, recently_active, scheduled_sweep
+from app.opportunity_cleanup import (SCHEDULED_LIMITS, backlog, recently_active,
+                                     scheduled_sweep)
 from app.opportunity_fold import FoldOutcome
 from app.opportunity_retention import database_clock
 from app.session_activity import stamp_activity
@@ -89,7 +91,11 @@ def test_pg_activity_arriving_during_export_defers_normal_but_not_forced_transfe
     assert backlog(pg_engine, USER_ID).pairs == 2
     assert not list(tmp_path.rglob('*.json'))
     monkeypatch.setattr(fold, 'write_export', real_export)
-    report = scheduled_sweep(pg_engine, max_attempts=1)
+    # One attempt must fold both rows, so a stall on a loaded machine may not
+    # spend it: relax the production time budgets, which are not under test here.
+    patient = replace(SCHEDULED_LIMITS, transaction_deadline=30.0,
+                      statement_timeout_ms=30_000, idle_in_transaction_ms=30_000)
+    report = scheduled_sweep(pg_engine, limits=patient, max_attempts=1)
     assert report.sweep.rows_deleted == 2
     assert report.remaining[USER_ID].pairs == 0
 
