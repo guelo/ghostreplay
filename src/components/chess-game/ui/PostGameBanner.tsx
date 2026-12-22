@@ -55,6 +55,12 @@ type PostGameBannerProps = {
   onShowStartOverlay: () => void;
 };
 
+/** Tinted badge for a signed change; zero (or no prior value) is neutral. */
+const changeBadgeClass = (change: number): string => {
+  const tone = change > 0 ? "up" : change < 0 ? "down" : "neutral";
+  return `game-end-stat__badge game-end-stat__badge--${tone}`;
+};
+
 const PostGameBanner = ({
   isGameActive,
   isPracticeContinuation,
@@ -185,13 +191,13 @@ const PostGameBanner = ({
         {showStatList && (
           <div className="game-end-stats">
             {showEloRow && ratingChange && (
-              <p
-                className={`game-end-stat ${eloDelta >= 0 ? "game-end-stat--up" : "game-end-stat--down"}`}
-              >
+              <p className="game-end-stat">
                 <span className="game-end-stat__label">
                   {selectedLabel} change:
                 </span>
-                <span className="game-end-stat__delta">
+                <span
+                  className={`game-end-stat__delta ${changeBadgeClass(eloDelta)}`}
+                >
                   {`${eloDelta >= 0 ? "+" : ""}${eloDelta}`}
                 </span>
                 {selectedLabel === "Elo" && (
@@ -228,19 +234,17 @@ const PostGameBanner = ({
             {showOpeningRows &&
               !openingsPending &&
               changedOpenings.map((row) => {
-                // `is_new` has no before to subtract from, so it is toneless: it
-                // reads as "new -> 41.0", not as a numeric gain.
-                const tone = row.isNew
-                  ? ""
-                  : row.badge.dir === "up"
-                    ? " game-end-stat--up"
-                    : " game-end-stat--down";
+                // `is_new` has no before to subtract from, so its badge is
+                // neutral: it reads as "new -> 41", not as a numeric gain.
+                const badgeClass = changeBadgeClass(
+                  row.isNew ? 0 : row.badge.diff,
+                );
                 return (
-                  <p key={row.key} className={`game-end-stat${tone}`}>
+                  <p key={row.key} className="game-end-stat">
                     <span className="game-end-stat__label" title={row.name}>
                       {row.name}:
                     </span>
-                    <span className="game-end-stat__delta">
+                    <span className={`game-end-stat__delta ${badgeClass}`}>
                       {row.isNew
                         ? "new"
                         : `${row.badge.diff > 0 ? "+" : ""}${formatOpeningDeltaValue(row.badge.diff)}`}

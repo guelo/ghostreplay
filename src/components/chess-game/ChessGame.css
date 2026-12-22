@@ -1518,14 +1518,14 @@
 .game-end-stats {
     display: flex;
     flex-direction: column;
-    gap: 0.3rem;
+    gap: 0.45rem;
     min-width: 0;
 }
 
 /*
- * One row per number. This generalizes the old .rating-delta — same entrance
- * animation and same sign colours, now shared by the Elo, accuracy, and opening
- * rows instead of duplicated per row type.
+ * One row per number, shared by the Elo, accuracy, and opening rows. Signed
+ * changes carry a tinted badge; accuracy is an absolute value, so it stays plain
+ * text in the shared accuracyColor() gradient. All stat text clears 4.5:1.
  */
 .game-end-stat {
     display: flex;
@@ -1553,27 +1553,44 @@
 
 .game-end-stat__delta {
     flex: 0 0 auto;
+    line-height: 1.2;
+}
+
+.game-end-stat__badge {
+    padding: 0.1rem 0.4rem;
+    border-radius: 999px;
+    font-size: 1rem;
+    /* Inset ring instead of a border: it must not change the row height. */
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent);
+}
+
+.game-end-stat__badge--up {
+    color: #125c36;
+    background: #d7eadb;
+}
+
+.game-end-stat__badge--down {
+    color: #962b30;
+    background: #f8dcda;
+}
+
+.game-end-stat__badge--neutral {
+    color: var(--text-secondary);
+    background: #e7dfd2;
 }
 
 .game-end-stat__value {
     flex: 0 0 auto;
     font-weight: 400;
     font-size: 0.85rem;
-    opacity: 0.8;
-}
-
-.game-end-stat--up {
-    color: #4caf50;
-}
-
-.game-end-stat--down {
-    color: #ef5350;
+    color: #695f4d;
 }
 
 /* Not-yet-resolved rows (accuracy still analyzing, opening scores reconciling).
  * Subdued so a placeholder never reads as a result. */
-.game-end-stat--muted {
-    color: var(--text-secondary);
+.game-end-stat--muted,
+.game-end-stat--muted .game-end-stat__label {
+    color: #706554;
     font-weight: 500;
 }
 
