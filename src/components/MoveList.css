@@ -856,6 +856,8 @@
     overflow-y: auto;
     overflow-x: hidden;
     min-height: 0;
+    /* Clip the solid header to the container's rounded top corners */
+    border-radius: calc(1rem - 1px) calc(1rem - 1px) 0 0;
 }
 .move-list-empty {
     margin: 0;
@@ -865,6 +867,8 @@
 }
 .move-list-grid {
     display: grid;
+    --player-stripe-width: 3px;
+    --player-stripe-color: var(--color-indigo-700);
     grid-template-columns: 2.5rem 1fr 1fr;
     align-items: center;
     position: relative;
@@ -876,26 +880,26 @@
 .move-list-grid[data-player-col="black"] {
     grid-template-columns: 2.5rem 1fr 1.4fr;
 }
-/* Continuous tint band behind the player's column */
+/* Continuous stripe and tint behind the player's column */
 .move-list-grid[data-player-col]::before {
     content: "";
     position: absolute;
-    top: 0;
-    bottom: 0;
-    background: color-mix(in srgb, var(--brand-secondary) 6%, transparent);
+    inset: 0;
+    border-left: var(--player-stripe-width) solid var(--player-stripe-color);
+    background: color-mix(in srgb, var(--brand-secondary) 10%, transparent);
     pointer-events: none;
     z-index: -1;
 }
+/* The grid area is the containing block, so the band tracks the real column */
 .move-list-grid[data-player-col="white"]::before {
-    left: 2.5rem;
-    width: calc((100% - 2.5rem) * 0.5833);
+    grid-column: 2 / 3;
 }
 .move-list-grid[data-player-col="black"]::before {
-    right: 0;
-    width: calc((100% - 2.5rem) * 0.5833);
+    grid-column: 3 / 4;
 }
 .move-list-header {
     display: flex;
+    align-self: stretch;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
@@ -913,10 +917,13 @@
 }
 /* "You" header — prominent treatment */
 .move-list-header--you {
-    color: var(--text-primary);
+    color: var(--color-white);
     font-size: 0.8rem;
-    border-bottom: 2px solid var(--brand-secondary);
-    background: color-mix(in srgb, var(--brand-secondary) 6%, var(--bg-secondary));
+    font-weight: 700;
+    /* Line the label up with the moves: stripe + cell border + cell padding */
+    padding-left: calc(var(--player-stripe-width) + 1px + 0.3rem);
+    border-bottom-color: var(--player-stripe-color);
+    background: var(--player-stripe-color);
 }
 .move-list-header-eval {
     text-transform: none;
@@ -944,13 +951,14 @@
     padding: 0.35rem 0.3rem;
     border: 1px solid transparent;
     background: transparent;
-    color: var(--text-secondary);
+    /* Engine moves stay quiet; the player's column overrides this below */
+    color: color-mix(in srgb, var(--text-secondary) 30%, var(--text-tertiary));
     border-radius: 0;
     white-space: nowrap;
     overflow: hidden;
     font-size: 0.9rem;
     font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
-    font-weight: 500;
+    font-weight: 400;
     cursor: pointer;
     text-align: left;
     position: relative;
@@ -989,25 +997,47 @@
     grid-column: 3;
     border-left: 1px solid var(--border-color);
 }
+/* The stripe replaces the divider when the player's column is on the right */
+:where(.move-list-grid[data-player-col="black"]) .move-col-black,
+:where(.move-list-grid[data-player-col="black"]) .move-button-placeholder {
+    border-left-color: transparent;
+}
+/* :where() keeps this below the classification and selected colors */
+:where(.move-list-grid[data-player-col="white"]) .move-col-white,
+:where(.move-list-grid[data-player-col="black"]) .move-col-black {
+    color: var(--text-secondary);
+}
 .move-button:hover {
     background: var(--hover-overlay);
-    border-color: var(--border-color);
+    border-color: var(--border-color-strong);
 }
 .move-button.selected {
     background: var(--card-bg-selected);
     border-color: var(--brand-secondary);
     color: var(--text-primary);
 }
-/* Player column: bigger move text */
+/* Inset so neighboring cells and the scroll container cannot clip the ring */
+.move-button:focus-visible {
+    outline: 2px solid var(--text-primary);
+    outline-offset: -2px;
+}
+/* Player column: bigger, bolder move text, inset to keep the stripe visible */
 .move-list-grid[data-player-col="white"] .move-col-white.move-button,
 .move-list-grid[data-player-col="black"] .move-col-black.move-button {
+    margin-left: var(--player-stripe-width);
     font-size: 1rem;
+    font-weight: 700;
+}
+/* Tighter icon gap wins back the width the stripe takes from long moves */
+.move-list-grid[data-player-col="white"] .move-col-white .move-icon-stage,
+.move-list-grid[data-player-col="black"] .move-col-black .move-icon-stage {
+    margin-right: 0.2em;
 }
 /* Eval formula below move */
 .move-eval {
     font-size: 0.6rem;
     font-weight: 600;
-    opacity: 0.7;
+    opacity: 0.8;
     line-height: 1;
     white-space: nowrap;
     overflow: hidden;
@@ -1019,6 +1049,7 @@
 .move-list-grid[data-player-col="white"] .move-col-white .move-eval,
 .move-list-grid[data-player-col="black"] .move-col-black .move-eval {
     font-size: 0.65rem;
+    opacity: 0.7;
 }
 .move-eval:empty {
     display: none;
