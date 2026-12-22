@@ -208,8 +208,8 @@ def main(argv: list[str] | None = None) -> int:
         return refuse(
             4,
             "the load guard rejected the artifact and committed provenance record "
-            f"({type(exc).__name__}). An older schema needs a checkout of the revision "
-            "that captured it.",
+            f"({type(exc).__name__}). An older schema needs a checkout that "
+            "still reads it and whose committed provenance record matches the artifact.",
         )
     except OSError as exc:
         return refuse(4, exc.strerror or "I/O error")

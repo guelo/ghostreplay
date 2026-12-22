@@ -219,6 +219,12 @@ class EdgeEvidence:
     live_fails: int = 0
     quality_sum: float = 0.0
     quality_count: int = 0
+    # Distinct game_sessions that TRAVERSED this edge, by either side. Broader than
+    # ``NodeEvidence.session_ids``, which needs a user move with an eval or quality:
+    # opponent moves and unevaluated user moves count here too, so an edge can name a
+    # session that appears on no node. Not read by the scorer and not persisted in
+    # ``OpeningPositionEdge``.
+    session_ids: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1339,6 +1345,7 @@ def _record_edge(
 ) -> None:
     edge = _get_or_create_edge(edges, mr.norm_before, mr.norm_after, uci)
     edge.traversal_count += 1
+    edge.session_ids.add(mr.session_id)
     if is_user_move and mr.eval_delta is not None:
         edge.live_attempts += 1
         if mr.eval_delta < PASS_THRESHOLD:

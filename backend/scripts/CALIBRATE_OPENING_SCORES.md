@@ -44,11 +44,16 @@ Capture reads PostgreSQL in one repeatable-read snapshot, retries if the cohort 
 the fence, pseudonymizes the artifact, writes it atomically with mode `0600`, then publishes
 the reviewable provenance record at `backend/scripts/fixtures/cohort_provenance.json`.
 
-Artifact schema v3 records each pair's distinct score-contributing sessions as exact
+Artifact schema v4 records each pair's distinct score-contributing sessions as exact
 `normal`/`drill` counts. Capture derives them from the sessions represented by the frozen
-overlay and fences the complete session-to-mode mapping across the snapshot window. Schema-v2
-artifacts cannot reconstruct that information and are deliberately unsupported for readiness
-analysis; capture a fresh v3 artifact rather than editing or migrating old private bytes. A
+overlay and fences the complete session-to-mode mapping across the snapshot window. It also
+records, on every edge, the pseudonymous tokens of the sessions that traversed it. Those can
+include sessions that contributed no score evidence, which the mode counts leave out. Artifacts
+of schema v3 and older cannot reconstruct this information and are refused; capture a fresh v4
+artifact rather than editing or migrating old private bytes. To re-read an old artifact, use a
+checkout whose committed `cohort_provenance.json` matches the artifact's SHA-256 and that predates
+schema v4. The revision that captured it does not work: its provenance record was committed only
+after the capture. A
 converted drill remains classified as `drill` because its persisted `session_mode` is not
 rewritten. If a contributing session is deleted or becomes unclassifiable after the snapshot,
 the post-snapshot fence treats that as movement and retries; an invalid mapping already present
@@ -118,7 +123,7 @@ the statistical work in `g-cutoff-recalib`:
 cd backend
 source .venv/bin/activate
 python scripts/calibrate_opening_scores_v2.py cutoff-readiness \
-  --artifact /absolute/private/store/cohort-v3.json \
+  --artifact /absolute/private/store/cohort-v4.json \
   --report-output /absolute/private/store/readiness-2026-08.json \
   --baseline-report /absolute/private/store/readiness-baseline.json
 ```

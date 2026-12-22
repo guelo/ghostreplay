@@ -1763,6 +1763,7 @@ def _fz_overlay(uid: int, color: str, n: int, *, last_days: int = 2) -> Evidence
         root, e4, "e2e4",
         traversal_count=n, live_attempts=n, live_passes=n, live_fails=0,
         quality_sum=float(n), quality_count=n,
+        session_ids={f"{uid}-{color}-{i}" for i in range(n)},
     )
     if n:
         overlay.source_counts["session_eval"] = n
@@ -1986,7 +1987,7 @@ class TestReleaseGuardKeys:
         assert cal.RELEASE_GUARD_CHILD_OPENING_KEY == normalize_fen(board.fen())
 
     def test_pinned_module_constants(self):
-        assert cal.ARTIFACT_SCHEMA_VERSION == 3
+        assert cal.ARTIFACT_SCHEMA_VERSION == 4
         assert cal.COHORT_RULES_ID == "opening-cohort-rules-v1"
         assert cal.DEFAULT_MIN_OBSERVATIONS == 20
         assert cal.TIMESTAMP_FLOOR == datetime(2000, 1, 1, tzinfo=timezone.utc)
@@ -2316,7 +2317,7 @@ class TestSemanticRejectionTable:
 
     def test_unsupported_schema_version(self):
         def p(pl):
-            pl["header"]["schema_version"] = 4
+            pl["header"]["schema_version"] = cal.ARTIFACT_SCHEMA_VERSION + 1
         _fz_reject(p, "unsupported schema", exc=cal.UnsupportedArtifactSchemaError)
 
     def test_format_malformed_cohort_rules(self):
@@ -2383,11 +2384,11 @@ def _fz_two_node_inputs():
     )
     overlay.edges[(root, e4)] = EdgeEvidence(
         root, e4, "e2e4", traversal_count=10, live_attempts=10, live_passes=10, live_fails=0,
-        quality_sum=10.0, quality_count=10,
+        quality_sum=10.0, quality_count=10, session_ids={f"s{i}" for i in range(10)},
     )
     overlay.edges[(e5_fen, nf3_fen)] = EdgeEvidence(
         e5_fen, nf3_fen, "g1f3", traversal_count=15, live_attempts=15, live_passes=15, live_fails=0,
-        quality_sum=15.0, quality_count=15,
+        quality_sum=15.0, quality_count=15, session_ids={f"s{i}" for i in range(5, 20)},
     )
     overlay.source_counts["session_eval"] = 25
     inputs = _fz_inputs()
@@ -2423,11 +2424,11 @@ def _fz_shared_session_inputs():
     )
     overlay.edges[(root, e4)] = EdgeEvidence(
         root, e4, "e2e4", traversal_count=1, live_attempts=1, live_passes=1, live_fails=0,
-        quality_sum=1.0, quality_count=1,
+        quality_sum=1.0, quality_count=1, session_ids={"a"},
     )
     overlay.edges[(e5, nf3)] = EdgeEvidence(
         e5, nf3, "g1f3", traversal_count=2, live_attempts=2, live_passes=2, live_fails=0,
-        quality_sum=2.0, quality_count=2,
+        quality_sum=2.0, quality_count=2, session_ids={"a", "b"},
     )
     overlay.source_counts["session_eval"] = 3
     inputs = _fz_inputs()
@@ -2784,6 +2785,18 @@ class TestCaptureAttestation:
         )
         assert "missing required" not in msg
 
+    def test_genuine_v3_artifact_is_refused_not_loaded_without_edge_sessions(self):
+        payload = json.loads(_fz_freeze())
+        payload["header"]["schema_version"] = 3
+        for pair in payload["pairs"]:
+            for edge in pair["edges"]:
+                del edge["session_tokens"]
+        bs = cal._canonical_dumps(payload)
+        msg = _fz_reject_bytes(
+            bs, _fz_prov(bs), "unsupported schema", cal.UnsupportedArtifactSchemaError
+        )
+        assert "missing required" not in msg
+
     def test_genuine_v2_record_gets_version_diagnostic(self):
         bs = _fz_freeze()
         record = json.loads(_fz_prov(bs))
@@ -2850,6 +2863,48 @@ class TestSessionTokenUnion:
         header, pairs = cal.validate_artifact_bytes(_fz_freeze(inputs))
         loaded = next(p for p in pairs if len(p.overlay.nodes) == 2).overlay
         assert _fz_game_count(loaded) == orig_games == 20
+
+    def test_edge_sessions_round_trip_with_the_node_identities(self):
+        """Edge tokens reconstruct the captured sets under ONE pseudonym per session. A
+        session seen only on an edge is numbered after every node session (its raw id
+        here sorts first), so node tokens and the mode counts do not move."""
+        inputs = _fz_shared_session_inputs()
+        overlay = inputs[1].overlay
+        before = json.loads(_fz_freeze(inputs))["pairs"]
+        (first, second) = sorted(overlay.edges)
+        overlay.edges[first].session_ids.add("0-edge-only")
+        overlay.edges[first].traversal_count += 1
+
+        frozen = _fz_freeze(inputs)
+
+        assert b"0-edge-only" not in frozen
+        after = json.loads(frozen)["pairs"]
+        for old, new in zip(before, after, strict=True):
+            assert new["nodes"] == old["nodes"]
+            assert new["session_mode_counts"] == old["session_mode_counts"]
+        loaded = next(p for p in _fz_load(frozen).pairs if len(p.overlay.nodes) == 2)
+        pid = loaded.pair_id
+        token = {"a": f"{pid}-g0", "b": f"{pid}-g1", "0-edge-only": f"{pid}-g2"}
+        for key, edge in overlay.edges.items():
+            assert loaded.overlay.edges[key].session_ids == {
+                token[sid] for sid in edge.session_ids
+            }
+        assert _fz_game_count(loaded.overlay) == 2
+
+    @pytest.mark.parametrize(
+        "tokens,match",
+        [
+            ([], "cannot describe traversal_count"),
+            ([f"pair-02-g{k}" for k in range(26)], "cannot describe traversal_count"),
+            (["pair-02-g0", "pair-02-g99"], "edge-only session tokens"),
+            (["pair-01-g0"], "cross-pair"),
+        ],
+        ids=["traversed-without-session", "more-than-traversals", "gap", "cross-pair"],
+    )
+    def test_edge_tokens_the_producer_cannot_emit_are_rejected(self, tokens, match):
+        def p(pl):
+            pl["pairs"][2]["edges"][0]["session_tokens"] = tokens
+        _fz_reject(p, match)
 
     def test_leading_zero_token_string_rejected(self):
         # `g00` parses to k=0 via int(...) but is NOT the canonical spelling `g0`.

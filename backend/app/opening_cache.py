@@ -1280,7 +1280,8 @@ def _edge_evidence_from_row(row) -> EdgeEvidence:
 
     The tree never reads quality, so the reconstructed ``EdgeEvidence`` carries
     ``quality_sum=0.0, quality_count=0`` (the columns are not persisted; see
-    ``OpeningPositionEdge``).
+    ``OpeningPositionEdge``). ``session_ids`` is not persisted either, so it is empty
+    here whatever ``traversal_count`` says.
     """
     return EdgeEvidence(
         parent_fen=row.parent_fen,

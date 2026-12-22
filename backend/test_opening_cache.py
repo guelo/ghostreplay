@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import datetime, timedelta, timezone
 import uuid
 from unittest.mock import patch
@@ -57,6 +57,7 @@ from app.opening_cache import (
 from app.opening_score_scheduler import OpeningScoreTrigger
 from app.game_phase import DIVIDER_VERSION
 from app.opening_evidence import (
+    EdgeEvidence,
     FRESHNESS_CONTRACT_VERSION,
     OPENING_EVIDENCE_INPUTS_VERSION,
 )
@@ -2520,6 +2521,48 @@ def test_recompute_persists_observed_edges(db_session):
         assert row.live_fails == edge.live_fails
         assert row.user_id == 123 and row.player_color == "black"
         assert row.computed_at == batch.computed_at
+
+
+def test_scoring_and_persistence_never_read_edge_session_ids(db_session, monkeypatch):
+    """Edge session ids are inert until a scoring axis reads them on purpose. Any read
+    between the overlay build and the stored batch raises here."""
+
+    class UnreadableSessions(EdgeEvidence):
+        @property
+        def session_ids(self):
+            raise AssertionError("edge session_ids was read")
+
+        @session_ids.setter
+        def session_ids(self, value):
+            pass
+
+    guarded = []
+
+    def guarded_overlay(*args, **kwargs):
+        overlay = _real_overlay_evidence(*args, **kwargs)
+        for key, edge in overlay.edges.items():
+            assert edge.session_ids
+            values = {
+                f.name: getattr(edge, f.name)
+                for f in fields(edge)
+                if f.name != "session_ids"
+            }
+            overlay.edges[key] = UnreadableSessions(**values)
+            guarded.append(key)
+        return overlay
+
+    _seed_black_opening_session(db_session)
+    monkeypatch.setattr("app.opening_cache.overlay_evidence", guarded_overlay)
+
+    batch = recompute_opening_scores(db_session, 123, "black")
+
+    assert guarded
+    assert (
+        db_session.query(OpeningPositionEdge)
+        .filter(OpeningPositionEdge.batch_id == batch.id)
+        .count()
+        > 0
+    )
 
 
 def test_edge_rows_cascade_through_batch_retention(db_session):

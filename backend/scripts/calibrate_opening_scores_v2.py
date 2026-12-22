@@ -1494,7 +1494,11 @@ def build_grid_report(
 # counts by persisted game_sessions.session_mode. A v2 artifact cannot reconstruct this
 # after the fact and is refused with UnsupportedArtifactSchemaError; readiness capture
 # must publish fresh v3 bytes.
-ARTIFACT_SCHEMA_VERSION: int = 3
+#
+# v4 (g-edge-session-ids): every edge carries the session tokens that traversed it. A v3
+# artifact never recorded them and is refused with UnsupportedArtifactSchemaError rather
+# than loaded with empty sets, which would read as "no session played this edge".
+ARTIFACT_SCHEMA_VERSION: int = 4
 # The pinned lower instant used only to bound the offset range and keep offset
 # reconstruction (as_of - timedelta(us)) total. A fixed aware-UTC constant, never a
 # per-run value.
@@ -1874,14 +1878,23 @@ def _freeze_pair(
     all_sessions = sorted(
         {sid for node in overlay.nodes.values() for sid in node.session_ids}
     )
-    token_by_session = {sid: f"{pair_id}-g{k}" for k, sid in enumerate(all_sessions)}
+    # Sessions seen only on edges (opponent moves, unevaluated user moves) are numbered
+    # AFTER every node session, so the node tokens stay exactly g0..g(N-1) and keep
+    # matching session_mode_counts, which counts score-contributing sessions only.
+    edge_only_sessions = sorted(
+        {sid for edge in overlay.edges.values() for sid in edge.session_ids}
+        - set(all_sessions)
+    )
+    token_by_session = {
+        sid: f"{pair_id}-g{k}" for k, sid in enumerate(all_sessions + edge_only_sessions)
+    }
 
     node_objs = [
         _freeze_node(node, token_by_session, as_of)
         for node in sorted(overlay.nodes.values(), key=lambda n: n.fen)
     ]
     edge_objs = [
-        _freeze_edge(overlay.edges[key])
+        _freeze_edge(overlay.edges[key], token_by_session)
         for key in sorted(overlay.edges)
     ]
     phase_samples = [
@@ -1934,7 +1947,7 @@ def _freeze_node(node: NodeEvidence, token_by_session: dict[str, str], as_of: da
     }
 
 
-def _freeze_edge(edge: EdgeEvidence) -> dict:
+def _freeze_edge(edge: EdgeEvidence, token_by_session: dict[str, str]) -> dict:
     return {
         "parent_fen": edge.parent_fen,
         "child_fen": edge.child_fen,
@@ -1945,6 +1958,9 @@ def _freeze_edge(edge: EdgeEvidence) -> dict:
         "live_fails": edge.live_fails,
         "quality_sum": _canonical_float(edge.quality_sum),
         "quality_count": edge.quality_count,
+        "session_tokens": sorted(
+            (token_by_session[sid] for sid in edge.session_ids), key=_token_suffix
+        ),
     }
 
 
@@ -2074,7 +2090,7 @@ _NODE_KEYS = frozenset({
 })
 _EDGE_KEYS = frozenset({
     "parent_fen", "child_fen", "uci", "traversal_count", "live_attempts",
-    "live_passes", "live_fails", "quality_sum", "quality_count",
+    "live_passes", "live_fails", "quality_sum", "quality_count", "session_tokens",
 })
 _PHASE_SAMPLE_KEYS = frozenset({"opening_interval_len", "middle_ply", "end_ply"})
 _PROVENANCE_KEYS = frozenset({
@@ -2355,7 +2371,7 @@ def _validate_offset(value: object, upper_us: int, label: str) -> int | None:
     return us
 
 
-def _validate_edge(edge: object, index: int, prev_key: tuple[str, str] | None, seen: set[tuple[str, str]], label: str):
+def _validate_edge(edge: object, index: int, pair_id: str, prev_key: tuple[str, str] | None, seen: set[tuple[str, str]], label: str):
     obj = _require_keys(edge, _EDGE_KEYS, f"{label}.edges[{index}]")
     lbl = f"{label}.edges[{index}]"
     parent = _check_str(obj["parent_fen"], f"{lbl}.parent_fen")
@@ -2398,6 +2414,14 @@ def _validate_edge(edge: object, index: int, prev_key: tuple[str, str] | None, s
         raise ArtifactSemanticError(
             f"{lbl}.quality_sum {quality_sum} out of [0, quality_count={quality_count}]"
         )
+    tokens = _validate_session_tokens(obj["session_tokens"], pair_id, f"{lbl}.session_tokens")
+    # Every traversal records its session, so a traversed edge names at least one and
+    # never more than it has traversals.
+    if len(tokens) > traversal_count or (traversal_count > 0 and not tokens):
+        raise ArtifactSemanticError(
+            f"{lbl}: {len(tokens)} session_tokens cannot describe traversal_count "
+            f"{traversal_count}"
+        )
     key = (parent, child)
     if key in seen:
         raise ArtifactSemanticError(f"{label} has a duplicate edge key (parent_fen, child_fen): {key}")
@@ -2413,6 +2437,7 @@ def _validate_edge(edge: object, index: int, prev_key: tuple[str, str] | None, s
         live_fails=live_fails,
         quality_sum=quality_sum,
         quality_count=quality_count,
+        session_ids=set(tokens),
     )
     return key, edge_ev
 
@@ -2472,7 +2497,7 @@ def _validate_pair(pair: object, index: int, header: LoadedHeader) -> LoadedPair
     seen_edges: set[tuple[str, str]] = set()
     prev_edge: tuple[str, str] | None = None
     for j, edge in enumerate(edges_arr):
-        key, edge_ev = _validate_edge(edge, j, prev_edge, seen_edges, label)
+        key, edge_ev = _validate_edge(edge, j, pair_id, prev_edge, seen_edges, label)
         seen_edges.add(key)
         prev_edge = key
         edge_items.append((key, edge_ev))
@@ -2497,9 +2522,10 @@ def _validate_pair(pair: object, index: int, header: LoadedHeader) -> LoadedPair
         )
 
     # Per-pair session-token union must be EXACTLY the contiguous zero-based set of
-    # STRING tokens {pair_id-g0 … pair_id-g(N-1)} (every assigned token touches >= 1
-    # node). Compared as exact strings, not numeric suffixes: reconstruction keeps the
-    # raw token strings as session_ids and _aggregate_metadata unions those strings, so
+    # STRING tokens {pair_id-g0 … pair_id-g(N-1)} (every score-contributing session
+    # touches >= 1 node; edge-only sessions are numbered after them). Compared as exact
+    # strings, not numeric suffixes: reconstruction keeps the raw token strings as
+    # session_ids and _aggregate_metadata unions those strings, so
     # the guard must count exactly what game_count counts. (`_validate_session_tokens`
     # already pins each token to its canonical spelling, so no two strings share a k.)
     token_union = {t for _, _, tokens in node_items for t in tokens}
@@ -2508,6 +2534,12 @@ def _validate_pair(pair: object, index: int, header: LoadedHeader) -> LoadedPair
         raise ArtifactSemanticError(
             f"{label}: session-token union is not the contiguous zero-based set "
             f"{{{pair_id}-g0 … {pair_id}-g{len(token_union) - 1}}}"
+        )
+    all_tokens = token_union.union(*(ev.session_ids for _, ev in edge_items))
+    if all_tokens != {f"{pair_id}-g{k}" for k in range(len(all_tokens))}:
+        raise ArtifactSemanticError(
+            f"{label}: edge-only session tokens do not continue the node tokens "
+            f"contiguously from {pair_id}-g{len(token_union)}"
         )
     if session_mode_counts.total != len(token_union):
         raise ArtifactSemanticError(
@@ -10404,7 +10436,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     )
     readiness.add_argument(
         "--artifact", required=True, type=Path,
-        help="ABSOLUTE path to a schema-v3 frozen artifact outside every worktree.",
+        help="ABSOLUTE path to a schema-v4 frozen artifact outside every worktree.",
     )
     readiness.add_argument(
         "--report-output", required=True, type=Path,

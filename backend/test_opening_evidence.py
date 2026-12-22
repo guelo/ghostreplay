@@ -320,6 +320,30 @@ class TestLiveMoves:
         # No node evidence for the opponent's source position.
         assert FEN_E4 not in ov.nodes
 
+    def test_edge_session_ids_count_distinct_sessions_for_both_sides(
+        self, db_session, branching_graph
+    ):
+        """Every traversal names its session: user and opponent edges alike, with or
+        without an eval, once per game however often the game repeats the edge."""
+        _insert_user(db_session)
+        shuffle = ["g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6"]
+        repeated = _insert_session(db_session)
+        _insert_line(db_session, repeated, shuffle)
+        unevaluated = _insert_session(db_session)
+        _insert_line(db_session, unevaluated, shuffle[:2], eval_delta=None)
+
+        ov = overlay_evidence(db_session, 1, "white", branching_graph)
+
+        after_nf3 = _fen_after_moves("g1f3")
+        user_edge = ov.edges[(FEN_ROOT, after_nf3)]
+        opponent_edge = ov.edges[(after_nf3, _fen_after_moves("g1f3", "g8f6"))]
+        for edge in (user_edge, opponent_edge):
+            assert edge.traversal_count == 3
+            assert edge.session_ids == {repeated, unevaluated}
+        # The node side keeps its narrower rule.
+        assert ov.nodes[FEN_ROOT].session_ids == {repeated}
+        assert after_nf3 not in ov.nodes
+
     def test_null_fen_before_skipped(self, db_session, branching_graph):
         _insert_user(db_session)
         sid = _insert_session(db_session)

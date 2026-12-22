@@ -345,6 +345,7 @@ def _edge_tuple(e) -> tuple:
     return (
         e.parent_fen, e.child_fen, e.uci, e.traversal_count, e.live_attempts,
         e.live_passes, e.live_fails, e.quality_sum, e.quality_count,
+        tuple(sorted(e.session_ids)),
     )
 
 
