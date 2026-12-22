@@ -44,6 +44,22 @@ COVERAGE_FOLD_MODES = frozenset({"off", "gate", "gate_x_cov"})
 # then its weight alone. Dormant: "sums" remains the default until g-sm-v2-7-release.
 BRANCH_NORM_MODES = frozenset({"sums", "ratio"})
 
+# How a user position is scored while its continuation is not met yet
+# (g-frontier-axes). A user LEAF is credited as if its continuation were perfect, so
+# preparing a first or second move charges the position for replies nobody has played.
+#   - "charge": that historical behaviour.
+#   - "neutral": the continuation is the mean over MET replies only.
+#   - "unprepared_charged": a position whose book continues but that has no prepared
+#     move is charged up front, down to frontier_unprepared_credit of its continuation.
+#     The lower that credit, the less preparing the first move costs; near 1 it is
+#     still a loss.
+# Dormant: "charge" remains the default until g-sm-v2-7-release.
+FRONTIER_CREDIT_MODES = frozenset({"charge", "neutral", "unprepared_charged"})
+
+# How the readiness gate at opponent nodes opens (g-frontier-axes). "step" is the 0/1
+# gate; "sessions" ramps an open gate over the distinct sessions behind the reply.
+READINESS_RAMP_MODES = frozenset({"step", "sessions"})
+
 # Report-fold configuration surface (g-report-cfg-fp, Phase 1a.1). The identity
 # values (report_fold_p=0.0, report_fold_scope="all", report_self_term="keep")
 # remain available for historical comparison and keep their pre-Phase-1
@@ -77,8 +93,9 @@ _REPORT_FOLD_COVERAGE_EPSILON = 1e-9
 #                      row under drop_user: nonempty prepared children, positive
 #                      child perfect denominator).
 #   - "keep_fallback": a drop_user USER-turn row that could not take the child-only
-#                      ratio — a user leaf, an empty prepared-child set, or a
-#                      non-positive child perfect denominator — so it fell back to
+#                      ratio — a user leaf, an empty prepared-child set, a
+#                      non-positive child perfect denominator, or under
+#                      frontier_credit="neutral" no reply met yet — so it fell back to
 #                      the ordinary node ratio. Numerically identical to "keep", but
 #                      reported distinctly so the fallback is visible.
 ReportSelfTermEffective = Literal["keep", "drop_user", "keep_fallback"]
@@ -233,6 +250,19 @@ class CalcTelemetry:
     quarantined_root_row_count: int = 0
 
 
+def _canonical_real(name: str, value: object) -> float:
+    """``value`` as a finite float, so 1 and 1.0 share one fingerprint."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a real number or None; got {value!r}")
+    try:
+        result = float(value)
+    except OverflowError:
+        raise ValueError(f"{name} must be finite; got out-of-range int") from None
+    if not math.isfinite(result):
+        raise ValueError(f"{name} must be finite; got {result!r}")
+    return result
+
+
 @dataclass(frozen=True)
 class RootCalcConfig:
     alpha: float = 1.0
@@ -284,6 +314,18 @@ class RootCalcConfig:
     # ``_fold_coverage_fraction``). Displayed Coverage stays binary either way.
     # Dormant until g-sm-v2-7-release. Inert while report_fold_p == 0.
     report_fold_visit_k: float | None = None
+    # Frontier credit and readiness ramp (g-frontier-axes; see FRONTIER_CREDIT_MODES /
+    # READINESS_RAMP_MODES). Both need branch_norm="ratio" and are dormant until
+    # g-sm-v2-7-release.
+    #   - frontier_unprepared_credit: the share of its continuation an unprepared
+    #     position keeps, in [0, 1). Required under "unprepared_charged" only.
+    #   - readiness_ramp_k: sessions scale of ``1 - exp(-n / k)``. Required under
+    #     "sessions" only. It counts sessions over a whole subtree, unlike
+    #     report_fold_visit_k, which counts them per position.
+    frontier_credit: str = "charge"
+    frontier_unprepared_credit: float | None = None
+    readiness_ramp: str = "step"
+    readiness_ramp_k: float | None = None
 
     @property
     def branch_lambda(self) -> float:
@@ -435,6 +477,68 @@ class RootCalcConfig:
                     f"report_fold_visit_k must be finite and > 0; got {visit_k!r}"
                 )
             object.__setattr__(self, "report_fold_visit_k", visit_k)
+        self._validate_frontier_axes()
+
+    def _validate_frontier_axes(self) -> None:
+        for name, modes, default, inert_when_ungated in (
+            ("frontier_credit", FRONTIER_CREDIT_MODES, "charge", "neutral"),
+            ("readiness_ramp", READINESS_RAMP_MODES, "step", "sessions"),
+        ):
+            mode = getattr(self, name)
+            if mode not in modes:
+                raise ValueError(f"{name} must be one of {sorted(modes)}; got {mode!r}")
+            if mode != default and self.branch_norm != "ratio":
+                raise ValueError(
+                    f"{name}={mode!r} is only supported with branch_norm='ratio'"
+                )
+            if mode == inert_when_ungated and self.coverage_fold == "off":
+                # Every reply is credited in full there, so this would be a second
+                # fingerprint for byte-identical scores.
+                raise ValueError(
+                    f"{name}={mode!r} is inert under coverage_fold='off'; "
+                    f"use {name}={default!r}"
+                )
+
+        credit = self.frontier_unprepared_credit
+        if credit is not None:
+            # "+ 0.0" folds -0.0 into 0.0, so the two share one fingerprint.
+            credit = _canonical_real("frontier_unprepared_credit", credit) + 0.0
+            object.__setattr__(self, "frontier_unprepared_credit", credit)
+        if self.frontier_credit != "unprepared_charged":
+            if credit is not None:
+                raise ValueError(
+                    "frontier_unprepared_credit is only read under "
+                    f"frontier_credit='unprepared_charged'; got {credit!r}"
+                )
+        elif credit is None:
+            raise ValueError(
+                "frontier_credit='unprepared_charged' needs frontier_unprepared_credit"
+            )
+        elif credit == 1.0:
+            raise ValueError(
+                "frontier_unprepared_credit=1.0 charges nothing; "
+                "use frontier_credit='charge'"
+            )
+        elif not 0.0 <= credit < 1.0:
+            raise ValueError(
+                "frontier_unprepared_credit must satisfy 0 <= credit < 1; "
+                f"got {credit!r}"
+            )
+
+        ramp_k = self.readiness_ramp_k
+        if ramp_k is not None:
+            ramp_k = _canonical_real("readiness_ramp_k", ramp_k)
+            object.__setattr__(self, "readiness_ramp_k", ramp_k)
+        if self.readiness_ramp != "sessions":
+            if ramp_k is not None:
+                raise ValueError(
+                    "readiness_ramp_k is only read under readiness_ramp='sessions'; "
+                    f"got {ramp_k!r}"
+                )
+        elif ramp_k is None:
+            raise ValueError("readiness_ramp='sessions' needs readiness_ramp_k")
+        elif ramp_k <= 0.0:
+            raise ValueError(f"readiness_ramp_k must be > 0; got {ramp_k!r}")
 
 
 # The report-fold axes are appended to the fingerprint payload ONLY when active, so
@@ -448,6 +552,10 @@ _COMPATIBILITY_FIELD_NAMES = (
     "branch_norm",
     "branch_share",
     "report_fold_visit_k",
+    "frontier_credit",
+    "frontier_unprepared_credit",
+    "readiness_ramp",
+    "readiness_ramp_k",
 )
 
 
@@ -473,8 +581,11 @@ def _report_fold_fingerprint_tokens(config: RootCalcConfig) -> list[str]:
       and canonicalizes the gamma-derived duplicate to ``None``, so both conditions
       are unreachable by construction here; they remain as the defensive statement of
       the invariant.
-    - ``report_fold_visit_k``: appended LAST, and only when it is set AND p is active,
-      since a fold that is off reads no visit credit.
+    - ``report_fold_visit_k``: emitted only when it is set AND p is active, since a
+      fold that is off reads no visit credit.
+    - ``frontier_credit`` / ``frontier_unprepared_credit`` / ``readiness_ramp`` /
+      ``readiness_ramp_k``: appended LAST, in that order, each when it is not its
+      default. __post_init__ already rejects every inert combination of them.
     """
     tokens: list[str] = []
     if config.coverage_depth_decay != RootCalcConfig.coverage_depth_decay:
@@ -494,6 +605,16 @@ def _report_fold_fingerprint_tokens(config: RootCalcConfig) -> list[str]:
             tokens.append(f"branch_share={config.branch_share!r}")
     if p != 0.0 and config.report_fold_visit_k is not None:
         tokens.append(f"report_fold_visit_k={config.report_fold_visit_k!r}")
+    if config.frontier_credit != "charge":
+        tokens.append(f"frontier_credit={config.frontier_credit!r}")
+    if config.frontier_unprepared_credit is not None:
+        tokens.append(
+            f"frontier_unprepared_credit={config.frontier_unprepared_credit!r}"
+        )
+    if config.readiness_ramp != "step":
+        tokens.append(f"readiness_ramp={config.readiness_ramp!r}")
+    if config.readiness_ramp_k is not None:
+        tokens.append(f"readiness_ramp_k={config.readiness_ramp_k!r}")
     return tokens
 
 
@@ -705,9 +826,9 @@ class _FoldNode(NamedTuple):
     book_size: float
 
 
-def _session_ramp(sessions: int, visit_k: float) -> float:
-    """``1 - exp(-n / k)``: the fold's credit for n distinct sessions."""
-    return -math.expm1(-sessions / visit_k)
+def _session_ramp(sessions: int, k: float) -> float:
+    """``1 - exp(-n / k)``: the credit for n distinct sessions."""
+    return -math.expm1(-sessions / k)
 
 
 class _SharedCalculator:
@@ -777,6 +898,10 @@ class _SharedCalculator:
         self._coverage_reachable_cache: dict[str, set[str]] = {}
         self._score_reachable_cache: dict[str, set[str]] = {}
         self._metrics: dict[tuple[str, bool], tuple[float, float, float, float]] = {}
+        self._credited_denominators: dict[str, float] = {}
+        self._subtree_session_counts: dict[str, int] = {}
+        if config.readiness_ramp == "sessions":
+            self._require_node_sessions()
         self.debug_nodes: dict[str, NodeDebug] = {}
         self.calculation_misses = 0
 
@@ -1510,6 +1635,89 @@ class _SharedCalculator:
             live >= 1 and review >= 1
         )
 
+    def _subtree_session_count(self, fen: str) -> int:
+        """Distinct sessions with user-move evidence at or below a position.
+
+        Sessions, not attempts: one drill through four user moves is one session.
+        """
+        fen = _normalized(fen)
+        if fen not in self._subtree_session_counts:
+            self._subtree_session_counts[fen] = len(
+                {
+                    session_id
+                    for reached in self._get_reachable(fen)
+                    if (node := self._overlay_nodes.get(reached)) is not None
+                    for session_id in node.session_ids
+                }
+            )
+        return self._subtree_session_counts[fen]
+
+    def _require_node_sessions(self) -> None:
+        """Refuse played evidence without session ids, which the ramp would read as
+        never played. Review-only nodes legitimately have none."""
+        for node in self._overlay_nodes.values():
+            if (node.live_attempts or node.quality_count) and not node.session_ids:
+                raise ValueError(
+                    "readiness_ramp='sessions' needs session_ids on every played node"
+                )
+
+    def _subtree_readiness_credit(self, fen: str) -> float:
+        if not self._subtree_passes_readiness_gate(fen):
+            return 0.0
+        if self.config.readiness_ramp == "step":
+            return 1.0
+        return _session_ramp(
+            self._subtree_session_count(fen), self.config.readiness_ramp_k
+        )
+
+    def _branch_credit(self, reply: str, reply_coverage: float) -> float:
+        """Natural-pass share of an opponent reply's score that counts.
+
+        - "off": all of it.
+        - "gate": the readiness credit ALONE (recommended). Deeper gaps are already
+          folded in once by the recursive gate at deeper opponent nodes.
+        - "gate_x_cov": readiness * coverage, the double-counting arm kept only so the
+          calibration grid can confirm the over-penalty empirically.
+        """
+        fold = self.config.coverage_fold
+        if fold == "off":
+            return 1.0
+        credit = self._subtree_readiness_credit(reply)
+        return credit * reply_coverage if fold == "gate_x_cov" else credit
+
+    def _credited_denominator(self, fen: str, perfect: bool) -> float:
+        """Credited mass below a user position, the divisor under "neutral".
+
+        ``sum(w * credited)`` over its prepared moves, where a move that ends the book
+        is credited 1.0 and any other move the credit of its replies. The perfect pass
+        credits everything, and returns 1.0 without summing so that it stays
+        bit-identical to "charge".
+        """
+        if perfect:
+            return 1.0
+        if fen not in self._credited_denominators:
+            # Add up in ``_calc``'s order with a plain loop: sum() compensates for
+            # rounding, so a fully met position would divide by a different total.
+            total = 0.0
+            for child, weight in self._get_weights(fen).items():
+                if self._score_children(child):
+                    credited = 0.0
+                    for reply, reply_weight in self._get_weights(child).items():
+                        credited += reply_weight * self._branch_credit(
+                            reply, self._coverage_fraction(reply)
+                        )
+                else:
+                    credited = 1.0
+                total += weight * credited
+            self._credited_denominators[fen] = total
+        return self._credited_denominators[fen]
+
+    def _book_continues(self, fen: str) -> bool:
+        """Whether a book move is still available here, not counting loops back."""
+        return not set(self._reference_children(fen)).isdisjoint(
+            self._score_children(fen)
+        )
+
     def _record_debug(
         self,
         fen: str,
@@ -1595,6 +1803,12 @@ class _SharedCalculator:
           gate below cannot bound it (``coverage_fold="off"`` is the CEILING of any
           gate design -- a real ramp lowers branch_cov for thin branches and moves the
           wrong way -- and it recovers under a fifth of the measured decline).
+          ``config.frontier_credit`` selects the alternatives. ``"neutral"`` divides
+          the continuation by its credited mass, so unmet replies drop out of the mean;
+          with nothing met the node keeps its full mastery. ``"unprepared_charged"``
+          instead charges a node that has no prepared child although its book
+          continues. Both change the natural SCORE channel only. A leaf is never
+          charged: its book is over, so there is nothing to prepare.
         """
         fen = _normalized(fen)
         key = (fen, perfect)
@@ -1622,7 +1836,18 @@ class _SharedCalculator:
             mastery = 1.0 if perfect else self._mastery(fen)
             confidence = 1.0 if perfect else self._confidence_components(fen)[0]
             if not weights:
-                result = mastery, confidence, coverage, mastery
+                node_score = mastery
+                if (
+                    self.config.frontier_credit == "unprepared_charged"
+                    and not perfect
+                    # A failed off-book move makes a finished book line a non-leaf.
+                    and self._book_continues(fen)
+                ):
+                    lam = self.config.branch_lambda
+                    node_score = mastery * (
+                        (1.0 - lam) + lam * self.config.frontier_unprepared_credit
+                    )
+                result = node_score, confidence, coverage, mastery
             else:
                 score_sum = confidence_sum = depth_sum = 0.0
                 for child, weight in weights.items():
@@ -1642,7 +1867,16 @@ class _SharedCalculator:
                     # opponent -> sum of weights). The opponent arm needs no edit —
                     # its children simply stop being masses.
                     lam = self.config.branch_lambda
-                    node_score = mastery * ((1.0 - lam) + lam * score_sum)
+                    if self.config.frontier_credit != "neutral":
+                        node_score = mastery * ((1.0 - lam) + lam * score_sum)
+                    elif (denominator := self._credited_denominator(fen, perfect)) > 0.0:
+                        # The credit is already inside score_sum (the opponent arm
+                        # below applies it), so it belongs in the divisor ONLY.
+                        node_score = mastery * (
+                            (1.0 - lam) + lam * (score_sum / denominator)
+                        )
+                    else:
+                        node_score = mastery
                 else:
                     node_score = mastery * (1.0 + self.config.gamma * score_sum)
                 result = (
@@ -1663,27 +1897,14 @@ class _SharedCalculator:
             # depth-weighted visited-node breadth; this readiness gate remains a
             # score-only mechanism.
             #
-            # branch_cov factors:
-            #   - perfect pass OR coverage_fold "off" → 1.0. The perfect pass MUST
-            #     assume full coverage, else the gate would cancel in real/perfect
-            #     and do nothing.
-            #   - "gate" → the 0/1 gate ALONE (recommended). Deeper gaps are already
-            #     folded in once by the recursive gate at deeper opponent nodes.
-            #   - "gate_x_cov" → gate * child_cov, the double-counting arm kept only
-            #     so the calibration grid can confirm the over-penalty empirically.
+            # The perfect pass MUST assume full coverage, else the gate would cancel in
+            # real/perfect and do nothing.
             score_sum = confidence_sum = depth_sum = 0.0
-            fold = self.config.coverage_fold
             for child, weight in weights.items():
                 child_score, child_conf, child_cov, child_depth = self._calc(
                     child, perfect
                 )
-                covered = float(self._subtree_passes_readiness_gate(child))
-                if perfect or fold == "off":
-                    branch_cov = 1.0
-                elif fold == "gate_x_cov":
-                    branch_cov = covered * child_cov
-                else:  # "gate"
-                    branch_cov = covered
+                branch_cov = 1.0 if perfect else self._branch_credit(child, child_cov)
                 score_sum += weight * branch_cov * child_score
                 confidence_sum += weight * child_conf
                 depth_sum += weight * child_depth
@@ -1726,20 +1947,14 @@ class _SharedCalculator:
           subtree positions counts once, unlike ``sample_size``);
         - ``last_practiced_at``: max live/review touch.
         """
-        reachable = self._get_reachable(_normalized(fen))
+        fen = _normalized(fen)
+        reachable = self._get_reachable(fen)
         sample_size = sum(
             node.quality_count
             for reached in reachable
             if (node := self._overlay_nodes.get(reached)) is not None
         )
-        game_count = len(
-            {
-                session_id
-                for reached in reachable
-                if (node := self._overlay_nodes.get(reached)) is not None
-                for session_id in node.session_ids
-            }
-        )
+        game_count = self._subtree_session_count(fen)
         touches = [
             touch
             for reached in reachable
@@ -1768,7 +1983,9 @@ class _SharedCalculator:
         child weight set is nonempty AND whose child perfect denominator is positive,
         the CHILD-ONLY ratio ``100 * sum(w * child_natural) / sum(w * child_perfect)``,
         reported ``"drop_user"``. The node's own mastery self-term is dropped, scoring
-        the row purely by the quality its prepared replies lead to. The child sums are
+        the row purely by the quality its prepared replies lead to. Under
+        ``frontier_credit="neutral"`` each sum is divided by its credited mass, as in
+        ``_calc``. The child sums are
         recomputed directly from ``_get_weights`` and the memoized ``_calc`` passes —
         never algebraically recovered from the aggregate node score, since that
         recovery divides by the node's mastery and ``gamma`` and collapses at their
@@ -1779,8 +1996,9 @@ class _SharedCalculator:
         Every other shape keeps the ordinary ratio. An OPPONENT-turn row reports
         ``"keep"`` (its self-term is the opponent's, not the user's). A drop_user
         USER-turn row that cannot take the child ratio — a leaf or empty prepared-
-        child set (no child ratio exists), or a non-positive child perfect denominator
-        (guarded exactly like the node ratio's own zero denominator) — reports
+        child set (no child ratio exists), a non-positive child perfect denominator
+        (guarded exactly like the node ratio's own zero denominator), or under
+        "neutral" children that have met no reply yet (0/0, not a ratio) — reports
         ``"keep_fallback"``: numerically the ordinary ratio, but flagged so the
         fallback is visible in the debug/API surface.
         """
@@ -1805,6 +2023,12 @@ class _SharedCalculator:
             child_perfect_sum += weight * self._calc(child, True)[0]
         if child_perfect_sum <= 0.0:
             return ordinary, "keep_fallback"
+        if self.config.frontier_credit == "neutral":
+            credited = self._credited_denominator(key, False)
+            if credited <= 0.0:
+                return ordinary, "keep_fallback"
+            child_natural_sum /= credited
+            child_perfect_sum /= self._credited_denominator(key, True)
         return 100.0 * child_natural_sum / child_perfect_sum, "drop_user"
 
     def _direct_metrics(

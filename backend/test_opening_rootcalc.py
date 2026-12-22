@@ -16,6 +16,8 @@ from app.opening_evidence import EdgeEvidence, EvidenceOverlay, NodeEvidence
 from app.opening_graph import OpeningGraph, OpeningGraphNode, get_opening_graph
 from app.opening_rootcalc import (
     BRANCH_NORM_MODES,
+    FRONTIER_CREDIT_MODES,
+    READINESS_RAMP_MODES,
     REPORT_FOLD_SCOPES,
     REPORT_SCORER_CONTRACT_ID,
     REPORT_SELF_TERM_MODES,
@@ -3749,7 +3751,9 @@ def test_frontier_expansion_drag_is_a_known_cumulative_limit_not_one_step():
 # --- 10b. the instruments that can see a leaf-credit candidate ---------------
 
 
-def _mix_calculator(shape, drills: int) -> tuple[_SharedCalculator, str, str]:
+def _mix_calculator(
+    shape, drills: int, config: RootCalcConfig | None = None
+) -> tuple[_SharedCalculator, str, str]:
     """A calculator over one mix shape, with its mix node and the newly drilled child."""
     fens, _ = sign_test._path(sign_test.MIX_NEW_SANS)
     mix_node, new_child = _normalized(fens[2]), _normalized(fens[3])
@@ -3758,7 +3762,7 @@ def _mix_calculator(shape, drills: int) -> tuple[_SharedCalculator, str, str]:
         sign_test._mix_graph(shape),
         sign_test._mix_overlay(shape, drills),
         sign_test._roots_for([fens[2]]),
-        _ratio_probe_config(branch_norm="ratio"),
+        config or _ratio_probe_config(branch_norm="ratio"),
         sign_test.NOW,
     )
     return calc, mix_node, new_child
@@ -4240,3 +4244,458 @@ def test_visit_ramp_drop_on_public_anchors_fades_with_practice():
         assert line[1][k] > line[3][k] > line[10][k] > 0.0
     # Well-practised positions keep nearly all of their score.
     assert 0.0 <= user14[1.0] <= user14[5.0] < 0.01
+
+
+# ---------------------------------------------------------------------------
+# Frontier credit and readiness ramp (g-frontier-axes).
+#
+# frontier_credit chooses how a user position scores a continuation it has not met yet,
+# and readiness_ramp replaces the 0/1 readiness gate with a ramp over distinct sessions.
+# Both land DORMANT and need branch_norm="ratio". These tests prove that the defaults
+# move nothing and that each new branch computes the value it claims. The measured limits
+# of the candidates belong to g-frontier-limits.
+# ---------------------------------------------------------------------------
+
+_NEUTRAL = {"frontier_credit": "neutral"}
+_RAMP = {"readiness_ramp": "sessions", "readiness_ramp_k": 1.96}
+_UNPREPARED_CREDITS = (0.0, 0.5, 0.9)
+
+
+def _unprepared(credit) -> dict:
+    return {
+        "frontier_credit": "unprepared_charged",
+        "frontier_unprepared_credit": credit,
+    }
+
+
+_FRONTIER_ARMS = {
+    "neutral": _NEUTRAL,
+    "ramp": _RAMP,
+    "neutral+ramp": _NEUTRAL | _RAMP,
+    **{f"unprepared {c}": _unprepared(c) for c in _UNPREPARED_CREDITS},
+}
+
+
+def _frontier_config(**overrides) -> RootCalcConfig:
+    return _ratio_probe_config(branch_norm="ratio", **overrides)
+
+
+# --- 1. dormancy -----------------------------------------------------------
+
+
+def test_frontier_axes_land_dormant_and_move_the_fingerprint_when_active():
+    config = RootCalcConfig()
+    assert (config.frontier_credit, config.frontier_unprepared_credit) == ("charge", None)
+    assert (config.readiness_ramp, config.readiness_ramp_k) == ("step", None)
+    assert FRONTIER_CREDIT_MODES == {"charge", "neutral", "unprepared_charged"}
+    assert READINESS_RAMP_MODES == {"step", "sessions"}
+    assert root_calc_config_fingerprint(config) == GOLDEN
+    assert root_calc_config_fingerprint(_sm_v2_3_config()) == SM_V2_3_GOLDEN
+    assert (
+        root_calc_config_fingerprint(_sm_v2_3_config(lcb_z=0.0, coverage_fold="off"))
+        == BASELINE_GOLDEN
+    )
+    # Every field moves it, the two companions on their own as well.
+    arms = [{}, *_FRONTIER_ARMS.values(), _RAMP | {"readiness_ramp_k": 3.0}]
+    prints = {
+        root_calc_config_fingerprint(RootCalcConfig(branch_norm="ratio", **arm))
+        for arm in arms
+    }
+    assert len(prints | {GOLDEN}) == len(arms) + 1
+
+
+# --- 2. validation ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"frontier_credit": "free"}, "must be one of"),
+        ({"readiness_ramp": "attempts"}, "must be one of"),
+        ({"branch_norm": "sums", **_NEUTRAL}, "only supported with branch_norm='ratio'"),
+        (
+            {"branch_norm": "sums", **_unprepared(0.5)},
+            "only supported with branch_norm='ratio'",
+        ),
+        ({"branch_norm": "sums", **_RAMP}, "only supported with branch_norm='ratio'"),
+        ({"coverage_fold": "off", **_NEUTRAL}, "inert"),
+        ({"coverage_fold": "off", **_RAMP}, "inert"),
+        (_unprepared(None), "needs frontier_unprepared_credit"),
+        ({"frontier_unprepared_credit": 0.5}, "only read under"),
+        (_NEUTRAL | {"frontier_unprepared_credit": 0.5}, "only read under"),
+        (_unprepared(-0.1), "0 <= credit < 1"),
+        (_unprepared(1.5), "0 <= credit < 1"),
+        (_unprepared(1.0), "use frontier_credit='charge'"),
+        (_unprepared(1), "use frontier_credit='charge'"),
+        ({"readiness_ramp": "sessions"}, "needs readiness_ramp_k"),
+        ({"readiness_ramp_k": 2.0}, "only read under"),
+        (_RAMP | {"readiness_ramp_k": 0.0}, "must be > 0"),
+        (_RAMP | {"readiness_ramp_k": -1}, "must be > 0"),
+    ],
+)
+def test_config_rejects_bad_frontier_axes(overrides, message):
+    with pytest.raises(ValueError, match=message):
+        RootCalcConfig(**{"branch_norm": "ratio", **overrides})
+
+
+@pytest.mark.parametrize("arm", [_unprepared(0.5), _RAMP])
+@pytest.mark.parametrize(
+    ("bad", "error"),
+    [
+        (True, TypeError),
+        (False, TypeError),
+        ("0.5", TypeError),
+        (float("nan"), ValueError),
+        (float("inf"), ValueError),
+        (10**400, ValueError),
+    ],
+)
+def test_config_rejects_non_finite_or_non_real_frontier_numbers(arm, bad, error):
+    numeric = next(name for name, value in arm.items() if isinstance(value, float))
+    with pytest.raises(error, match=numeric):
+        _frontier_config(**(arm | {numeric: bad}))
+
+
+def test_frontier_number_spellings_share_one_fingerprint():
+    for one, other in (
+        (_unprepared(0.0), _unprepared(-0.0)),
+        (_unprepared(0.0), _unprepared(0)),
+        (_RAMP | {"readiness_ramp_k": 2.0}, _RAMP | {"readiness_ramp_k": 2}),
+    ):
+        assert root_calc_config_fingerprint(
+            _frontier_config(**one)
+        ) == root_calc_config_fingerprint(_frontier_config(**other))
+
+
+# --- 3/4. what the axes must not touch --------------------------------------
+
+
+def _seven_reply_calculator(
+    config: RootCalcConfig,
+) -> tuple[_SharedCalculator, str, str]:
+    """One move with seven equally weighted, fully met replies.
+
+    Seven equal weights do not add up to 1.0 in a plain loop, but they do in sum(),
+    which compensates.
+    """
+    lines = [
+        ["e4", reply, "d4"] for reply in ("e5", "c5", "e6", "c6", "d6", "d5", "Nf6")
+    ]
+    fens, _ = sign_test._path(lines[0])
+    calc = _SharedCalculator(
+        "white",
+        sign_test._build_graph(*lines),
+        sign_test._build_overlay([(line, 3, line[1]) for line in lines]),
+        sign_test._roots_for([fens[0]]),
+        config,
+        sign_test.NOW,
+    )
+    return calc, _normalized(fens[0]), _normalized(fens[1])
+
+
+def _frontier_metrics(config: RootCalcConfig) -> list[dict]:
+    """Both passes of every node, on fixtures that reach each frontier branch."""
+    shapes = sign_test.MIX_SHAPES
+    metrics = [_branch_norm_calculator(config)._metrics]
+    for name, drills in (("multi-reply", 4), ("fail-first", 0), ("fail-first", 1)):
+        calc, mix_node, _ = _mix_calculator(shapes[name], drills, config)
+        calc._calc(mix_node, False)
+        calc._calc(mix_node, True)
+        metrics.append(calc._metrics)
+    calc, root, _ = _seven_reply_calculator(config)
+    calc._calc(root, False)
+    calc._calc(root, True)
+    metrics.append(calc._metrics)
+    return metrics
+
+
+def _assert_prepared_but_nothing_met(calc: _SharedCalculator, mix_node: str) -> None:
+    assert calc._get_weights(mix_node)
+    assert calc._credited_denominator(mix_node, False) == 0.0
+
+
+@pytest.mark.parametrize("coverage_fold", ["gate", "gate_x_cov"])
+@pytest.mark.parametrize("arm", _FRONTIER_ARMS.values(), ids=_FRONTIER_ARMS)
+def test_frontier_axes_move_only_the_natural_score(arm, coverage_fold):
+    # The one shape whose mix node has a prepared move and zero credited mass.
+    config = _frontier_config(coverage_fold=coverage_fold, **arm)
+    calc, mix_node, _ = _mix_calculator(sign_test.MIX_SHAPES["fail-first"], 1, config)
+    _assert_prepared_but_nothing_met(calc, mix_node)
+
+    charge = _frontier_metrics(_frontier_config(coverage_fold=coverage_fold))
+    selected = _frontier_metrics(config)
+    moved = False
+    for before, after in zip(charge, selected, strict=True):
+        assert before.keys() == after.keys()
+        for key, value in after.items():
+            assert value[1:] == before[key][1:], key
+            moved |= value[0] != before[key][0]
+    assert moved, "the arm must change some score, or parity proves nothing"
+
+
+@pytest.mark.parametrize("share", _BRANCH_SHARE_GRID)
+@pytest.mark.parametrize("coverage_fold", ["gate", "gate_x_cov"])
+@pytest.mark.parametrize("arm", _FRONTIER_ARMS.values(), ids=_FRONTIER_ARMS)
+def test_frontier_perfect_pass_is_bit_identical_to_charge(arm, coverage_fold, share):
+    base = {"coverage_fold": coverage_fold, "branch_share": share}
+    charge = _frontier_metrics(_frontier_config(**base))
+    selected = _frontier_metrics(_frontier_config(**base, **arm))
+    for before, after in zip(charge, selected, strict=True):
+        for (fen, perfect), value in after.items():
+            if perfect:
+                assert value == before[fen, perfect]
+                assert value[0] == pytest.approx(1.0, abs=1e-12)
+            else:
+                assert 0.0 <= value[0] <= 1.0
+
+
+# --- 5. the neutral formula ------------------------------------------------
+
+
+@pytest.mark.parametrize("coverage_fold", ["gate", "gate_x_cov"])
+def test_neutral_divides_by_the_credited_mass_once(coverage_fold):
+    config = _frontier_config(coverage_fold=coverage_fold, **_NEUTRAL)
+    calc, mix_node, new_child = _mix_calculator(
+        sign_test.MIX_SHAPES["multi-reply"], 4, config
+    )
+    score = calc._calc(mix_node, False)[0]
+    weights = calc._get_weights(mix_node)
+    # One of the new move's three replies is met; the established move's only one is.
+    credited = {child: 1.0 for child in weights} | {new_child: 1.0 / 3.0}
+    assert len(credited) == 2
+    if coverage_fold == "gate_x_cov":
+        for child in weights:
+            (coverage,) = [
+                calc._coverage_fraction(reply)
+                for reply in calc._get_weights(child)
+                if calc._subtree_passes_readiness_gate(reply)
+            ]
+            credited[child] *= coverage
+        assert credited[new_child] < 1.0 / 3.0
+    mass = sum(weights[child] * credited[child] for child in weights)
+    lam, mastery = config.branch_lambda, calc._mastery(mix_node)
+
+    def node_score(continuation: float) -> float:
+        return mastery * ((1.0 - lam) + lam * continuation / mass)
+
+    child_scores = {child: calc._calc(child, False)[0] for child in weights}
+    once = sum(weights[c] * child_scores[c] for c in weights)
+    twice = sum(weights[c] * credited[c] * child_scores[c] for c in weights)
+    assert score == pytest.approx(node_score(once), abs=1e-12)
+    assert abs(score - node_score(twice)) > 1e-3
+
+
+def test_neutral_keeps_full_mastery_until_a_reply_is_met():
+    calc, mix_node, _ = _mix_calculator(
+        sign_test.MIX_SHAPES["fail-first"], 1, _frontier_config(**_NEUTRAL)
+    )
+    _assert_prepared_but_nothing_met(calc, mix_node)
+    assert calc._calc(mix_node, False)[0] == calc._mastery(mix_node)
+
+
+def test_neutral_credits_a_move_that_ends_the_book_in_full():
+    calc, mix_node, new_child = _mix_calculator(
+        sign_test.MIX_SHAPES["new move, book ends"], 4, _frontier_config(**_NEUTRAL)
+    )
+    assert not calc._score_children(new_child)
+    assert len(calc._get_weights(mix_node)) == 2
+    # The established move's only reply is met, so nothing here is uncredited.
+    assert calc._credited_denominator(mix_node, False) == pytest.approx(1.0)
+
+
+def test_neutral_denominator_rounds_like_the_scorer():
+    # A fully met move must divide by the total _calc builds, rounding included.
+    calc, root, move = _seven_reply_calculator(_frontier_config(**_NEUTRAL))
+    assert calc._get_weights(root) == {move: 1.0}
+    assert _met_replies(calc, move) == [True] * 7
+    total = calc._calc(move, True)[0]
+    assert total != 1.0
+    assert calc._credited_denominator(root, False) == total
+
+
+# --- 6. drop_user under neutral ----------------------------------------------
+
+
+def test_drop_user_under_neutral_uses_the_same_credited_mass():
+    config = _frontier_config(report_self_term="drop_user", **_NEUTRAL)
+
+    def quality(shape: str, drills: int):
+        calc, mix_node, new_child = _mix_calculator(
+            sign_test.MIX_SHAPES[shape], drills, config
+        )
+        natural = calc._calc(mix_node, False)[0]
+        perfect = calc._calc(mix_node, True)[0]
+        return calc, mix_node, new_child, calc._prefold_quality(
+            mix_node, natural, perfect
+        )
+
+    calc, mix_node, new_child, (value, effective) = quality("multi-reply", 4)
+    weights = calc._get_weights(mix_node)
+    mass = 1.0 - weights[new_child] * 2.0 / 3.0
+    natural = sum(w * calc._calc(child, False)[0] for child, w in weights.items())
+    assert effective == "drop_user"
+    assert value == pytest.approx(100.0 * natural / mass)
+
+    # Nothing met is 0/0, not a child ratio of zero or 100.
+    calc, mix_node, _, (value, effective) = quality("fail-first", 1)
+    _assert_prepared_but_nothing_met(calc, mix_node)
+    assert effective == "keep_fallback"
+    assert value == 100.0 * calc._mastery(mix_node)
+
+
+# --- 7. the other two hooks ---------------------------------------------------
+
+
+def test_readiness_ramp_counts_sessions_and_scales_the_reply():
+    k = _RAMP["readiness_ramp_k"]
+    shape = sign_test.MIX_SHAPES["new line (4 user plies)"]
+    calc, _, new_child = _mix_calculator(shape, 1, _frontier_config(**_RAMP))
+    (reply,) = calc._get_weights(new_child)
+    # One drill plays three user moves below the reply, all in one session.
+    assert calc._subtree_coverage_totals(reply) == (3, 0)
+    assert calc._subtree_session_count(reply) == 1
+    credit = calc._subtree_readiness_credit(reply)
+    assert credit == pytest.approx(1.0 - math.exp(-1.0 / k))
+    assert calc._calc(new_child, False)[0] == pytest.approx(
+        credit * calc._calc(reply, False)[0]
+    )
+
+
+def test_readiness_ramp_gives_nothing_while_the_gate_is_closed():
+    # One attempt in one session: the ramp alone would credit it.
+    for threshold, credit in ((1, 1.0 - math.exp(-1.0 / 1.96)), (2, 0.0)):
+        calc, _, new_child = _mix_calculator(
+            sign_test.MIX_SHAPES["multi-reply"],
+            1,
+            _frontier_config(coverage_live_threshold=threshold, **_RAMP),
+        )
+        (reply,) = [
+            reply
+            for reply in calc._get_weights(new_child)
+            if calc._subtree_session_count(reply)
+        ]
+        assert calc._subtree_coverage_totals(reply) == (1, 0)
+        assert calc._subtree_session_count(reply) == 1
+        assert calc._subtree_readiness_credit(reply) == pytest.approx(credit)
+
+
+def test_readiness_ramp_refuses_played_nodes_without_session_ids():
+    # The gate counts attempts and the ramp sessions, so such a node would open the gate
+    # and then score zero. One bad node is enough, and the step gate never reads them.
+    graph, overlay, roots, _ = _branch_norm_fixture()
+
+    def build(arm: dict) -> _SharedCalculator:
+        return _SharedCalculator(
+            "white", graph, overlay, roots, _frontier_config(**arm), sign_test.NOW
+        )
+
+    node = next(node for node in overlay.nodes.values() if node.live_attempts)
+    node.session_ids = set()
+    build({})
+    with pytest.raises(ValueError, match="session_ids"):
+        build(_RAMP)
+
+    # A review names no session, so a review-only position is fine.
+    node.live_attempts = node.live_passes = node.quality_count = 0
+    node.quality_sum, node.review_attempts = 0.0, 1
+    build(_RAMP)
+
+
+def test_readiness_ramp_leaves_the_debug_gate_a_bool():
+    graph, overlay, roots, rows = _branch_norm_fixture()
+    calc = _SharedCalculator(
+        "white", graph, overlay, roots, _frontier_config(**_RAMP), sign_test.NOW,
+        debug=True,
+    )
+    calc._calc(_normalized(rows[0]), False)
+    assert {type(node.covered_locally) for node in calc.debug_nodes.values()} == {bool}
+
+
+def _failed_move_calculator(
+    book: list[str], failed_san: str | None, config: RootCalcConfig
+) -> tuple[_SharedCalculator, str]:
+    """One marginal fail at 1.e4 e5; ``failed_san=None`` records no edge for it."""
+    fens, ucis = sign_test._path(["e4", "e5", failed_san or "Nf3"])
+    row, child = fens[2], fens[3]
+    overlay = EvidenceOverlay(1, "white")
+    overlay.nodes[row] = NodeEvidence(
+        row, live_attempts=1, live_fails=1, quality_sum=0.7, quality_count=1,
+        session_ids={"fail"}, last_live_at=sign_test.NOW,
+    )
+    if failed_san is not None:
+        overlay.edges[row, child] = EdgeEvidence(
+            row, child, ucis[2], traversal_count=1, live_attempts=1, live_fails=1,
+            session_ids={"fail"},
+        )
+    calc = _SharedCalculator(
+        "white", sign_test._build_graph(book), overlay, sign_test._roots_for([row]),
+        config, sign_test.NOW,
+    )
+    return calc, _normalized(row)
+
+
+@pytest.mark.parametrize("credit", _UNPREPARED_CREDITS)
+@pytest.mark.parametrize("failed_san", ["Nf3", "a3"], ids=["book move", "off-book move"])
+def test_unprepared_charge_applies_where_the_book_continues(failed_san, credit):
+    config = _frontier_config(**_unprepared(credit))
+    calc, row = _failed_move_calculator(["e4", "e5", "Nf3", "Nc6"], failed_san, config)
+    assert calc._get_weights(row) == {}
+    lam = config.branch_lambda
+    assert calc._calc(row, False)[0] == pytest.approx(
+        calc._mastery(row) * ((1.0 - lam) + lam * credit)
+    )
+
+
+@pytest.mark.parametrize("credit", _UNPREPARED_CREDITS)
+@pytest.mark.parametrize("failed_san", ["a3", None], ids=["off-book move", "no move"])
+def test_unprepared_charge_spares_a_position_where_the_book_ended(failed_san, credit):
+    book = ["e4", "e5"]
+    calc, row = _failed_move_calculator(
+        book, failed_san, _frontier_config(**_unprepared(credit))
+    )
+    # The failed off-book move makes this a non-leaf, so the leaf arm does not protect it.
+    assert bool(calc._score_children(row)) == (failed_san is not None)
+    assert calc._get_weights(row) == {}
+    assert calc._reference_children(row) == ()
+    charge, _ = _failed_move_calculator(book, failed_san, _frontier_config())
+    for perfect in (False, True):
+        assert calc._calc(row, perfect) == charge._calc(row, perfect)
+
+
+# --- 8/9. the instrument ------------------------------------------------------
+
+
+def test_sign_test_cli_rejects_inert_frontier_axes_and_keeps_its_reference_clean(capsys):
+    before = sign_test.AXES
+    with pytest.raises(SystemExit) as error:
+        sign_test.main(["admit", "--frontier-credit", "neutral"])
+    assert error.value.code == 2
+    assert "branch_norm='ratio'" in capsys.readouterr().err
+    assert sign_test.AXES is before
+
+    axes = sign_test.Axes(branch_norm="ratio", **(_unprepared(0.5) | _RAMP))
+    assert axes.reference == sign_test.Axes()
+    config = sign_test._config(axes=axes)
+    for name, value in (_unprepared(0.5) | _RAMP).items():
+        assert getattr(config, name) == value
+
+
+def test_flip_points_carry_the_before_value_of_each_row():
+    def head_before(axes) -> float:
+        point = sign_test._flip_points(0.5, 0, 2, axes=axes)[0]
+        return point["before"]["sel"][2]
+
+    charge = head_before(_RATIO_AXES)
+    charged_up_front = head_before(replace(_RATIO_AXES, **_unprepared(0.0)))
+    assert charge == pytest.approx(15.849, abs=1e-3)
+    assert charged_up_front == pytest.approx((1.0 - _INHERITED_SHARE) * charge)
+
+
+def test_lone_stop_then_meet_shape_has_one_prepared_move():
+    shape = sign_test.MIX_SHAPES["stop-then-meet, lone"]
+    calc, mix_node, _ = _mix_calculator(shape, 0)
+    assert mix_node not in calc._overlay_nodes
+    for drills, met in ((8, [False, False, False]), (9, [False, False, True])):
+        calc, mix_node, new_child = _mix_calculator(shape, drills)
+        assert set(calc._get_weights(mix_node)) == {new_child}
+        assert _met_replies(calc, new_child) == met

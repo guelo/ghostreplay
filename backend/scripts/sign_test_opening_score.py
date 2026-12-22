@@ -23,8 +23,9 @@ Usage (from backend/, venv active):
     python scripts/sign_test_opening_score.py fold    # report-fold step, binary vs ramped
     python scripts/sign_test_opening_score.py anchors # score kept under the ramp, public anchors
 
-Every mode accepts the scorer axes ``--branch-norm``, ``--branch-share`` and
-``--coverage-fold``. Every mode but ``sweep`` always prints the
+Every mode accepts the scorer axes ``--branch-norm``, ``--branch-share``,
+``--coverage-fold``, ``--frontier-credit``, ``--frontier-unprepared-credit``,
+``--readiness-ramp`` and ``--readiness-ramp-k``. Every mode but ``sweep`` always prints the
 ``sums`` reference beside the selected configuration, so the bead's side-by-side
 tables come out of a single run (the two columns coincide when the selected norm is
 itself ``sums``).
@@ -67,6 +68,8 @@ from app.opening_graph import OpeningGraph, OpeningGraphNode  # noqa: E402
 from app.opening_rootcalc import (  # noqa: E402
     BRANCH_NORM_MODES,
     COVERAGE_FOLD_MODES,
+    FRONTIER_CREDIT_MODES,
+    READINESS_RAMP_MODES,
     OpeningCoverageValidationError,
     RootCalcConfig,
     _normalized,
@@ -102,6 +105,10 @@ class Axes:
     branch_norm: str = "sums"
     branch_share: float | None = None
     coverage_fold: str = "gate"
+    frontier_credit: str = "charge"
+    frontier_unprepared_credit: float | None = None
+    readiness_ramp: str = "step"
+    readiness_ramp_k: float | None = None
 
     @property
     def reference(self) -> "Axes":
@@ -110,11 +117,30 @@ class Axes:
 
     @property
     def label(self) -> str:
-        if self.branch_norm == "sums":
-            return "sums"
-        if self.branch_share is None:
-            return "ratio"
-        return f"ratio l={self.branch_share:.4g}"
+        """Short, because it is a column heading; ``description`` has the full axes."""
+        label = self.branch_norm
+        if self.frontier_credit == "neutral":
+            label = "neutral"
+        elif self.frontier_credit == "unprepared_charged":
+            label = f"unprep {self.frontier_unprepared_credit:g}"
+        if self.branch_share is not None:
+            label += f" l={self.branch_share:.4g}"
+        return label if self.readiness_ramp == "step" else f"{label}+ramp"
+
+    @property
+    def description(self) -> str:
+        parts = [self.branch_norm]
+        if self.branch_share is not None:
+            parts[0] += f" l={self.branch_share:.4g}"
+        if self.frontier_credit != "charge":
+            parts.append(f"frontier_credit: {self.frontier_credit}")
+        if self.frontier_unprepared_credit is not None:
+            parts.append(f"unprepared_credit: {self.frontier_unprepared_credit:g}")
+        if self.readiness_ramp != "step":
+            parts.append(f"readiness_ramp: {self.readiness_ramp}")
+        if self.readiness_ramp_k is not None:
+            parts.append(f"ramp_k: {self.readiness_ramp_k:g}")
+        return "   ".join(parts)
 
 
 AXES = Axes()
@@ -222,6 +248,11 @@ def _config(*, axes: Axes | None = None) -> RootCalcConfig:
         report_fold_p=0.0,
         report_fold_scope="user",
         branch_norm=axes.branch_norm,
+        # Passed on every arm, so a combination the scorer rejects fails loudly.
+        frontier_credit=axes.frontier_credit,
+        frontier_unprepared_credit=axes.frontier_unprepared_credit,
+        readiness_ramp=axes.readiness_ramp,
+        readiness_ramp_k=axes.readiness_ramp_k,
     )
     # branch_share is INERT under "sums" and RootCalcConfig rejects it there, so it
     # is spelled only on the ratio arm. None means the inherited gamma/(1+gamma).
@@ -273,7 +304,7 @@ def _roots_for(ancestors: list[str]) -> OpeningRoots:
 
 def run_sweep(max_depth: int = 8, max_drills: int = 16) -> None:
     config = _config()
-    print(f"\nnormalisation: {AXES.label}   coverage_fold: {AXES.coverage_fold}")
+    print(f"\nnormalisation: {AXES.description}   coverage_fold: {AXES.coverage_fold}")
     for label, mature in (
         ("mature sibling DEEP", MATURE_SANS),
         ("mature sibling SHALLOW (2 plies)", MATURE_SANS[:4]),
@@ -326,7 +357,7 @@ def run_mass(max_depth: int = 8) -> None:
         f"\nmature branch drilled {MATURE_SESSIONS}x, fresh branch {FRESH_SESSIONS}x, "
         "both strongly; only fresh-branch DEPTH varies"
     )
-    print(f"normalisation: {AXES.label}   coverage_fold: {AXES.coverage_fold}")
+    print(f"normalisation: {AXES.description}   coverage_fold: {AXES.coverage_fold}")
     print(
         f"\n{'fresh depth':>12} {'sums: root':>12} {'sums: mass':>12} "
         f"{AXES.label + ': root':>18} {AXES.label + ': mass':>18}"
@@ -461,10 +492,11 @@ def _flip_points(
                     fail_quality, True,
                 )
                 try:
-                    deltas = {}
+                    befores, deltas = {}, {}
                     for tag, cfg in (("sums", reference), ("sel", config)):
                         before = _prefold_rows(graph, before_ov, roots, ancestors, cfg)
                         after = _prefold_rows(graph, after_ov, roots, ancestors, cfg)
+                        befores[tag] = [before[k] for k in ancestors]
                         deltas[tag] = [after[k] - before[k] for k in ancestors]
                     # The PERFECT MASS of the admitted subtree, read under "sums" --
                     # under "ratio" it is 1.0 by construction and identifies nothing.
@@ -479,6 +511,7 @@ def _flip_points(
                         "mass": mass,
                         "sums": deltas["sums"],
                         "sel": deltas["sel"],
+                        "before": befores,
                     }
                 )
     return points
@@ -503,7 +536,7 @@ def run_flip(max_depth: int = 5) -> None:
     one story -- and every point carries the admitted subtree's perfect mass, so the
     equality case is identifiable rather than inferred from a depth literal.
     """
-    print(f"\nnormalisation: {AXES.label}   coverage_fold: {AXES.coverage_fold}")
+    print(f"\nnormalisation: {AXES.description}   coverage_fold: {AXES.coverage_fold}")
     print("delta = change in a row's pre-fold ratio at the flip")
     print(
         "P(admit) = the admitted subtree's PERFECT MASS under sums; "
@@ -582,13 +615,28 @@ def _flip_summary(points: list[dict], sel: str) -> None:
         f"  {sel} >= sums on every ancestor row: "
         f"{all(p['sel'][i] >= p['sums'][i] - 1e-9 for p in points for i in (0, 1))}"
     )
+    # A candidate can fix the sign by lowering the start or by enlarging the swing, so
+    # each row shows its before-value and its largest gain beside its worst loss.
+    for idx, row in enumerate(ROW_NAMES):
+        cells = []
+        for name, tag in (("sums", "sums"), (sel, "sel")):
+            before = [point["before"][tag][idx] for point in points]
+            delta = [point[tag][idx] for point in points]
+            negative = sum(value < -1e-9 for value in delta)
+            cells.append(
+                f"{name} before {min(before):.3f}..{max(before):.3f} "
+                f"d min {min(delta):+.3f} max {max(delta):+.3f} "
+                f"negative {negative}/{len(delta)}"
+            )
+        print(f"  {row:<12} " + "   | ".join(cells))
 
 
 # --------------------------------------------------------------- mix / admit / phase
 #
 # The shapes sweep/flip/mass structurally CANNOT produce: a user node with TWO
-# prepared children ("fail-first" is the exception, and has at most one). _build_graph lays paths and SIBLING_SANS adds opponent replies,
-# so in every other mode each user node has at most one prepared child and the
+# prepared children ("fail-first" and "stop-then-meet, lone" are the exceptions, and
+# have at most one). _build_graph lays paths and SIBLING_SANS adds opponent replies, so
+# in every other mode each user node has at most one prepared child and the
 # live_attempts + rho user weight mix is never exercised. These modes are also the
 # only instrument for the frontier-expansion drag: the cohort capture is one frozen
 # snapshot and measures EXPOSURE, never the decline along a drilling path.
@@ -648,12 +696,16 @@ class MixShape:
         0. No schedule reaches that state, because ``_lay`` records a pass with every
         attempt and one pass is enough to admit the child. The attempt fails at
         MIX_FAIL_QUALITY.
+    ``lone_move``
+        Leave the established sibling undrilled, so the new move is the node's ONLY
+        prepared child from drill 1. Index 0 has no evidence at the mix node.
     """
 
     drilled_plies: int | tuple[int, ...]
     book_plies: int = len(MIX_NEW_SANS)
     graph_lines: tuple[tuple[str, ...], ...] = ()
     fail_first: bool = False
+    lone_move: bool = False
 
     def plies_at(self, drill: int) -> int:
         if isinstance(self.drilled_plies, int):
@@ -680,11 +732,19 @@ MIX_SHAPES: dict[str, MixShape] = {
     "stop-then-meet": MixShape(
         (NEW_MOVE_PLIES,) * 9 + (MEETS_REPLY_PLIES,), graph_lines=MIX_REPLY_SANS
     ),
+    # The same schedule at a node with one prepared move, the usual case in real games.
+    # A mature sibling hides most of the cliff at drill 9; here nothing does.
+    "stop-then-meet, lone": MixShape(
+        (NEW_MOVE_PLIES,) * 9 + (MEETS_REPLY_PLIES,),
+        graph_lines=MIX_REPLY_SANS,
+        lone_move=True,
+    ),
     "fail-first": MixShape(NEW_MOVE_PLIES, fail_first=True),
 }
 
 # Row index into the 1.e4 e5 path: 0 = initial, 1 = the opponent node after 1.e4,
-# 2 = the MIX node itself (white to move; two prepared children, bar "fail-first").
+# 2 = the MIX node itself (white to move; two prepared children, bar "fail-first" and
+# "stop-then-meet, lone").
 MIX_ROWS: tuple[tuple[str, int], ...] = (
     ("initial", 0),
     ("after 1.e4", 1),
@@ -727,7 +787,7 @@ def _lay_failed_new_move(overlay: EvidenceOverlay) -> None:
 def _mix_overlay(shape: MixShape, drills: int) -> EvidenceOverlay:
     """The evidence after ``drills`` strong drills of the new line."""
     specs = [(MATURE_SANS, MATURE_SESSIONS, "mature")]
-    if not shape.fail_first:
+    if not (shape.fail_first or shape.lone_move):
         specs.append((MIX_BASE_SANS, MATURE_SESSIONS, "base"))
     overlay = _build_overlay(specs)
     if shape.fail_first:
@@ -748,7 +808,8 @@ def _mix_series(
     Index 0 is the pre-admission state: the new line's user->opponent edge has no live
     evidence (or, under ``fail_first``, one failed attempt), so _prepared_children
     leaves it OUT of the weight set entirely. The mix node is then a single-child user
-    node, or a childless one under ``fail_first``. Index 1 is the ADMISSION step; every
+    node, or one with no prepared child under ``fail_first`` and ``lone_move`` (the
+    latter with no evidence at the mix node at all). Index 1 is the ADMISSION step; every
     later index is the user drilling the admitted line CORRECTLY, at STRONG_QUALITY.
     """
     graph = _mix_graph(shape)
@@ -769,7 +830,7 @@ def _mix_series(
 def _mix_table(max_drills: int, admission_only: bool) -> None:
     reference = _config(axes=AXES.reference)
     config = _config()
-    print(f"\nnormalisation: {AXES.label}   coverage_fold: {AXES.coverage_fold}")
+    print(f"\nnormalisation: {AXES.description}   coverage_fold: {AXES.coverage_fold}")
     header = (
         f"\n{'shape':<24} {'row':<20} {'admit step':>11} {'cumulative':>11} "
         f"{'negative':>9}   norm"
@@ -807,21 +868,23 @@ def _mix_table(max_drills: int, admission_only: bool) -> None:
 def run_mix(max_drills: int = MAX_MIX_DRILLS) -> None:
     """A user node that admits a new move, which is then drilled on its own.
 
-    The new move is the node's SECOND prepared child, except under "fail-first", where
-    it is the first. ``admit step`` is its 0 -> 1 admission. ``cumulative`` is the
-    row's total movement over drills 1..max_drills -- the user drilling the newly
-    admitted line CORRECTLY the whole way -- and ``negative`` counts how many of those
-    steps LOWERED the row. Under "ratio" the decline is not a one-step admission
-    charge: every prepared ply lengthens the leaf-credit yardstick again while the
-    perfect pass stays pinned at 1.0, so it continues for as long as the prepared
-    frontier expands. That residual is owned by g-ratio-frontier-drag.
+    The new move is the node's SECOND prepared child, except under "fail-first" and
+    "stop-then-meet, lone", where it is the first. ``admit step`` is its 0 -> 1
+    admission. ``cumulative`` is the row's total movement over drills 1..max_drills --
+    the user drilling the newly admitted line CORRECTLY the whole way -- and
+    ``negative`` counts how many of those steps LOWERED the row. Under "ratio" the
+    decline is not a one-step admission charge: every prepared ply lengthens the
+    leaf-credit yardstick again while the perfect pass stays pinned at 1.0, so it
+    continues for as long as the prepared frontier expands. That residual is owned by
+    g-ratio-frontier-drag.
     """
     _mix_table(max_drills, admission_only=False)
 
 
 def run_admit(max_drills: int = MAX_MIX_DRILLS) -> None:
     """The admission step ALONE: a well-drilled node admits a second child, or under
-    "fail-first" a node with one failed attempt admits its first.
+    "fail-first" a node with one failed attempt admits its first, or under
+    "stop-then-meet, lone" an unplayed node does.
 
     A test pinning only this step would let the sustained drift through -- see
     :func:`run_phase` for the instrument that measures it.
@@ -839,7 +902,7 @@ def run_phase(max_drills: int = MAX_MIX_DRILLS) -> None:
     """
     reference = _config(axes=AXES.reference)
     config = _config()
-    print(f"\nnormalisation: {AXES.label}   coverage_fold: {AXES.coverage_fold}")
+    print(f"\nnormalisation: {AXES.description}   coverage_fold: {AXES.coverage_fold}")
     bfens, _ = _path(MIX_BASE_SANS)
     for shape, spec in MIX_SHAPES.items():
         sums_series = _mix_series(spec, reference, max_drills)
@@ -936,7 +999,7 @@ def run_breadth() -> None:
     ``broad - narrow`` is what the score pays for covering a new reply instead of
     repeating a known one. Negative means repetition wins.
     """
-    print(f"\nnormalisation: {AXES.label}   coverage_fold: {AXES.coverage_fold}")
+    print(f"\nnormalisation: {AXES.description}   coverage_fold: {AXES.coverage_fold}")
     print("row = mix node (1.e4 e5); Bc4 has three book replies")
     print(
         f"\n{'shape':<16} {'drills':>7} {'all on one':>11} {'spread':>9} "
@@ -1040,7 +1103,7 @@ def run_fold(drills: int = 6) -> None:
     """
     other = AXES if AXES.branch_norm == "ratio" else replace(AXES, branch_norm="ratio")
     for axes in (AXES.reference, other):
-        print(f"\nnormalisation: {axes.label}   coverage_fold: {axes.coverage_fold}")
+        print(f"\nnormalisation: {axes.description}   coverage_fold: {axes.coverage_fold}")
         print(
             f"{'drill':<15} {'row':<16} {'k':>6} {'before':>8} {'drill 1':>8} "
             f"{'total':>8} {'quality':>8} {'fold':>8} {'inter':>8}"
@@ -1193,14 +1256,47 @@ def main(argv: list[str] | None = None) -> None:
         default="gate",
         help="readiness gate at opponent nodes ('off' is the ceiling of any C3 design)",
     )
+    parser.add_argument(
+        "--frontier-credit",
+        choices=sorted(FRONTIER_CREDIT_MODES),
+        default="charge",
+        help="how an unmet continuation is scored; needs --branch-norm ratio",
+    )
+    parser.add_argument(
+        "--frontier-unprepared-credit",
+        type=float,
+        default=None,
+        help="continuation credit in [0, 1) for --frontier-credit unprepared_charged",
+    )
+    parser.add_argument(
+        "--readiness-ramp",
+        choices=sorted(READINESS_RAMP_MODES),
+        default="step",
+        help="0/1 readiness gate, or a ramp over sessions; needs --branch-norm ratio",
+    )
+    parser.add_argument(
+        "--readiness-ramp-k",
+        type=float,
+        default=None,
+        help="sessions scale of 1 - exp(-n / k) for --readiness-ramp sessions",
+    )
     args = parser.parse_args(argv)
     if args.branch_share is not None and args.branch_norm != "ratio":
         parser.error("--branch-share is inert under --branch-norm sums")
-    AXES = Axes(
+    axes = Axes(
         branch_norm=args.branch_norm,
         branch_share=args.branch_share,
         coverage_fold=args.coverage_fold,
+        frontier_credit=args.frontier_credit,
+        frontier_unprepared_credit=args.frontier_unprepared_credit,
+        readiness_ramp=args.readiness_ramp,
+        readiness_ramp_k=args.readiness_ramp_k,
     )
+    try:
+        _config(axes=axes)
+    except (TypeError, ValueError) as error:
+        parser.error(str(error))
+    AXES = axes
     MODES[args.mode]()
 
 
