@@ -1221,6 +1221,44 @@ class TestDiagnostics:
             cal.run_broad_guard_diagnostic(cal.SM_V2_6_DEFAULT_CELL)
         )
 
+    def test_mix_guard_scenario_has_two_children_above_a_partially_met_node(self):
+        """The topology self-check for _mix_guard_scenario, read through the scorer.
+
+        One prepared child normalises to weight 1.0, which hides any rule about
+        weighting a second move. A fully met (or bookless) opponent node has nothing
+        unmet to credit, which hides any rule about crediting unmet replies.
+        """
+        graph, overlay, roots, target = cal._mix_guard_scenario()
+        calc = _SharedCalculator(
+            "white", graph, overlay, roots,
+            cal.SM_V2_6_DEFAULT_CELL.config, cal.SYNTHETIC_AS_OF,
+        )
+        two_child = [
+            fen
+            for fen in calc._score_reachable(_normalized(target))
+            if calc._is_user_turn(fen) and len(calc._get_weights(fen)) == 2
+        ]
+        assert len(two_child) == 1
+        weights = calc._get_weights(two_child[0])
+        assert len(set(weights.values())) == 2, "an even split hides the weight mix"
+
+        met = {
+            child: [
+                calc._subtree_passes_readiness_gate(reply)
+                for reply in calc._get_weights(child)
+            ]
+            for child in weights
+        }
+        assert sorted(sorted(replies) for replies in met.values()) == [
+            [False, False, True],
+            [True],
+        ]
+        # Attempts and sessions agree, so a session-counting rule sees real evidence.
+        assert all(
+            len(node.session_ids) == node.live_attempts > 0
+            for node in overlay.nodes.values()
+        )
+
     def test_deep_guard_non_vacuity_is_asserted_one_axis_apart(self):
         """The arm-3 inherited-share cell and SM_V2_6_DEFAULT_CELL differ in
         branch_norm and NOTHING else, so a difference between them is the

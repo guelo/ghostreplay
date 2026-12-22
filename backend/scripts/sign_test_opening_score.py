@@ -13,15 +13,16 @@ The sign contract under test:
 
 Usage (from backend/, venv active):
 
-    python scripts/sign_test_opening_score.py sweep   # ramp sweep, depths 1-8
+    python scripts/sign_test_opening_score.py sweep   # sign contract, depths 1-8
     python scripts/sign_test_opening_score.py mass    # perfect-mass weighting
     python scripts/sign_test_opening_score.py flip    # fail-then-strong admission
-    python scripts/sign_test_opening_score.py mix     # TWO prepared children
+    python scripts/sign_test_opening_score.py mix     # a new move admitted at one node
     python scripts/sign_test_opening_score.py admit   # the admission step alone
     python scripts/sign_test_opening_score.py phase   # per-step + CUMULATIVE drag
+    python scripts/sign_test_opening_score.py breadth # equal effort, narrow vs broad
 
 Every mode accepts the scorer axes ``--branch-norm``, ``--branch-share`` and
-``--coverage-fold``. ``mass``/``flip``/``mix``/``admit``/``phase`` always print the
+``--coverage-fold``. Every mode but ``sweep`` always prints the
 ``sums`` reference beside the selected configuration, so the bead's side-by-side
 tables come out of a single run (the two columns coincide when the selected norm is
 itself ``sums``).
@@ -30,12 +31,11 @@ Shape coverage matters as much as the axes. ``sweep``/``flip``/``mass`` branch o
 at OPPONENT nodes, so no user node in them has two prepared children and the
 ``live_attempts + rho`` user weight mix is never exercised. ``mix``/``admit``/``phase``
 are the shapes that do exercise it, and they are the only instruments for the
-frontier-expansion drag owned by g-ratio-frontier-drag.
+frontier-expansion drag owned by g-ratio-frontier-drag. ``breadth`` is the only mode
+that holds total EFFORT fixed and varies how it is spent, so it is the only one that
+can see a candidate reward repeating one reply over covering a new one.
 
-``sweep`` requires the ``depth_ramp_mode`` / ``depth_ramp_k`` fields on
-RootCalcConfig. Those were implemented only to drive the sweep and then REVERTED, so
-the sweep mode reports the ramp columns as unavailable until they are reinstated. The
-``off`` row and every other mode run against the unmodified scorer.
+Every mode runs against the unmodified scorer.
 """
 
 from __future__ import annotations
@@ -44,6 +44,7 @@ import argparse
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
 from pathlib import Path
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -206,7 +207,7 @@ def _overlay(
     )
 
 
-def _config(mode: str = "off", k: float = 0.0, *, axes: Axes | None = None) -> RootCalcConfig:
+def _config(*, axes: Axes | None = None) -> RootCalcConfig:
     """Served sm-v2-6 axes with the report fold held OFF (pre-fold ratio)."""
     axes = AXES if axes is None else axes
     values: dict[str, object] = dict(
@@ -221,9 +222,6 @@ def _config(mode: str = "off", k: float = 0.0, *, axes: Axes | None = None) -> R
     # is spelled only on the ratio arm. None means the inherited gamma/(1+gamma).
     if axes.branch_norm == "ratio" and axes.branch_share is not None:
         values["branch_share"] = axes.branch_share
-    if mode != "off":
-        values["depth_ramp_mode"] = mode
-        values["depth_ramp_k"] = k
     return RootCalcConfig(**values)
 
 
@@ -269,54 +267,44 @@ def _roots_for(ancestors: list[str]) -> OpeningRoots:
 
 
 def run_sweep(max_depth: int = 8, max_drills: int = 16) -> None:
-    candidates: list[tuple[str, float]] = [("off", 0.0)]
-    candidates += [("exp", k) for k in (1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 20.0, 50.0)]
-    candidates += [("linear", k) for k in (4.0, 8.0, 12.0)]
-
+    config = _config()
     print(f"\nnormalisation: {AXES.label}   coverage_fold: {AXES.coverage_fold}")
     for label, mature in (
         ("mature sibling DEEP", MATURE_SANS),
         ("mature sibling SHALLOW (2 plies)", MATURE_SANS[:4]),
     ):
         print(f"\n{label} -- depths 1-{max_depth}, drills 1-{max_drills}")
-        print(f"{'ramp':<14} {'violations':>10} {'worst':>9}  where")
+        print(f"{'norm':<14} {'violations':>10} {'worst':>9}  where")
         print("-" * 52)
-        for mode, k in candidates:
+        violations = 0
+        worst = 0.0
+        worst_at = ""
+        for depth in range(1, max_depth + 1):
+            fresh = FRESH_SANS[: 2 * depth]
+            graph = _build_graph(mature, fresh)
+            mfens, _ = _path(mature)
+            ffens, _ = _path(fresh)
+            ancestors = [mfens[0], mfens[1], ffens[2]]
+            roots = _roots_for(ancestors)
             try:
-                config = _config(mode, k)
-            except TypeError:
-                print(f"{mode + f' k={k:g}':<14} {'unavailable (ramp reverted)':>10}")
-                continue
-            violations = 0
-            worst = 0.0
-            worst_at = ""
-            for depth in range(1, max_depth + 1):
-                fresh = FRESH_SANS[: 2 * depth]
-                graph = _build_graph(mature, fresh)
-                mfens, _ = _path(mature)
-                ffens, _ = _path(fresh)
-                ancestors = [mfens[0], mfens[1], ffens[2]]
-                roots = _roots_for(ancestors)
-                try:
-                    prev = _prefold_rows(
-                        graph, _overlay(mature, fresh, 0), roots, ancestors, config
+                prev = _prefold_rows(
+                    graph, _overlay(mature, fresh, 0), roots, ancestors, config
+                )
+                for n in range(1, max_drills + 1):
+                    cur = _prefold_rows(
+                        graph, _overlay(mature, fresh, n), roots, ancestors, config
                     )
-                    for n in range(1, max_drills + 1):
-                        cur = _prefold_rows(
-                            graph, _overlay(mature, fresh, n), roots, ancestors, config
-                        )
-                        for key in ancestors:
-                            delta = cur[key] - prev[key]
-                            if delta < -1e-9:
-                                violations += 1
-                                if delta < worst:
-                                    worst = delta
-                                    worst_at = f"depth={depth} drill={n}"
-                        prev = cur
-                except OpeningCoverageValidationError:
-                    continue
-            name = mode + (f" k={k:g}" if mode != "off" else "")
-            print(f"{name:<14} {violations:>10} {worst:>9.3f}  {worst_at}")
+                    for key in ancestors:
+                        delta = cur[key] - prev[key]
+                        if delta < -1e-9:
+                            violations += 1
+                            if delta < worst:
+                                worst = delta
+                                worst_at = f"depth={depth} drill={n}"
+                    prev = cur
+            except OpeningCoverageValidationError:
+                continue
+        print(f"{AXES.label:<14} {violations:>10} {worst:>9.3f}  {worst_at}")
 
 
 def run_mass(max_depth: int = 8) -> None:
@@ -372,7 +360,6 @@ SIBLING_SANS = [
     ["e4", "e5", "Nf3", "Qe7", "Bc4", "Nf6"],
 ]
 
-POOR_QUALITY = 0.2
 FAIL_QUALITIES = (0.2, 0.5, 0.7)
 
 
@@ -594,7 +581,7 @@ def _flip_summary(points: list[dict], sel: str) -> None:
 # --------------------------------------------------------------- mix / admit / phase
 #
 # The shapes sweep/flip/mass structurally CANNOT produce: a user node with TWO
-# prepared children. _build_graph lays paths and SIBLING_SANS adds opponent replies,
+# prepared children ("fail-first" is the exception, and has at most one). _build_graph lays paths and SIBLING_SANS adds opponent replies,
 # so in every other mode each user node has at most one prepared child and the
 # live_attempts + rho user weight mix is never exercised. These modes are also the
 # only instrument for the frontier-expansion drag: the cohort capture is one frozen
@@ -613,22 +600,85 @@ MIX_NEW_SANS = [
     "e4", "e5", "Bc4", "Nf6", "d3", "Bc5", "Nf3", "d6", "O-O", "Be6",
 ]
 
-# How many PLIES of MIX_NEW_SANS the overlay drills; everything deeper stays in the
-# book and unprepared. "new move only" prepares the single move Bc4; the 4-user-ply
-# shape prepares Bc4/d3/Nf3/O-O and so pushes the prepared frontier four plies down.
-# Each shape is (plies of MIX_NEW_SANS the overlay drills, plies of MIX_NEW_SANS the
-# GRAPH carries). "book ends" is the negative control: it truncates the BOOK to the
-# drilled move, so the admitted child is an opponent LEAF credited at 1.0 and the
-# shape measures the opposite of the drag. It exists so a fixture that accidentally
-# ends the book is recognisable rather than reassuring.
-MIX_SHAPES: dict[str, tuple[int, int]] = {
-    "new move only": (3, len(MIX_NEW_SANS)),
-    "new line (4 user plies)": (9, len(MIX_NEW_SANS)),
-    "new move, book ends": (3, 3),
+# Sibling BLACK replies to Bc4. Each carries the user's answer AND one more book reply,
+# so meeting it leaves an unmet frontier exactly as MIX_NEW_SANS does. Ending these at
+# the user's answer would make that answer an opponent LEAF credited at 1.0, and
+# spreading effort over them would then look better than it is.
+MIX_REPLY_SANS: tuple[tuple[str, ...], ...] = (
+    ("e4", "e5", "Bc4", "Nc6", "Nf3", "Nf6"),
+    ("e4", "e5", "Bc4", "Bc5", "Nf3", "d6"),
+)
+
+# Plies of a line through the new move itself (Bc4), and through the user's answer to
+# the opponent's reply (Bc4 Nf6 d3).
+NEW_MOVE_PLIES = 3
+MEETS_REPLY_PLIES = 5
+
+
+# The quality of the "fail-first" attempt: a MARGINAL fail. The node keeps a high score
+# while nothing below it is prepared, so admitting the child on the next, correct attempt
+# LOWERS the row under "ratio". A blunder-sized fail (0.2) hides that, because the
+# correction then raises the node's own quality by more than the admission costs.
+MIX_FAIL_QUALITY = 0.7
+
+
+@dataclass(frozen=True)
+class MixShape:
+    """One way of drilling MIX_NEW_SANS at the mix node.
+
+    ``drilled_plies``
+        How many plies of MIX_NEW_SANS each drill plays; everything deeper stays in
+        the book and unprepared. A tuple is a schedule by drill number: drill ``d``
+        (from 1) plays ``schedule[min(d, len - 1)]`` plies, so entry 0 is never drilled
+        and the last entry repeats. Drills ACCUMULATE, so a deeper late drill does not
+        rewrite the earlier ones.
+    ``book_plies``
+        How many plies of MIX_NEW_SANS the GRAPH carries.
+    ``graph_lines``
+        Extra book lines, carried by the graph and never drilled.
+    ``fail_first``
+        Start from one FAILED attempt at the new move, with the established sibling
+        left undrilled. The mix node then has evidence and NO prepared child at index
+        0. No schedule reaches that state, because ``_lay`` records a pass with every
+        attempt and one pass is enough to admit the child. The attempt fails at
+        MIX_FAIL_QUALITY.
+    """
+
+    drilled_plies: int | tuple[int, ...]
+    book_plies: int = len(MIX_NEW_SANS)
+    graph_lines: tuple[tuple[str, ...], ...] = ()
+    fail_first: bool = False
+
+    def plies_at(self, drill: int) -> int:
+        if isinstance(self.drilled_plies, int):
+            return self.drilled_plies
+        return self.drilled_plies[min(drill, len(self.drilled_plies) - 1)]
+
+
+# "new move only" prepares the single move Bc4; the 4-user-ply shape prepares
+# Bc4/d3/Nf3/O-O and so pushes the prepared frontier four plies down. "book ends" is the
+# negative control: it truncates the BOOK to the drilled move, so the admitted child is
+# an opponent LEAF credited at 1.0 and the shape measures the opposite of the drag. It
+# exists so a fixture that accidentally ends the book is recognisable rather than
+# reassuring.
+MIX_SHAPES: dict[str, MixShape] = {
+    "new move only": MixShape(NEW_MOVE_PLIES),
+    "new line (4 user plies)": MixShape(9),
+    "new move, book ends": MixShape(NEW_MOVE_PLIES, book_plies=NEW_MOVE_PLIES),
+    # Bc4 has three book replies and every drill meets the same one, so the admitted
+    # child is PARTIALLY met. A binary "has it met anything" test does nothing here.
+    "multi-reply": MixShape(MEETS_REPLY_PLIES, graph_lines=MIX_REPLY_SANS),
+    # The same three replies, but eight drills stop at Bc4 before every later one meets
+    # ...Nf6. Drill 9 takes the child from wholly unmet to partially met in one step,
+    # which is where a threshold rule shows up as a cliff.
+    "stop-then-meet": MixShape(
+        (NEW_MOVE_PLIES,) * 9 + (MEETS_REPLY_PLIES,), graph_lines=MIX_REPLY_SANS
+    ),
+    "fail-first": MixShape(NEW_MOVE_PLIES, fail_first=True),
 }
 
 # Row index into the 1.e4 e5 path: 0 = initial, 1 = the opponent node after 1.e4,
-# 2 = the MIX node itself (white to move, two prepared children).
+# 2 = the MIX node itself (white to move; two prepared children, bar "fail-first").
 MIX_ROWS: tuple[tuple[str, int], ...] = (
     ("initial", 0),
     ("after 1.e4", 1),
@@ -638,32 +688,70 @@ MIX_ROWS: tuple[tuple[str, int], ...] = (
 MAX_MIX_DRILLS = 16
 
 
+def _mix_graph(shape: MixShape) -> OpeningGraph:
+    return _build_graph(
+        MATURE_SANS,
+        MIX_BASE_SANS,
+        MIX_NEW_SANS[: shape.book_plies],
+        *(list(line) for line in shape.graph_lines),
+    )
+
+
+def _lay_failed_new_move(overlay: EvidenceOverlay) -> None:
+    """One game that reached the mix node and then FAILED the new move."""
+    reached = NEW_MOVE_PLIES - 1
+    _lay(overlay, MIX_NEW_SANS[:reached], 1, "fail")
+    fens, ucis = _path(MIX_NEW_SANS[:NEW_MOVE_PLIES])
+    parent, child = fens[reached], fens[reached + 1]
+    node = overlay.nodes.setdefault(parent, NodeEvidence(parent))
+    node.live_attempts += 1
+    node.live_fails += 1
+    node.quality_sum += MIX_FAIL_QUALITY
+    node.quality_count += 1
+    node.session_ids.add("fail-0")
+    node.last_live_at = NOW - timedelta(days=1)
+    edge = overlay.edges.setdefault(
+        (parent, child), EdgeEvidence(parent, child, ucis[reached])
+    )
+    edge.traversal_count += 1
+    edge.live_attempts += 1
+
+
+def _mix_overlay(shape: MixShape, drills: int) -> EvidenceOverlay:
+    """The evidence after ``drills`` strong drills of the new line."""
+    specs = [(MATURE_SANS, MATURE_SESSIONS, "mature")]
+    if not shape.fail_first:
+        specs.append((MIX_BASE_SANS, MATURE_SESSIONS, "base"))
+    overlay = _build_overlay(specs)
+    if shape.fail_first:
+        _lay_failed_new_move(overlay)
+    # One _lay per run of equally deep drills, each run under its own session tag.
+    for i, (plies, run) in enumerate(
+        groupby(shape.plies_at(drill) for drill in range(1, drills + 1))
+    ):
+        _lay(overlay, MIX_NEW_SANS[:plies], len(list(run)), f"new{i}")
+    return overlay
+
+
 def _mix_series(
-    shape: tuple[int, int], config: RootCalcConfig, max_drills: int
+    shape: MixShape, config: RootCalcConfig, max_drills: int
 ) -> dict[str, list[float]] | None:
     """Row series over drills 0..max_drills of the newly admitted line.
 
-    Index 0 is the pre-admission state: the new line's user->opponent edge has no
-    live evidence, so _prepared_children leaves it OUT of the weight set entirely and
-    the mix node is a single-child user node. Index 1 is the ADMISSION step; every
+    Index 0 is the pre-admission state: the new line's user->opponent edge has no live
+    evidence (or, under ``fail_first``, one failed attempt), so _prepared_children
+    leaves it OUT of the weight set entirely. The mix node is then a single-child user
+    node, or a childless one under ``fail_first``. Index 1 is the ADMISSION step; every
     later index is the user drilling the admitted line CORRECTLY, at STRONG_QUALITY.
     """
-    drilled_plies, book_plies = shape
-    graph = _build_graph(MATURE_SANS, MIX_BASE_SANS, MIX_NEW_SANS[:book_plies])
+    graph = _mix_graph(shape)
     bfens, _ = _path(MIX_BASE_SANS)
     rows = [bfens[idx] for _, idx in MIX_ROWS]
     roots = _roots_for(rows)
     series: dict[str, list[float]] = {key: [] for key in rows}
     for n in range(0, max_drills + 1):
-        overlay = _build_overlay(
-            [
-                (MATURE_SANS, MATURE_SESSIONS, "mature"),
-                (MIX_BASE_SANS, MATURE_SESSIONS, "base"),
-                (MIX_NEW_SANS[:drilled_plies], n, "new"),
-            ]
-        )
         try:
-            values = _prefold_rows(graph, overlay, roots, rows, config)
+            values = _prefold_rows(graph, _mix_overlay(shape, n), roots, rows, config)
         except OpeningCoverageValidationError:
             return None
         for key in rows:
@@ -710,9 +798,10 @@ def _mix_table(max_drills: int, admission_only: bool) -> None:
 
 
 def run_mix(max_drills: int = MAX_MIX_DRILLS) -> None:
-    """A user node with TWO prepared children, drilled independently.
+    """A user node that admits a new move, which is then drilled on its own.
 
-    ``admit step`` is the 0 -> 1 admission of the second child. ``cumulative`` is the
+    The new move is the node's SECOND prepared child, except under "fail-first", where
+    it is the first. ``admit step`` is its 0 -> 1 admission. ``cumulative`` is the
     row's total movement over drills 1..max_drills -- the user drilling the newly
     admitted line CORRECTLY the whole way -- and ``negative`` counts how many of those
     steps LOWERED the row. Under "ratio" the decline is not a one-step admission
@@ -724,7 +813,8 @@ def run_mix(max_drills: int = MAX_MIX_DRILLS) -> None:
 
 
 def run_admit(max_drills: int = MAX_MIX_DRILLS) -> None:
-    """The admission step ALONE: a well-drilled node admits a second child.
+    """The admission step ALONE: a well-drilled node admits a second child, or under
+    "fail-first" a node with one failed attempt admits its first.
 
     A test pinning only this step would let the sustained drift through -- see
     :func:`run_phase` for the instrument that measures it.
@@ -781,6 +871,81 @@ def run_phase(max_drills: int = MAX_MIX_DRILLS) -> None:
             print(f"  negative steps under {AXES.label}: {neg}/{max_drills - 1}")
 
 
+# -------------------------------------------------------------------------- breadth
+
+# The three replies to Bc4 that effort is spent on, the narrow choice first.
+BREADTH_LINES: tuple[tuple[str, ...], ...] = (tuple(MIX_NEW_SANS), *MIX_REPLY_SANS)
+BREADTH_EFFORTS = (3, 24)
+
+# Whether the established sibling at the mix node is drilled. "lone child" leaves the
+# node with ONE prepared child, where any credit factor that multiplies that child
+# cancels out of numerator and denominator alike; "mature sibling" gives it two.
+BREADTH_SHAPES: dict[str, bool] = {"lone child": False, "mature sibling": True}
+
+
+def _breadth_overlay(mature_sibling: bool, drills: tuple[int, ...]) -> EvidenceOverlay:
+    """``drills[i]`` strong drills of reply ``i``, each through the user's answer."""
+    specs = [(MATURE_SANS, MATURE_SESSIONS, "mature")]
+    if mature_sibling:
+        specs.append((MIX_BASE_SANS, MATURE_SESSIONS, "base"))
+    specs += [
+        (list(line[:MEETS_REPLY_PLIES]), count, f"reply{i}")
+        for i, (line, count) in enumerate(zip(BREADTH_LINES, drills, strict=True))
+    ]
+    return _build_overlay(specs)
+
+
+def _breadth_graph() -> OpeningGraph:
+    return _build_graph(MATURE_SANS, MIX_BASE_SANS, *map(list, BREADTH_LINES))
+
+
+def _breadth_points(config: RootCalcConfig) -> list[dict]:
+    """The mix-node row for equal effort spent on ONE reply and on all of them."""
+    graph = _breadth_graph()
+    row = _path(MIX_BASE_SANS)[0][2]
+    roots = _roots_for([row])
+    replies = len(BREADTH_LINES)
+    points: list[dict] = []
+    for shape, mature_sibling in BREADTH_SHAPES.items():
+        for effort in BREADTH_EFFORTS:
+            each, left_over = divmod(effort, replies)
+            if left_over:
+                raise ValueError(f"effort {effort} does not split over {replies} replies")
+            narrow, broad = (
+                _prefold_rows(
+                    graph, _breadth_overlay(mature_sibling, drills), roots, [row], config
+                )[row]
+                for drills in ((effort,) + (0,) * (replies - 1), (each,) * replies)
+            )
+            points.append(
+                {"shape": shape, "effort": effort, "narrow": narrow, "broad": broad}
+            )
+    return points
+
+
+def run_breadth() -> None:
+    """EQUAL total effort, spent narrow (one reply) or broad (every reply).
+
+    ``broad - narrow`` is what the score pays for covering a new reply instead of
+    repeating a known one. Negative means repetition wins.
+    """
+    print(f"\nnormalisation: {AXES.label}   coverage_fold: {AXES.coverage_fold}")
+    print("row = mix node (1.e4 e5); Bc4 has three book replies")
+    print(
+        f"\n{'shape':<16} {'drills':>7} {'all on one':>11} {'spread':>9} "
+        f"{'broad-narrow':>13}   norm"
+    )
+    print("-" * 70)
+    reference = _breadth_points(_config(axes=AXES.reference))
+    selected = _breadth_points(_config())
+    for pair in zip(reference, selected, strict=True):
+        for tag, point in zip(("sums", AXES.label), pair, strict=True):
+            print(
+                f"{point['shape']:<16} {point['effort']:>7} {point['narrow']:>11.3f} "
+                f"{point['broad']:>9.3f} {point['broad'] - point['narrow']:>+13.3f}   {tag}"
+            )
+
+
 MODES = {
     "sweep": run_sweep,
     "mass": run_mass,
@@ -788,6 +953,7 @@ MODES = {
     "mix": run_mix,
     "admit": run_admit,
     "phase": run_phase,
+    "breadth": run_breadth,
 }
 
 

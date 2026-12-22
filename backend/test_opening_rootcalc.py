@@ -1,6 +1,7 @@
 import copy
 import json
 import math
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -3742,6 +3743,164 @@ def test_frontier_expansion_drag_is_a_known_cumulative_limit_not_one_step():
     )
     assert ends is not None
     assert ends[mix_node][16] - ends[mix_node][1] > 0.0
+
+
+# --- 10b. the instruments that can see a leaf-credit candidate ---------------
+
+
+def _mix_calculator(shape, drills: int) -> tuple[_SharedCalculator, str, str]:
+    """A calculator over one mix shape, with its mix node and the newly drilled child."""
+    fens, _ = sign_test._path(sign_test.MIX_NEW_SANS)
+    mix_node, new_child = _normalized(fens[2]), _normalized(fens[3])
+    calc = _SharedCalculator(
+        "white",
+        sign_test._mix_graph(shape),
+        sign_test._mix_overlay(shape, drills),
+        sign_test._roots_for([fens[2]]),
+        _ratio_probe_config(branch_norm="ratio"),
+        sign_test.NOW,
+    )
+    return calc, mix_node, new_child
+
+
+def _met_replies(calc: _SharedCalculator, opponent_node: str) -> list[bool]:
+    return sorted(
+        calc._subtree_passes_readiness_gate(reply)
+        for reply in calc._get_weights(opponent_node)
+    )
+
+
+def _fail_first_admission_step(shape) -> float:
+    series = sign_test._mix_series(shape, _ratio_probe_config(branch_norm="ratio"), 1)
+    assert series is not None
+    row = series[sign_test._path(sign_test.MIX_BASE_SANS)[0][2]]
+    return row[1] - row[0]
+
+
+def test_fail_first_shape_starts_with_evidence_and_no_prepared_child(monkeypatch):
+    shape = sign_test.MIX_SHAPES["fail-first"]
+    calc, mix_node, new_child = _mix_calculator(shape, 0)
+    node = calc._overlay_nodes[mix_node]
+    assert (node.live_attempts, node.live_passes) == (1, 0)
+    assert node.quality_count == 1
+    # The book continues, so this is an UNPREPARED user node and not a leaf.
+    assert calc._score_children(mix_node)
+    assert calc._get_weights(mix_node) == {}
+
+    # One correcting attempt admits the child, and under "ratio" that LOWERS the row.
+    calc, mix_node, new_child = _mix_calculator(shape, 1)
+    assert set(calc._get_weights(mix_node)) == {new_child}
+    assert _fail_first_admission_step(shape) < 0.0
+
+    # The controls. A book that ends at the new move credits it in full, and a
+    # blunder-sized fail buries the charge under the node's own recovery.
+    assert _fail_first_admission_step(replace(shape, book_plies=3)) > 0.0
+    monkeypatch.setattr(sign_test, "MIX_FAIL_QUALITY", 0.2)
+    assert _fail_first_admission_step(shape) > 0.0
+
+    # Without the flag the established sibling is already prepared.
+    calc, mix_node, _ = _mix_calculator(sign_test.MIX_SHAPES["new move only"], 0)
+    assert len(calc._get_weights(mix_node)) == 1
+
+
+def test_mix_shapes_meet_the_replies_they_claim_to():
+    shapes = sign_test.MIX_SHAPES
+    calc, mix_node, new_child = _mix_calculator(shapes["multi-reply"], 4)
+    assert len(calc._get_weights(mix_node)) == 2
+    assert _met_replies(calc, new_child) == [False, False, True]
+
+    # Drill 8 still stops at the new move; drill 9 is the first to meet a reply, and
+    # the eight before it are not rewritten.
+    stop = shapes["stop-then-meet"]
+    calc, _, new_child = _mix_calculator(stop, 8)
+    assert _met_replies(calc, new_child) == [False, False, False]
+    calc, mix_node, new_child = _mix_calculator(stop, 9)
+    assert _met_replies(calc, new_child) == [False, False, True]
+    assert calc._overlay_edges[(mix_node, new_child)].live_attempts == 9
+    assert [
+        calc._overlay_nodes[reply].live_attempts
+        for reply in calc._get_weights(new_child)
+        if reply in calc._overlay_nodes
+    ] == [1]
+
+    # The negative control: a book that ends at the new move has no reply to meet, and
+    # the scorer credits it in full.
+    calc, _, new_child = _mix_calculator(shapes["new move, book ends"], 4)
+    assert not calc._score_children(new_child)
+    assert calc._calc(new_child, False)[0] == 1.0
+
+
+def _breadth_topology(mature_sibling: bool) -> tuple[int, list[bool]]:
+    """How many children the mix node has prepared once every reply is drilled, and
+    whether the book continues past each drilled answer."""
+    row = sign_test._path(sign_test.MIX_BASE_SANS)[0][2]
+    calc = _SharedCalculator(
+        "white",
+        sign_test._breadth_graph(),
+        sign_test._breadth_overlay(mature_sibling, (1,) * len(sign_test.BREADTH_LINES)),
+        sign_test._roots_for([row]),
+        _ratio_probe_config(branch_norm="ratio"),
+        sign_test.NOW,
+    )
+    answers = [
+        _normalized(sign_test._path(list(line))[0][sign_test.MEETS_REPLY_PLIES])
+        for line in sign_test.BREADTH_LINES
+    ]
+    return (
+        len(calc._get_weights(_normalized(row))),
+        [bool(calc._score_children(answer)) for answer in answers],
+    )
+
+
+def test_breadth_shapes_differ_in_prepared_children_and_books_outlast_the_drills(
+    monkeypatch,
+):
+    """An answer that ends its book is an opponent LEAF credited at 1.0, so covering a
+    new reply would look better than it is."""
+    shapes = sign_test.BREADTH_SHAPES
+    continues = [True] * len(sign_test.BREADTH_LINES)
+    assert {name: _breadth_topology(mature) for name, mature in shapes.items()} == {
+        "lone child": (1, continues),
+        "mature sibling": (2, continues),
+    }
+
+    # The negative control: cut each book at the user's answer, and the margin inflates.
+    config = _ratio_probe_config(branch_norm="ratio")
+    honest = sign_test._breadth_points(config)
+    monkeypatch.setattr(
+        sign_test,
+        "BREADTH_LINES",
+        tuple(line[: sign_test.MEETS_REPLY_PLIES] for line in sign_test.BREADTH_LINES),
+    )
+    assert not any(_breadth_topology(True)[1])
+    for point, cut in zip(honest, sign_test._breadth_points(config), strict=True):
+        assert cut["broad"] - cut["narrow"] > point["broad"] - point["narrow"]
+
+
+def test_breadth_spends_equal_effort_and_ratio_pays_for_the_broader_spend():
+    """The two spends must differ ONLY in where the drills went, or the margin measures
+    extra evidence instead of breadth."""
+    replies = len(sign_test.BREADTH_LINES)
+    row = sign_test._path(sign_test.MIX_BASE_SANS)[0][2]
+    for mature_sibling in sign_test.BREADTH_SHAPES.values():
+        for effort in sign_test.BREADTH_EFFORTS:
+            narrow, broad = (
+                sign_test._breadth_overlay(mature_sibling, drills).nodes[row]
+                for drills in (
+                    (effort,) + (0,) * (replies - 1),
+                    (effort // replies,) * replies,
+                )
+            )
+            assert narrow.live_attempts == broad.live_attempts
+            assert len(narrow.session_ids) == len(broad.session_ids)
+
+    points = sign_test._breadth_points(_ratio_probe_config(branch_norm="ratio"))
+    assert {(p["shape"], p["effort"]) for p in points} == {
+        (shape, effort)
+        for shape in sign_test.BREADTH_SHAPES
+        for effort in sign_test.BREADTH_EFFORTS
+    }
+    assert all(p["broad"] > p["narrow"] for p in points), points
 
 
 # --- 11. what lambda reads as -----------------------------------------------

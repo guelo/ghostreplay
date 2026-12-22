@@ -3079,6 +3079,61 @@ def _deep_guard_scenario(
     return graph, overlay, _diag_roots(opp), opp
 
 
+# The mix guard's drilled lines, with the sessions spent on each. They part at the user's
+# SECOND move, so the 1.e4 e5 user node has two prepared children, and the unequal
+# session counts keep the live_attempts + rho weight mix off 50/50.
+_MIX_GUARD_LINES = (
+    (("e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6"), 8),
+    (("e2e4", "e7e5", "f1c4", "g8f6", "d2d3", "f8c5"), 4),
+)
+# Book replies to 2.Bc4 that are never met: one of its three replies is.
+_MIX_GUARD_UNMET_LINES = (
+    ("e2e4", "e7e5", "f1c4", "b8c6"),
+    ("e2e4", "e7e5", "f1c4", "f8c5"),
+)
+
+
+def _mix_guard_scenario() -> tuple[OpeningGraph, EvidenceOverlay, OpeningRoots, str]:
+    """A user node with TWO prepared children, one above a PARTIALLY met opponent node.
+
+    The two children are what is new here. Every other scenario gives each user node at
+    most one prepared child, whose weight normalises to 1.0, so a rule about how a
+    second move is weighted cannot move their scores. Partially met replies are NOT
+    unique to this one: the Black side of ``_user14_scenario`` has them too.
+
+    Evidence is laid per drilled session, so the shared prefix carries both lines' and
+    every node names its sessions. The other scenarios omit ``session_ids``; anything
+    counting distinct sessions would read this one as unplayed without them.
+
+    Not wired into ``run_opponent_guard_diagnostic``; that belongs to g-mix-guard-arm4.
+    """
+    opp = _diag_positions(["e2e4"])[1]
+    graph = _diag_graph(
+        [list(line) for line, _ in _MIX_GUARD_LINES]
+        + [list(line) for line in _MIX_GUARD_UNMET_LINES]
+    )
+    overlay = EvidenceOverlay(0, "white")
+    for i, (line, sessions) in enumerate(_MIX_GUARD_LINES):
+        fens = _diag_positions(list(line))
+        for ply in range(0, len(line) + 1, 2):
+            node = overlay.nodes.setdefault(fens[ply], NodeEvidence(fen=fens[ply]))
+            node.quality_sum += float(sessions)
+            node.quality_count += sessions
+            node.live_attempts += sessions
+            node.live_passes += sessions
+            node.session_ids.update(f"mix-{i}-{k}" for k in range(sessions))
+        for ply, uci in enumerate(line):
+            parent, child = fens[ply], fens[ply + 1]
+            edge = overlay.edges.setdefault(
+                (parent, child), EdgeEvidence(parent, child, uci)
+            )
+            edge.traversal_count += sessions
+            if ply % 2 == 0:
+                edge.live_attempts += sessions
+                edge.live_passes += sessions
+    return graph, overlay, _diag_roots(opp), opp
+
+
 def _cliff_scenario(
     *, reviewed: bool
 ) -> tuple[OpeningGraph, EvidenceOverlay, OpeningRoots, str]:
