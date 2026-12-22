@@ -316,7 +316,7 @@ two-turnover synthetic storage qualification are documented in
 New targeted decisions also atomically preserve each session/target's latest
 served time in compact facts. Targeted counters can read those facts after a
 verified backfill, while reached evidence remains current and mutable. Decision
-envelopes remain the default reader source; expiry and deletion are inactive.
+envelopes remain the code default reader source; production reads the facts.
 The source handoff and verification procedure lives in
 [`backend/scripts/RETAIN_OPPONENT_DECISIONS.md`](backend/scripts/RETAIN_OPPONENT_DECISIONS.md).
 
@@ -329,7 +329,8 @@ rows a live request holds and never lock a parent session. Deletion is disabled
 by default and additionally refused until the counter reader has been switched
 off the rows being deleted and an operator records an activation instant that the
 database clock has passed; the default run is read-only and reports the backlog
-it would remove. Facts survive their own envelopes by the
+it would remove. In production a separate Railway service, `decision-cleanup`,
+runs it hourly with deletion enabled. Facts survive their own envelopes by the
 whole counter window, and cleanup never writes one, so pruning cannot resurrect
 expired targeting. The job lives in
 [`backend/app/opponent_cleanup.py`](backend/app/opponent_cleanup.py) with the
@@ -430,8 +431,8 @@ local-engine move labeled as a local fallback. The board remains playable, but
 Ghost steering is not available for that move.
 
 Opponent replay and drill route proofs have a configurable, immutable session
-deadline. Enforcement is disabled until the retention rollout selects and
-initializes the policy. With enforcement enabled, expired normal and converted
+deadline. Enforcement is off by default in code and on in production, seven days
+after the session starts. With enforcement enabled, expired normal and converted
 games retain local fallback; active drills preserve their board and stop further
 play and retries, offering existing restart or abandon actions. Expiry does not
 invent a drill failure or root result, or expire history and earned reviews.

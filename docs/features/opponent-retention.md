@@ -1,5 +1,11 @@
 # Opponent replay deadline
 
+Production enforces a seven-day deadline (`604800` seconds), reads targeting from
+the facts, and has deleted expired rows hourly since 2026-12-22. The defaults and
+activation order below describe the code and a new environment. Because rows have
+been deleted, the post-pruning rollback limits in the
+[runbook](../../backend/scripts/RETAIN_OPPONENT_DECISIONS.md) apply permanently.
+
 `OPPONENT_DECISION_RETENTION_ENABLED` defaults to `0`; only `1` enables enforcement.
 Any other value is rejected at startup. Both retention settings are validated
 before database access or background workers start, including the duration when
@@ -29,7 +35,7 @@ Legacy SQL is in
 Execute it in a transaction with the selected positive `retention_seconds` bind
 parameter as part of that coordinated rollout. It fills only NULL deadlines from
 historical starts and is safe to repeat without extending initialized sessions.
-This implementation does not run it against production or enable deletion.
+Deploying the code neither runs it nor enables deletion.
 
 The opponent endpoint checks the primary database's fresh `clock_timestamp()`
 before replay. Publication uses one materialized clock sample for both
