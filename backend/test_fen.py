@@ -1,7 +1,10 @@
 """Tests for FEN normalization and hashing."""
 
+import pytest
 
-from app.fen import active_color, fen_hash, normalize_fen
+from app import fen as fen_module
+from app import game_phase
+from app.fen import MAX_CACHED_FEN_LENGTH, active_color, fen_hash, normalize_fen
 
 
 class TestNormalizeFen:
@@ -94,3 +97,33 @@ class TestActiveColor:
         """Should work for midgame positions."""
         fen = "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4"
         assert active_color(fen) == "white"
+
+
+class TestCacheMemoryBound:
+    """Client-supplied FENs must not be able to pin unbounded memory."""
+
+    FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+    @pytest.mark.parametrize("pad", [" ", "\n", "\t"])
+    def test_oversized_fen_is_computed_but_not_retained(self, pad):
+        padded = self.FEN + pad * MAX_CACHED_FEN_LENGTH
+        expected = normalize_fen(self.FEN)  # cached before the snapshot
+        before = fen_module._normalize_fen_cached.cache_info()
+        assert normalize_fen(padded) == expected
+        assert fen_module._normalize_fen_cached.cache_info() == before
+
+    def test_padding_that_survives_normalization_is_not_retained(self):
+        # Splitting on spaces keeps newlines that chess.Board ignores.
+        normalized = normalize_fen("\n" * MAX_CACHED_FEN_LENGTH + self.FEN)
+        assert len(normalized) > MAX_CACHED_FEN_LENGTH
+        before = game_phase._is_middlegame_position_cached.cache_info()
+        assert game_phase.is_middlegame_position(normalized) is False
+        assert game_phase._is_middlegame_position_cached.cache_info() == before
+
+    def test_long_real_fen_is_cached(self):
+        fen = "r1b1k1n1/p1p1p1p1/1p1p1p1p/n1b1q1r1/1P1P1P1P/P1P1P1P1/R1B1K1N1/N1B1Q1R1 w Qq - 100 1000"
+        assert len(fen) <= MAX_CACHED_FEN_LENGTH
+        normalize_fen(fen)
+        hits = fen_module._normalize_fen_cached.cache_info().hits
+        normalize_fen(fen)
+        assert fen_module._normalize_fen_cached.cache_info().hits == hits + 1

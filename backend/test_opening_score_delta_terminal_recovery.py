@@ -489,7 +489,7 @@ def test_recovery_reenqueue_is_cooldown_throttled(db_session):
         assert read_opening_score_delta(db_session, session)[1] is False
         assert enqueue.call_count == 1
 
-        # Inside the cooldown: the ordinary ~1.5-2 s poll cadence adds nothing.
+        # Inside the cooldown: further polls add nothing.
         for tick in (101.5, 103.0, 105.0, 109.9):
             now[0] = tick
             assert read_opening_score_delta(db_session, session)[1] is False
@@ -613,7 +613,7 @@ def test_recovery_retries_once_the_inputs_move_and_then_caps(db_session):
         assert read_opening_score_delta(db_session, session)[1] is False
         assert enqueue.call_count == 2
 
-        # Movement inside the floor still waits out one poll cadence.
+        # Movement inside the floor still waits out the minimum interval.
         _bump_epoch()
         now[0] = 105.0
         assert read_opening_score_delta(db_session, session)[1] is False

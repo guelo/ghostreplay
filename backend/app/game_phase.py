@@ -41,11 +41,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from functools import lru_cache
 from typing import Protocol, Sequence
 
 import chess
 
-from app.fen import normalize_fen
+from app.fen import MAX_CACHED_FEN_LENGTH, normalize_fen
 from app.ply_coordinates import ply_after
 
 # Version tag for the phase-divider implementation. Bump when the divider logic
@@ -220,9 +221,27 @@ def _is_middlegame_board(board: chess.Board) -> bool:
     )
 
 
+# The scorer asks this about every book child it reaches, on every run. The answer
+# depends only on the FEN and the divider code, so it never goes stale in-process.
+# Bounded above the ~15.5k-position opening graph plus a player's off-book nodes.
+_MIDDLEGAME_CACHE_SIZE = 32_768
+
+
+def _is_middlegame_position(fen: str) -> bool:
+    return _is_middlegame_board(chess.Board(f"{fen} 0 1"))
+
+
+_is_middlegame_position_cached = lru_cache(maxsize=_MIDDLEGAME_CACHE_SIZE)(
+    _is_middlegame_position
+)
+
+
 def is_middlegame_position(fen: str) -> bool:
     """Return whether a normalized four-field FEN is a middlegame position."""
-    return _is_middlegame_board(chess.Board(f"{fen} 0 1"))
+    # Normalization can preserve non-space padding, so oversized input reaches here.
+    if len(fen) <= MAX_CACHED_FEN_LENGTH:
+        return _is_middlegame_position_cached(fen)
+    return _is_middlegame_position(fen)
 
 
 def divide(boards: list[chess.Board]) -> Division:

@@ -6,11 +6,25 @@ entire opening-delta poll as the gate: a matching repeat action unlocks when the
 poll reports fresh data, exhausts its attempts, or is evicted by the client work
 cap.
 
-The first request is immediate. With 28 attempts and 27 retry sleeps of 1.5
-seconds, the nominal first-to-last request-start span is **40.5 seconds**. If
-every request reaches its 4-second timeout, the complete bound is **152.5
-seconds** (`28 × 4s + 27 × 1.5s`), before any extra delay from browser
-suspension. Start/end visibility properties make hidden-tab observations
+The first request is immediate. Each retry waits after the previous response has
+been read, so requests never overlap:
+
+| Retries | Wait before each |
+|---|---|
+| 1–8 | 100 ms |
+| 9–12 | 250 ms |
+| 13, 14, 15 | 500, 750, 1000 ms |
+| 16–40 | 1500 ms |
+
+The dense start matches when results arrive: the scoped lane has no debounce and
+usually publishes within about a second. The cap is **41 requests**. With instant
+responses the first-to-last request-start span is **41.55 seconds**, which keeps
+the 40.2-second recovery span that whole-graph convergence needs. If every request
+reaches its 4-second timeout, the complete bound is **205.55 seconds**
+(`41 × 4s + 41.55s`), before any extra delay from browser suspension.
+`DELTA_POLL_RETRY_DELAYS_MS` in `src/utils/openingDeltaPoll.ts` is the authority.
+
+Start/end visibility properties make hidden-tab observations
 separately filterable.
 
 ## Event reference
@@ -34,6 +48,9 @@ The old terminal loop still reports its actual outcome, with
 | `elapsed_ms` | Monotonic time from loop creation through finalization |
 | `attempt_count` | Number of score-delta GETs started |
 | `request_error_count` | Rejected or timed-out requests, excluding an explicit loop abort |
+| `poll_policy` | Name of the retry schedule. Absent on events from before `early-100ms-v1` (fixed 1.5 s waits, 28 requests) |
+| `request_elapsed_ms` | Total time in requests, including body reads and errors |
+| `retry_wait_ms` | Total time actually slept between requests |
 | `fresh_on_first_attempt` | Whether attempt one returned `is_fresh: true` |
 | `session_replaced_before_completion` | Whether another session owned the game store at finalization |
 | `has_renderable_change` | Whether the fresh response contains a visible score badge |

@@ -62,7 +62,7 @@ meaningless — use event counts.
 
 ### `opening_delta_poll_completed` — frontend, once per delta poll
 
-Emitted from `src/utils/openingDeltaPoll.ts:348`. Covers both the live boundary
+Emitted from `src/utils/openingDeltaPoll.ts`. Covers both the live boundary
 poll and the existing terminal poll; `trigger` separates them:
 `game_opening_boundary` / `drill_opening_boundary` are the live path,
 everything else is terminal.
@@ -71,7 +71,8 @@ Key properties: `outcome` (`fresh`, `attempts_exhausted`, `capacity_evicted`,
 `abandoned`), `elapsed_ms`, `attempt_count`, `request_error_count`,
 `fresh_on_first_attempt`, `has_renderable_change`,
 `session_replaced_before_completion`, `visibility_at_start` / `_at_end` /
-`visibility_changed`, `mode`.
+`visibility_changed`, `mode`, `poll_policy`, `request_elapsed_ms`,
+`retry_wait_ms`.
 
 This is the **leading** signal — it fires mid-session. The shadow event is
 lagging: it only lands when a session terminates.

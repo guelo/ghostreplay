@@ -13,6 +13,7 @@ vi.mock("../analytics/posthog", () => ({
 
 import {
   abortOpeningDeltaPolls,
+  DELTA_POLL_RETRY_DELAYS_MS,
   getOpeningDeltaPollSnapshot,
   pollFreshOpeningDelta,
   __resetOpeningDeltaPolls,
@@ -38,8 +39,12 @@ const makeItem = (key: string, after: number): OpeningScoreDeltaItem => ({
 // The first attempt fires with NO delay (the sleep is trailing), so a bare
 // microtask flush completes it.
 const settle = () => vi.advanceTimersByTimeAsync(0);
-// One retry interval (1500ms): drives exactly one further loop iteration.
+// Wakes a parked sleep whatever its length. Early retries are shorter, so this can
+// drive several attempts; use `retry` where the attempt count matters.
 const tick = () => vi.advanceTimersByTimeAsync(1500);
+// Drives exactly the nth retry (1-based) when responses are instant.
+const retry = (n: number) =>
+  vi.advanceTimersByTimeAsync(DELTA_POLL_RETRY_DELAYS_MS[n - 1]);
 
 describe("pollFreshOpeningDelta", () => {
   beforeEach(() => {
@@ -113,7 +118,10 @@ describe("pollFreshOpeningDelta", () => {
         "has_renderable_change",
         "mode",
         "outcome",
+        "poll_policy",
+        "request_elapsed_ms",
         "request_error_count",
+        "retry_wait_ms",
         "session_replaced_before_completion",
         "trigger",
         "visibility_at_end",
@@ -154,9 +162,9 @@ describe("pollFreshOpeningDelta", () => {
     await settle(); // attempt 0 — immediate, not fresh
     expect(getOpeningScoreDeltaMock).toHaveBeenCalledTimes(1);
     expect(useGameStore.getState().openingScoreDelta).toBeNull();
-    await tick(); // attempt 1 — one interval later
+    await retry(1);
     expect(getOpeningScoreDeltaMock).toHaveBeenCalledTimes(2);
-    await tick(); // attempt 2 — fresh
+    await retry(2); // fresh
     await done;
 
     expect(getOpeningScoreDeltaMock).toHaveBeenCalledTimes(3);
@@ -252,22 +260,21 @@ describe("pollFreshOpeningDelta", () => {
     useGameStore.getState().setTerminalOpeningDelta("s1", null);
     const done = pollFreshOpeningDelta("s1", "game_end");
     await settle();
-    // One extra tick past the ceiling to prove the loop stops on its own.
-    for (let i = 0; i < 29; i += 1) {
-      await tick();
+    for (let n = 1; n <= DELTA_POLL_RETRY_DELAYS_MS.length; n += 1) {
+      await retry(n);
     }
+    await tick(); // past the ceiling: the loop has stopped on its own
     const result = await done;
 
-    // Matches the Phase-2 measured-bound formula in openingDeltaPoll.ts.
-    expect(getOpeningScoreDeltaMock).toHaveBeenCalledTimes(28);
+    expect(getOpeningScoreDeltaMock).toHaveBeenCalledTimes(41);
     expect(useGameStore.getState().openingScoreDelta).toMatchObject({
       sessionId: "s1",
       freshness: "unavailable",
     });
     expect(result).toMatchObject({
       outcome: "attempts_exhausted",
-      elapsedMs: 40_500,
-      attemptCount: 28,
+      elapsedMs: 41_550,
+      attemptCount: 41,
       requestErrorCount: 0,
     });
     expect(captureEventMock).toHaveBeenCalledTimes(1);
@@ -412,11 +419,11 @@ describe("pollFreshOpeningDelta", () => {
 
     const done = pollFreshOpeningDelta("s1", "drill_accuracy_fail");
     await settle();
-    await vi.advanceTimersByTimeAsync(725);
+    await vi.advanceTimersByTimeAsync(50);
 
     expect(getOpeningDeltaPollSnapshot("s1")).toEqual({
       trigger: "drill_accuracy_fail",
-      elapsedMs: 725,
+      elapsedMs: 50,
       attemptCount: 1,
       requestErrorCount: 0,
     });
@@ -634,7 +641,7 @@ describe("pollFreshOpeningDelta", () => {
     });
   });
 
-  it("measures the full 152.5-second timeout-heavy attempt budget", async () => {
+  it("measures the full 205.55-second timeout-heavy attempt budget", async () => {
     useGameStore.getState().setTerminalOpeningDelta("s1", null);
     getOpeningScoreDeltaMock.mockImplementation(
       (_sessionId: unknown, options: { signal: AbortSignal }) =>
@@ -650,17 +657,60 @@ describe("pollFreshOpeningDelta", () => {
     );
 
     const done = pollFreshOpeningDelta("s1", "game_end");
-    await vi.advanceTimersByTimeAsync(152_500);
+    await vi.advanceTimersByTimeAsync(205_550);
     const result = await done;
 
     expect(result).toMatchObject({
       outcome: "attempts_exhausted",
-      elapsedMs: 152_500,
-      attemptCount: 28,
-      requestErrorCount: 28,
+      elapsedMs: 205_550,
+      attemptCount: 41,
+      requestErrorCount: 41,
     });
     expect(useGameStore.getState().openingScoreDelta?.freshness).toBe(
       "unavailable",
     );
+  });
+
+  // The server decides freshness part-way through a request, so readiness is
+  // compared at the request midpoint, not when the response lands.
+  it.each([
+    { requestMs: 185, readyMs: 250 },
+    { requestMs: 185, readyMs: 700 },
+    { requestMs: 250, readyMs: 500 },
+    { requestMs: 250, readyMs: 1000 },
+    { requestMs: 361, readyMs: 1800 },
+    { requestMs: 185, readyMs: 4000 },
+    { requestMs: 185, readyMs: 13_000 },
+    { requestMs: 185, readyMs: 37_000 },
+  ])("finds a result ready at $readyMs ms with $requestMs ms requests, never overlapping", async ({ requestMs, readyMs }) => {
+    const startedAt = performance.now();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    getOpeningScoreDeltaMock.mockImplementation(async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, requestMs / 2));
+      const isFresh = performance.now() - startedAt >= readyMs;
+      await new Promise((resolve) => setTimeout(resolve, requestMs / 2));
+      inFlight -= 1;
+      return { opening_score_changes: null, is_fresh: isFresh };
+    });
+
+    const done = pollFreshOpeningDelta("s1", "drill_accuracy_fail");
+    await vi.advanceTimersByTimeAsync(45_000);
+    const result = await done;
+
+    expect(result.outcome).toBe("fresh");
+    expect(maxInFlight).toBe(1);
+    // Worst case: readiness lands just after one check, so the next check is a
+    // whole request plus one retry wait later.
+    const delayBefore = DELTA_POLL_RETRY_DELAYS_MS[result.attemptCount - 2] ?? 0;
+    expect(result.elapsedMs - readyMs).toBeLessThanOrEqual(
+      delayBefore + 1.5 * requestMs + 2,
+    );
+    const properties = captureEventMock.mock.calls[0][1];
+    expect(
+      properties.request_elapsed_ms + properties.retry_wait_ms,
+    ).toBeCloseTo(result.elapsedMs, -1);
   });
 });

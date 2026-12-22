@@ -351,13 +351,12 @@ TERMINAL_DELTA_RECOVERY_COOLDOWN_SECONDS = 10.0
 # Inside that cooldown a PROVEN input change buys another attempt, because a
 # terminal miss does not prove the writes that caused it have finished.
 #
-# The floor is deliberately BELOW the client's ~1.5 s poll cadence. It is not what
-# bounds the work — the attempt cap and the movement requirement are — it only stops
-# two concurrent polls (a second tab) from firing back to back when the counters move
-# between them. Setting it above the cadence would burn a whole poll cycle after every
-# attempt: the next poll would always land inside the floor and be refused, delaying
-# convergence by ~1.5 s for nothing, since a miss plus moved counters already proves
-# the previous run is dead and the in-flight probe already covers one still running.
+# The floor spaces attempts out; the attempt cap and the movement requirement are what
+# bound the work. The client polls every 100-250 ms at first (openingDeltaPoll.ts), so
+# without a floor a burst of early polls could spend all three attempts while the
+# deferred writes are still landing. A refusal delays recovery until the next poll:
+# 100-250 ms in the early window, but 0.5-1.5 s once the client has backed off (after
+# roughly two seconds). The in-flight probe already covers a run that is still going.
 TERMINAL_DELTA_RECOVERY_MIN_INTERVAL_SECONDS = 1.0
 TERMINAL_DELTA_RECOVERY_MAX_ATTEMPTS = 3
 
@@ -781,7 +780,7 @@ def enqueue_terminal_delta_recovery(
     session's only attempt too early and hold until the whole-graph worker made it
     moot. So an attempt is also allowed when ``evidence_seq`` or ``cache_epoch`` has
     MOVED since the last one — the proof that a new run can reach a different verdict —
-    floored above the poll cadence and capped per cooldown window so churn cannot turn
+    spaced by a minimum interval and capped per cooldown window so churn cannot turn
     every poll into a lane run.
 
     Nothing about freshness changes: the reader still serves only what it can prove,

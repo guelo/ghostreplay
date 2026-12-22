@@ -5,16 +5,25 @@ import { getOpeningScoreDelta } from "./api";
 import type { OpeningScoreDeltaPollResponse } from "./api";
 import type { OpeningDeltaSource } from "../stores/useGameStore";
 
-// Approximately the scheduler's quiet-window debounce, so retries land roughly
-// one recompute cycle apart.
-const DELTA_POLL_INTERVAL_MS = 1500;
-// Phase 2 publishes played-root scores before the whole-batch commit, but keeps
-// the scheduler's 1.5s quiet window and can still queue behind an already-running
-// whole-graph job. The measured durable-terminal-to-fresh-read bound was 37.2s:
-//   1 + ceil((37.2s + 2 * 1.5s) / 1.5s) = 28 attempts.
-// That is a 40.5s request-start span. If every request reaches its 4s timeout,
-// the full gate can last 28 * 4s + 27 * 1.5s = 152.5s (plus browser suspension).
-const DELTA_POLL_MAX_ATTEMPTS = 28;
+// Waits between a settled request and the next one. The scoped lane has no
+// debounce, so a result usually lands within a second of the terminal commit:
+// sample densely there, then back off. Each wait starts after the previous
+// response body is read, so requests never overlap.
+//
+// Bounds (docs/opening-delta-drill-wait.md): 41 requests; 41.55s from first to
+// last request start with instant responses, which keeps the 40.2s recovery span
+// that whole-graph convergence needs; 205.55s if every request hits its timeout.
+export const DELTA_POLL_RETRY_DELAYS_MS: readonly number[] = [
+  ...Array<number>(8).fill(100),
+  ...Array<number>(4).fill(250),
+  500,
+  750,
+  1000,
+  ...Array<number>(25).fill(1500),
+];
+const DELTA_POLL_MAX_ATTEMPTS = DELTA_POLL_RETRY_DELAYS_MS.length + 1;
+// Names the schedule in telemetry. Change it whenever the delays change.
+const DELTA_POLL_POLICY = "early-100ms-v1";
 const DELTA_POLL_REQUEST_TIMEOUT_MS = 4000;
 // Bound client work to three live polls, including replaced sessions finishing
 // for telemetry, regardless of how many evicted continuations are still waking.
@@ -68,6 +77,8 @@ type ActivePoll = {
   startedAt: number;
   attemptCount: number;
   requestErrorCount: number;
+  requestElapsedMs: number;
+  retryWaitMs: number;
   visibilityAtStart: string;
   source: OpeningDeltaSource;
   reconciliationToken: string;
@@ -225,6 +236,8 @@ export function pollFreshOpeningDelta(
     startedAt: monotonicNow(),
     attemptCount: 0,
     requestErrorCount: 0,
+    requestElapsedMs: 0,
+    retryWaitMs: 0,
     visibilityAtStart: getOpeningDeltaVisibility(),
     source,
     reconciliationToken,
@@ -257,10 +270,15 @@ async function runDeltaPollLoop(
 
   try {
     for (let attempt = 0; attempt < DELTA_POLL_MAX_ATTEMPTS; attempt += 1) {
-      if (attempt > 0) await delay(DELTA_POLL_INTERVAL_MS);
+      if (attempt > 0) {
+        const waitStartedAt = monotonicNow();
+        await delay(DELTA_POLL_RETRY_DELAYS_MS[attempt - 1]);
+        poll.retryWaitMs += monotonicNow() - waitStartedAt;
+      }
       if (poll.controller.signal.aborted) break;
 
       poll.attemptCount += 1;
+      const requestStartedAt = monotonicNow();
       let response: OpeningScoreDeltaPollResponse;
       try {
         response = await requestDeltaWithTimeout(poll);
@@ -269,6 +287,8 @@ async function runDeltaPollLoop(
         if (poll.controller.signal.aborted) break;
         poll.requestErrorCount += 1;
         continue;
+      } finally {
+        poll.requestElapsedMs += monotonicNow() - requestStartedAt;
       }
 
       // A capacity eviction may arrive while a fulfilled response continuation
@@ -352,6 +372,9 @@ function finalizePoll(
     elapsed_ms: completion.elapsedMs,
     attempt_count: completion.attemptCount,
     request_error_count: completion.requestErrorCount,
+    poll_policy: DELTA_POLL_POLICY,
+    request_elapsed_ms: Math.max(0, Math.round(poll.requestElapsedMs)),
+    retry_wait_ms: Math.max(0, Math.round(poll.retryWaitMs)),
     fresh_on_first_attempt: completion.freshOnFirstAttempt,
     session_replaced_before_completion:
       completion.sessionReplacedBeforeCompletion,
