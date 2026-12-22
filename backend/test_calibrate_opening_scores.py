@@ -1259,6 +1259,27 @@ class TestDiagnostics:
             for node in overlay.nodes.values()
         )
 
+    def test_mix_guard_scenario_sees_neutral_inflate_the_score(self):
+        """Not blind, and directional: an arm registered here must detect INFLATION.
+
+        "neutral" stops charging for the two replies never met, so this scenario's score
+        goes UP. A mere difference would also pass for a candidate that lowers it.
+        """
+        graph, overlay, roots, target = cal._mix_guard_scenario()
+
+        def score(**axes) -> float:
+            config = dataclasses.replace(cal.SM_V2_7_CANDIDATE_CELL.config, **axes)
+            return cal._score_target(target, graph, overlay, roots, config)
+
+        charge = score()
+        gain = score(frontier_credit="neutral") - charge
+        assert gain == pytest.approx(4.865, rel=0.25)
+        # KNOWN LIMIT of the scenario: no played position in it is left unprepared, so it
+        # cannot see "unprepared_charged" at all, even at its strongest.
+        assert charge == score(
+            frontier_credit="unprepared_charged", frontier_unprepared_credit=0.0
+        )
+
     def test_deep_guard_non_vacuity_is_asserted_one_axis_apart(self):
         """The arm-3 inherited-share cell and SM_V2_6_DEFAULT_CELL differ in
         branch_norm and NOTHING else, so a difference between them is the

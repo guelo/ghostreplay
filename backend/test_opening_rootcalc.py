@@ -4,6 +4,8 @@ import math
 import random
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import cache
+from itertools import pairwise
 from pathlib import Path
 
 import chess
@@ -3552,7 +3554,14 @@ _FLIP_CONTINUATIONS = (0, sign_test.CONTINUATION_SESSIONS)
 _FLIP_MAX_DEPTH = 5
 
 
-def _flip_grid():
+def _flip_grid(axes=_RATIO_AXES):
+    """``_build_flip_grid``, built once per set of axes. The points are shared between
+    tests: read them, never change them."""
+    return _build_flip_grid(axes)
+
+
+@cache
+def _build_flip_grid(axes):
     """Every (continuation, fail quality, sibling arm, replies, depth) point, with the
     SHAPE of the sweep pinned to the full cross-product.
 
@@ -3578,7 +3587,7 @@ def _flip_grid():
     for continuation in _FLIP_CONTINUATIONS:
         for fail_quality in sign_test.FAIL_QUALITIES:
             for point in sign_test._flip_points(
-                fail_quality, continuation, _FLIP_MAX_DEPTH, axes=_RATIO_AXES
+                fail_quality, continuation, _FLIP_MAX_DEPTH, axes=axes
             ):
                 # Carry the two sweep coordinates _flip_points does not record, so the
                 # identity below is the whole grid point and a failure names it.
@@ -3692,6 +3701,9 @@ def test_drop_user_under_ratio_is_the_weighted_mean_of_child_ratios():
 
 
 # --- 10. the frontier-expansion drag, pinned as a KNOWN LIMIT ---------------
+#
+# This is the drag under the default frontier_credit="charge". What each alternative
+# trades for it is pinned at the end of this file (g-frontier-limits).
 
 
 def test_frontier_expansion_drag_is_a_known_cumulative_limit_not_one_step():
@@ -4699,3 +4711,422 @@ def test_lone_stop_then_meet_shape_has_one_prepared_move():
         calc, mix_node, new_child = _mix_calculator(shape, drills)
         assert set(calc._get_weights(mix_node)) == {new_child}
         assert _met_replies(calc, new_child) == met
+
+
+# ---------------------------------------------------------------------------
+# Measured limits of the frontier axes (g-frontier-limits).
+#
+# Most of these are what a candidate COSTS, not behaviour anyone wants: they exist so
+# that neither candidate can be switched on without its trade showing in a failing test.
+# Under "neutral" credited mass stops being a charge and becomes a mixing weight, and the
+# breadth inversion, the reopened root flip and the sudden drops all follow from that.
+#
+# scripts/sign_test_opening_score.py prints these numbers under the same axes, and each
+# test names the mode. The exceptions are the two admissions compared with an UN-ADMITTED
+# drill (-1.022 and -0.281): no mode builds that overlay, so the test measures them itself.
+# ---------------------------------------------------------------------------
+
+_INITIAL, _AFTER_E4, _MIX_NODE = range(3)
+
+
+def _band(measured: float):
+    """Within a quarter of what the instrument printed, and on the same side of zero."""
+    return pytest.approx(measured, rel=0.25)
+
+
+def _mix_rows(shape: str, arm: dict) -> list[list[float]]:
+    """The ``mix`` / ``phase`` series: one row of scores over drills 0..16 per MIX_ROWS."""
+    series = sign_test._mix_series(
+        sign_test.MIX_SHAPES[shape], _frontier_config(**arm), sign_test.MAX_MIX_DRILLS
+    )
+    assert series is not None
+    return list(series.values())
+
+
+def _steps(row: list[float]) -> dict[int, float]:
+    """The change made by each drill, keyed by drill number; drill 1 is the admission."""
+    return {drill: b - a for drill, (a, b) in enumerate(pairwise(row), start=1)}
+
+
+def _lowering_drills(row: list[float]) -> list[int]:
+    """The drills AFTER the admission that lowered the row."""
+    return [drill for drill, step in _steps(row).items() if drill > 1 and step < -1e-9]
+
+
+# --- 1. neutral: what it buys ------------------------------------------------
+
+
+def test_neutral_admits_a_move_for_free_only_while_nothing_below_it_is_met():
+    """The admission is compared with the SAME drill left un-admitted, not with zero: the
+    drill also raises the mix node's own mastery."""
+
+    def admission(shape_name: str, arm: dict) -> tuple[float, float]:
+        shape = sign_test.MIX_SHAPES[shape_name]
+        fens, _ = sign_test._path(sign_test.MIX_NEW_SANS)
+        admitted = sign_test._mix_overlay(shape, 1)
+        unadmitted = sign_test._mix_overlay(shape, 1)
+        edge = unadmitted.edges[fens[2], fens[3]]
+        edge.live_attempts = edge.live_passes = 0
+        before, without, after = (
+            sign_test._prefold_rows(
+                sign_test._mix_graph(shape), overlay, sign_test._roots_for([fens[2]]),
+                [fens[2]], _frontier_config(**arm),
+            )[fens[2]]
+            for overlay in (sign_test._mix_overlay(shape, 0), unadmitted, admitted)
+        )
+        return after - without, after - before
+
+    charged, step = admission("new move only", _NEUTRAL)
+    assert charged == pytest.approx(0.0, abs=1e-9)
+    assert step == _band(0.143)
+    # The control: un-admitting the move does change the row.
+    assert admission("new move only", {})[0] == _band(-1.022)
+    # Not free once the drill meets one of the new move's replies.
+    assert admission("multi-reply", _NEUTRAL)[0] == _band(-0.281)
+
+
+def test_neutral_ends_the_long_slide_on_multi_reply_and_stop_then_meet():
+    """``phase``, mix node. The shapes a binary "met anything" rule gets wrong. A deeper
+    new line still slides; see the known limits below."""
+    row = _mix_rows("multi-reply", _NEUTRAL)[_MIX_NODE]
+    assert _steps(row)[1] == _band(-0.137)
+    assert _lowering_drills(row) == []
+    assert row[16] - row[1] == _band(1.807)
+
+    # Drill 9 is the first to meet a reply, and takes the whole charge at once.
+    row = _mix_rows("stop-then-meet", _NEUTRAL)[_MIX_NODE]
+    assert _lowering_drills(row) == [9]
+    assert _steps(row)[9] == _band(-1.233)
+    assert row[16] - row[1] == _band(1.065)
+
+    # Under "charge" both fall nearly all the way down.
+    for shape, cumulative in (("multi-reply", -2.699), ("stop-then-meet", -2.827)):
+        row = _mix_rows(shape, {})[_MIX_NODE]
+        assert row[16] - row[1] == _band(cumulative)
+        assert len(_lowering_drills(row)) >= 14
+
+
+def test_neutral_keeps_the_book_end_credit_of_one_move_beside_another():
+    """A move that ends the book has no replies to add up. Crediting it that empty sum, 0,
+    would leave its score in the numerator and out of the divisor."""
+    ends = ["e4", "e5", "Bc4"]
+    met = ["e4", "e5", "Nf3", "Nc6", "Bb5"]
+    unmet = ["e4", "e5", "Nf3", "Nf6"]
+    fens, _ = sign_test._path(ends)
+    row, book_end = _normalized(fens[2]), _normalized(fens[3])
+    config = _frontier_config(**_NEUTRAL)
+    calc = _SharedCalculator(
+        "white",
+        sign_test._build_graph(ends, met, unmet),
+        sign_test._build_overlay([(ends, 4, "ends"), (met, 4, "met")]),
+        sign_test._roots_for([row]),
+        config,
+        sign_test.NOW,
+    )
+    weights = calc._get_weights(row)
+    (other,) = set(weights) - {book_end}
+    assert not calc._score_children(book_end)
+    assert _met_replies(calc, other) == [False, True]
+
+    mass = weights[book_end] + weights[other] / 2.0
+    assert calc._credited_denominator(row, False) == pytest.approx(mass)
+    lam = config.branch_lambda
+    continuation = weights[book_end] + weights[other] * calc._calc(other, False)[0]
+    assert calc._calc(row, False)[0] == pytest.approx(
+        calc._mastery(row) * ((1.0 - lam) + lam * continuation / mass)
+    )
+
+
+# --- 2. neutral: KNOWN LIMITS ------------------------------------------------
+
+
+def test_neutral_inverts_breadth_is_a_known_limit():
+    """``breadth``, mature sibling, 24 drills: equal effort on one reply or on all three.
+
+    A newly met reply adds its own low score to an average instead of adding credit, so
+    repeating a known reply wins. The ramp cannot repair that, because it scales the same
+    credit that became the weight. The lone-child shape shows nothing about the ramp:
+    with one prepared move and equally drilled replies its credit cancels.
+    """
+
+    def margin(arm: dict) -> float:
+        (point,) = [
+            point
+            for point in sign_test._breadth_points(_frontier_config(**arm))
+            if (point["shape"], point["effort"]) == ("mature sibling", 24)
+        ]
+        return point["broad"] - point["narrow"]
+
+    assert margin({}) == _band(2.841)
+    assert margin(_NEUTRAL) == _band(-1.855)
+    assert margin(_NEUTRAL | _RAMP) == _band(-1.838)
+
+
+def test_neutral_with_the_ramp_reopens_a_root_flip_is_a_known_limit():
+    """``flip``: one correcting attempt after a failed one.
+
+    The attempt raises a below-average branch's ramp credit and so its share, and the
+    starting row falls. "charge" already has a flip of this size, which neutral alone
+    closes, so the ramp gives that gain back. It is not the same flip: "charge" lowers the
+    start only after a marginal fail, neutral + ramp after a hard one too.
+
+    This says nothing about other drills: neutral alone still breaks the sign contract in
+    ``sweep``, pinned below.
+    """
+
+    def falls(points: list[dict]) -> dict[float, int]:
+        return {
+            quality: sum(
+                point["sel"][_INITIAL] < -1e-9
+                for point in points
+                if point["fail_quality"] == quality
+            )
+            for quality in sign_test.FAIL_QUALITIES
+        }
+
+    charge = _flip_grid()
+    assert min(point["sel"][_INITIAL] for point in charge) == _band(-0.516)
+    assert falls(charge) == {0.2: 0, 0.5: 25, 0.7: 35}
+
+    neutral = _flip_grid(replace(_RATIO_AXES, **_NEUTRAL))
+    assert min(delta for point in neutral for delta in point["sel"]) > 0.0
+
+    ramped = _flip_grid(replace(_RATIO_AXES, **_NEUTRAL, **_RAMP))
+    assert min(point["sel"][_INITIAL] for point in ramped) == _band(-0.553)
+    assert falls(ramped) == {0.2: 25, 0.5: 25, 0.7: 25}
+    for point in ramped:
+        assert min(point["sel"][1:]) > 0.0, point
+        # Well-drilled siblings hide it.
+        if point["arm"] == "drilled 40x":
+            assert point["sel"][_INITIAL] > 0.0, point
+
+
+def test_neutral_drops_a_lone_move_when_it_first_meets_a_reply_is_a_known_limit():
+    """``phase``, "stop-then-meet, lone": one prepared move, the usual case in real games.
+
+    Until a reply is met the position scores its full mastery, so drill 9 takes the whole
+    charge at once. The ramp cannot soften it: with one met reply its credit cancels.
+    """
+    shape = "stop-then-meet, lone"
+    charge, neutral, ramped = (
+        _mix_rows(shape, arm) for arm in ({}, _NEUTRAL, _NEUTRAL | _RAMP)
+    )
+    assert _steps(charge[_MIX_NODE])[9] == _band(2.430)
+    for rows in (neutral, ramped):
+        assert _steps(rows[_MIX_NODE])[9] == _band(-19.283)
+
+    # The same thing one level up: the first game to reach 1...e5 lowers the start.
+    assert _steps(charge[_INITIAL])[1] == _band(2.632)
+    assert _steps(neutral[_INITIAL])[1] == _band(-7.945)
+    assert _steps(ramped[_INITIAL])[1] == _band(-4.477)
+
+
+def test_neutral_still_drags_when_the_new_line_runs_deep_is_a_known_limit():
+    """``phase``, "new line (4 user plies)", mix node. Every drill meets a reply here, so
+    the admission is not free, and it costs more than under "charge"."""
+    for arm, admission, lowering in (
+        ({}, -0.624, [2]),
+        (_NEUTRAL, -0.829, [2, 3]),
+        (_NEUTRAL | _RAMP, -0.256, [2, 3, 4, 5]),
+    ):
+        row = _mix_rows("new line (4 user plies)", arm)[_MIX_NODE]
+        assert _steps(row)[1] == _band(admission)
+        assert _lowering_drills(row) == lowering
+
+
+# --- 3. the two candidates side by side --------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("arm", "drag", "drops", "worst"),
+    [
+        ({}, -4.065, 0, (0.0, 0.0)),
+        (_unprepared(0.0), -4.065, 0, (0.0, 0.0)),
+        (_NEUTRAL, 1.599, 7, (-9.641, -11.564)),
+        (_NEUTRAL | _RAMP, 1.599, 14, (-5.445, -6.540)),
+    ],
+    ids=["charge", "unprepared 0.0", "neutral", "neutral+ramp"],
+)
+def test_no_candidate_clears_both_the_drag_and_the_sign_contract(
+    arm, drag, drops, worst
+):
+    """KNOWN LIMIT: "a strong drill never lowers a row" holds under no candidate.
+
+    neutral removes the drag of a SECOND move and adds sudden drops when a new reply is
+    first met. unprepared_charged avoids the drops and keeps the whole drag. Read both
+    halves together: ``sweep`` never gives a position two prepared moves, so a clean
+    sweep alone does not make a candidate clean.
+    """
+    # ``phase``, "new move only", mix node.
+    row = _mix_rows("new move only", arm)[_MIX_NODE]
+    assert row[16] - row[1] == _band(drag)
+    assert len(_lowering_drills(row)) == (15 if drag < 0.0 else 0)
+
+    # ``sweep``.
+    for mature, lowest in zip(sign_test.SWEEP_SIBLINGS.values(), worst, strict=True):
+        steps = sign_test._sweep_steps(_frontier_config(**arm), mature)
+        assert len(steps) == 8 * 16 * 3
+        lowering = [step for step in steps if step["step"] < -1e-9]
+        assert len(lowering) == drops
+        assert min([0.0, *(step["step"] for step in lowering)]) == _band(lowest)
+        if drops:
+            # Every depth from 2 up fails on the very first drill of the new reply.
+            first = {step["depth"] for step in lowering if step["drill"] == 1}
+            assert first == set(range(2, 9))
+
+
+# (fail quality, branch-head score before the flip, smallest and largest change).
+_FLIP_SWEEP = {
+    "charge": (
+        {},
+        [(0.2, 9.506, 2.633, 7.151), (0.5, 15.849, -0.514, 5.194),
+         (0.7, 20.392, -2.835, 3.700)],
+    ),
+    "unprepared 0.9": (
+        _unprepared(0.9),
+        [(0.2, 9.084, 3.056, 7.574), (0.5, 15.145, 0.191, 5.898),
+         (0.7, 19.486, -1.928, 4.606)],
+    ),
+    "unprepared 0.5": (
+        _unprepared(0.5),
+        [(0.2, 7.394, 4.746, 9.264), (0.5, 12.327, 3.008, 8.716),
+         (0.7, 15.861, 1.697, 8.232)],
+    ),
+    "unprepared 0.0": (
+        _unprepared(0.0),
+        [(0.2, 5.281, 6.858, 11.376), (0.5, 8.805, 6.530, 12.238),
+         (0.7, 11.329, 6.229, 12.763)],
+    ),
+    "neutral": (
+        _NEUTRAL,
+        [(0.2, 9.506, 7.354, 12.344), (0.5, 15.849, 5.450, 11.755),
+         (0.7, 20.392, 3.994, 11.212)],
+    ),
+    "neutral+ramp": (
+        _NEUTRAL | _RAMP,
+        [(0.2, 9.506, 7.354, 12.344), (0.5, 15.849, 5.450, 11.755),
+         (0.7, 20.392, 3.994, 11.212)],
+    ),
+}
+
+
+def test_every_candidate_makes_the_largest_one_attempt_swing_bigger():
+    """``flip``, branch head. KNOWN LIMIT: swing size is half of g-drill-score-swings.
+    Every frontier-credit candidate makes it worse, even where it fixes the sign.
+
+    unprepared_charged fixes the sign, at low enough credit, by lowering the start;
+    neutral fixes it by keeping the start and landing higher. Compare arms at one fail
+    quality only.
+    """
+    measured: dict[float, dict[str, tuple[float, float, float]]] = {}
+    for name, (arm, expected) in _FLIP_SWEEP.items():
+        points = _flip_grid(replace(_RATIO_AXES, **arm))
+        for fail_quality, start, smallest, largest in expected:
+            at_quality = [p for p in points if p["fail_quality"] == fail_quality]
+            starts = [point["before"]["sel"][2] for point in at_quality]
+            deltas = [point["sel"][2] for point in at_quality]
+            assert starts == pytest.approx([start] * len(starts), rel=0.02)
+            assert min(deltas) == _band(smallest)
+            assert max(deltas) == _band(largest)
+            measured.setdefault(fail_quality, {})[name] = (
+                starts[0], min(deltas), max(deltas)
+            )
+
+    # The bands overlap between neighbouring arms, so assert the trade itself.
+    assert set(measured) == set(sign_test.FAIL_QUALITIES)
+    credits = ["charge", "unprepared 0.9", "unprepared 0.5", "unprepared 0.0"]
+    for arms in measured.values():
+        # The less credit, the lower the start and the larger both ends of the swing.
+        for (start, smallest, largest), (lower, higher, bigger) in pairwise(
+            arms[name] for name in credits
+        ):
+            assert lower < start and higher > smallest and bigger > largest
+        # neutral: the same start, and larger at both ends.
+        start, smallest, largest = arms["charge"]
+        for name in ("neutral", "neutral+ramp"):
+            same, higher, bigger = arms[name]
+            assert same == pytest.approx(start, abs=1e-9)
+            assert higher > smallest and bigger > largest
+
+
+# --- 4. unprepared_charged ---------------------------------------------------
+
+
+def test_unprepared_charge_leaves_a_finished_book_line_at_full_score():
+    """Only a position whose book CONTINUES is charged. Charging a leaf too would cap a
+    perfectly played line below 100."""
+    line = ["e4", "e5"]
+    fens, _ = sign_test._path(line)
+    drills = 10**4
+
+    def rows(book: list[str], arm: dict):
+        overlay = EvidenceOverlay(1, "white")
+        sign_test._lay(overlay, line, drills, "perfect", quality=1.0)
+        overlay.nodes[fens[2]] = NodeEvidence(
+            fens[2], live_attempts=drills, live_passes=drills,
+            quality_sum=float(drills), quality_count=drills,
+            session_ids={"perfect-0"}, last_live_at=sign_test.NOW,
+        )
+        calc = _SharedCalculator(
+            "white", sign_test._build_graph(book), overlay,
+            sign_test._roots_for([fens[0]]), _frontier_config(**arm), sign_test.NOW,
+        )
+        return calc._calc(_normalized(fens[0]), False), calc._calc(
+            _normalized(fens[2]), False
+        )
+
+    charge = rows(line, {})
+    assert charge[0][0] == pytest.approx(1.0, abs=1e-3)
+    for credit in _UNPREPARED_CREDITS:
+        assert rows(line, _unprepared(credit)) == charge
+        # The control: one more book move, and the same evidence is charged.
+        assert rows([*line, "Nf3"], _unprepared(credit))[1][0] < charge[1][0]
+
+
+# --- 5. the readiness ramp ---------------------------------------------------
+
+
+@pytest.mark.parametrize("arm", [{}, *_FRONTIER_ARMS.values()], ids=["charge", *_FRONTIER_ARMS])
+def test_a_review_only_reply_earns_nothing(arm):
+    """Reviews open no gate on their own and carry no sessions, so they buy no score."""
+    shape = sign_test.MIX_SHAPES["new move only"]
+    fens, _ = sign_test._path(sign_test.MIX_NEW_SANS)
+    mix_node, reply = _normalized(fens[2]), _normalized(fens[4])
+
+    def build(reviews: int) -> _SharedCalculator:
+        overlay = sign_test._mix_overlay(shape, 4)
+        if reviews:
+            overlay.nodes[fens[4]] = NodeEvidence(
+                fens[4], review_attempts=reviews, last_review_at=sign_test.NOW
+            )
+        return _SharedCalculator(
+            "white", sign_test._mix_graph(shape), overlay,
+            sign_test._roots_for([fens[2]]), _frontier_config(**arm), sign_test.NOW,
+        )
+
+    reviewed = build(50)
+    assert reviewed._subtree_coverage_totals(reply) == (0, 50)
+    assert reviewed._subtree_readiness_credit(reply) == 0.0
+    assert reviewed._calc(mix_node, False)[0] == build(0)._calc(mix_node, False)[0]
+
+
+def test_displayed_coverage_is_byte_identical_under_every_frontier_axis():
+    """On the REPORTED row with the report fold on, which reads Coverage."""
+    shape = sign_test.MIX_SHAPES["multi-reply"]
+    fens, _ = sign_test._path(sign_test.MIX_NEW_SANS)
+
+    def report(arm: dict):
+        return compute_root_score(
+            fens[2], "white", sign_test._mix_graph(shape),
+            sign_test._mix_overlay(shape, 4), sign_test._roots_for([fens[2]]),
+            _frontier_config(report_fold_p=0.5, **arm), now=sign_test.NOW,
+        )
+
+    charge = report({})
+    assert 0.0 < charge.coverage < 100.0
+    for name, arm in _FRONTIER_ARMS.items():
+        selected = report(arm)
+        assert selected.coverage.hex() == charge.coverage.hex(), name
+        # Nothing here is unprepared, so only the other arms can move the score.
+        moved = selected.opening_score != charge.opening_score
+        assert moved == ("unprepared" not in name), name

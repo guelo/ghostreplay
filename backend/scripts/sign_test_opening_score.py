@@ -302,45 +302,63 @@ def _roots_for(ancestors: list[str]) -> OpeningRoots:
 # ---------------------------------------------------------------------- sweep/mass
 
 
+SWEEP_SIBLINGS: dict[str, list[str]] = {
+    "mature sibling DEEP": MATURE_SANS,
+    "mature sibling SHALLOW (2 plies)": MATURE_SANS[:4],
+}
+
+
+def _sweep_steps(
+    config: RootCalcConfig, mature: list[str], max_depth: int = 8, max_drills: int = 16
+) -> list[dict]:
+    """How far each strong drill of a new reply moved each ancestor row.
+
+    A depth stops at its first coverage-invalid overlay, so check the length before
+    reading a missing step as a clean one.
+    """
+    steps: list[dict] = []
+    for depth in range(1, max_depth + 1):
+        fresh = FRESH_SANS[: 2 * depth]
+        graph = _build_graph(mature, fresh)
+        mfens, _ = _path(mature)
+        ffens, _ = _path(fresh)
+        ancestors = [mfens[0], mfens[1], ffens[2]]
+        roots = _roots_for(ancestors)
+        try:
+            prev = _prefold_rows(
+                graph, _overlay(mature, fresh, 0), roots, ancestors, config
+            )
+            for n in range(1, max_drills + 1):
+                cur = _prefold_rows(
+                    graph, _overlay(mature, fresh, n), roots, ancestors, config
+                )
+                steps += [
+                    {"depth": depth, "drill": n, "row": row, "step": cur[key] - prev[key]}
+                    for row, key in enumerate(ancestors)
+                ]
+                prev = cur
+        except OpeningCoverageValidationError:
+            continue
+    return steps
+
+
 def run_sweep(max_depth: int = 8, max_drills: int = 16) -> None:
     config = _config()
     print(f"\nnormalisation: {AXES.description}   coverage_fold: {AXES.coverage_fold}")
-    for label, mature in (
-        ("mature sibling DEEP", MATURE_SANS),
-        ("mature sibling SHALLOW (2 plies)", MATURE_SANS[:4]),
-    ):
+    for label, mature in SWEEP_SIBLINGS.items():
         print(f"\n{label} -- depths 1-{max_depth}, drills 1-{max_drills}")
         print(f"{'norm':<14} {'violations':>10} {'worst':>9}  where")
         print("-" * 52)
-        violations = 0
-        worst = 0.0
-        worst_at = ""
-        for depth in range(1, max_depth + 1):
-            fresh = FRESH_SANS[: 2 * depth]
-            graph = _build_graph(mature, fresh)
-            mfens, _ = _path(mature)
-            ffens, _ = _path(fresh)
-            ancestors = [mfens[0], mfens[1], ffens[2]]
-            roots = _roots_for(ancestors)
-            try:
-                prev = _prefold_rows(
-                    graph, _overlay(mature, fresh, 0), roots, ancestors, config
-                )
-                for n in range(1, max_drills + 1):
-                    cur = _prefold_rows(
-                        graph, _overlay(mature, fresh, n), roots, ancestors, config
-                    )
-                    for key in ancestors:
-                        delta = cur[key] - prev[key]
-                        if delta < -1e-9:
-                            violations += 1
-                            if delta < worst:
-                                worst = delta
-                                worst_at = f"depth={depth} drill={n}"
-                    prev = cur
-            except OpeningCoverageValidationError:
-                continue
-        print(f"{AXES.label:<14} {violations:>10} {worst:>9.3f}  {worst_at}")
+        drops = [
+            step
+            for step in _sweep_steps(config, mature, max_depth, max_drills)
+            if step["step"] < -1e-9
+        ]
+        worst, worst_at = 0.0, ""
+        if drops:
+            at = min(drops, key=lambda step: step["step"])
+            worst, worst_at = at["step"], f"depth={at['depth']} drill={at['drill']}"
+        print(f"{AXES.label:<14} {len(drops):>10} {worst:>9.3f}  {worst_at}")
 
 
 def run_mass(max_depth: int = 8) -> None:
