@@ -91,6 +91,7 @@ describe('HomeRoute', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('starts marketing immediately for a first visit and keeps registration out of the activity gate', () => {
@@ -136,9 +137,12 @@ describe('HomeRoute', () => {
   )
 
   it('does not assume a first visit when browser storage is unavailable', () => {
-    localStorage.clear()
-    vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => {
-      throw new DOMException('blocked', 'SecurityError')
+    // Replace the whole object: jsdom's Storage ignores a spy on its own
+    // getItem, storing it as an item instead.
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new DOMException('blocked', 'SecurityError')
+      },
     })
     authState = { user: null, isLoading: true }
 
