@@ -7,6 +7,7 @@ import sys
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 import chess
@@ -34,6 +35,17 @@ from app.opportunity_retention import ensure_retention_policy_row
 from app.security import hash_password
 
 DEFAULT_DATABASE_URL = "sqlite:///./.tmp/e2e.sqlite3"
+
+# Accounts for browser tests that play a real game into the seeded review
+# position. Playing there spends the target: grading it resets its due date, and
+# merely uploading a game that passes through its line can drop its priority to
+# "exactly due", which the ghost does not steer to. So every such test owns its
+# accounts, one per attempt, and a CI retry starts from an unspent target
+# (g-e2e-seed-isolation). Nine covers --repeat-each=3 under CI's three attempts
+# per repeat. Keep names and count in step with e2e/fixtures/accounts.ts.
+REVIEW_ACCOUNT_PREFIXES = ("e2e_srs_review", "e2e_mobile_review")
+REVIEW_ATTEMPTS = 9
+REVIEW_PASSWORD = "e2e-pass-123"
 
 
 @dataclass(frozen=True)
@@ -83,6 +95,20 @@ def _load_seed_users() -> dict[str, SeedUser]:
     }
 
 
+def _review_users() -> list[SeedUser]:
+    return [
+        SeedUser(username=f"{prefix}_{attempt}", password=REVIEW_PASSWORD)
+        for prefix in REVIEW_ACCOUNT_PREFIXES
+        for attempt in range(1, REVIEW_ATTEMPTS + 1)
+    ]
+
+
+@lru_cache
+def _password_hash(password: str) -> str:
+    """bcrypt is slow by design, and the fixture accounts share one password."""
+    return hash_password(password)
+
+
 def _build_pgn_and_line(moves_san: list[str]) -> tuple[str, list[MoveSnapshot], list[str]]:
     game = chess.pgn.Game()
     game.headers.pop("Event", None)
@@ -124,7 +150,7 @@ def _build_pgn_and_line(moves_san: list[str]) -> tuple[str, list[MoveSnapshot], 
 def _get_or_create_user(db: Session, seed_user: SeedUser) -> User:
     user = db.query(User).filter(User.username == seed_user.username).first()
     if user:
-        user.password_hash = hash_password(seed_user.password)
+        user.password_hash = _password_hash(seed_user.password)
         user.is_anonymous = False
         db.flush()
         return user
@@ -132,7 +158,7 @@ def _get_or_create_user(db: Session, seed_user: SeedUser) -> User:
     user = User(
         id=_next_id(db, User),
         username=seed_user.username,
-        password_hash=hash_password(seed_user.password),
+        password_hash=_password_hash(seed_user.password),
         is_anonymous=False,
     )
     db.add(user)
@@ -291,6 +317,22 @@ def _seed_blunder_user(
         )
 
 
+def _seed_due_review(db: Session, user: User) -> None:
+    """One overdue blunder (4.Nxe5) at the end of a line the ghost can replay."""
+    _seed_blunder_user(
+        db,
+        user=user,
+        moves_san=["e4", "e5", "Nf3", "Nc6", "Bc4", "Bc5", "Nxe5", "Nxe5", "d4"],
+        blunder_index=6,
+        best_move_san="d4",
+        eval_loss_cp=180,
+        pass_streak=0,
+        review_days_ago=14,
+        review_passed=False,
+        result="checkmate_loss",
+    )
+
+
 def seed_database(database_url: str, *, reset: bool) -> dict[str, SeedUser]:
     engine = create_engine(database_url)
     schema_was_empty = not inspect(engine).get_table_names()
@@ -318,18 +360,10 @@ def seed_database(database_url: str, *, reset: bool) -> dict[str, SeedUser]:
         stable_user = _get_or_create_user(db, users["stable"])
         _get_or_create_user(db, users["empty"])
 
-        _seed_blunder_user(
-            db,
-            user=due_user,
-            moves_san=["e4", "e5", "Nf3", "Nc6", "Bc4", "Bc5", "Nxe5", "Nxe5", "d4"],
-            blunder_index=6,
-            best_move_san="d4",
-            eval_loss_cp=180,
-            pass_streak=0,
-            review_days_ago=14,
-            review_passed=False,
-            result="checkmate_loss",
-        )
+        # First, so the due user keeps blunder id 1, which the gallery scripts.
+        _seed_due_review(db, due_user)
+        for review_user in _review_users():
+            _seed_due_review(db, _get_or_create_user(db, review_user))
         # Queen's Gambit Declined, kept on the d4 prefix (play-2col-graph and
         # mobile-game-layout rely on this user having NO ghost line for e4, so
         # their mid-game moves raise no review/rehook notices). The trade on f6

@@ -6,7 +6,7 @@ import {
   type Page,
 } from '@playwright/test'
 import { apiURL as apiBaseURL } from '../env'
-import { seedUsers, type SeedUserRole } from './accounts'
+import { seedUserFor, type SeedUserRole } from './accounts'
 
 type AuthFixtures = {
   loginAs: (page: Page, role: SeedUserRole) => Promise<void>
@@ -47,9 +47,11 @@ const loginRequest = async (
 }
 
 export const test = base.extend<AuthFixtures>({
-  loginAs: async ({ request }, runFixture) => {
+  loginAs: async ({ request }, runFixture, testInfo) => {
+    const attempt =
+      testInfo.repeatEachIndex * (testInfo.project.retries + 1) + testInfo.retry
     await runFixture(async (page, role) => {
-      const account = seedUsers[role]
+      const account = seedUserFor(role, attempt)
       const response = await loginRequest(request, {
         username: account.username,
         password: account.password,

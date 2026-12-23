@@ -133,8 +133,21 @@ The backend seed script (`backend/scripts/seed_e2e_data.py`) creates determinist
 - `e2e_due_user` / `e2e-pass-123` (has due blunder fixtures)
 - `e2e_stable_user` / `e2e-pass-123` (has non-due blunder fixtures)
 - `e2e_empty_user` / `e2e-pass-123` (no blunders)
+- `e2e_srs_review_1..9` and `e2e_mobile_review_1..9` / `e2e-pass-123` (the due
+  fixture again, each owned by one test)
 
-Credentials can be overridden via environment variables:
+The first three are shared by tests running in any order, so no test may depend
+on their SRS state being untouched. A test that plays a real game into the seeded
+review position needs a review role of its own (`e2e/fixtures/accounts.ts`):
+grading the target resets its due date, and uploading a game through its line can
+be enough to stop the ghost steering there. `loginAs` hands each attempt a fresh
+account, so a CI retry does not inherit a spent target. Nine accounts allow
+`--repeat-each=9` locally, or `--repeat-each=3` with `CI=1`, where each repeat
+reserves three for its retries; past that `loginAs` fails with a clear message.
+Rerunning one of these tests in UI mode reuses its first account against the same
+database, so restart UI mode before rerunning it.
+
+Credentials for the shared accounts can be overridden via environment variables:
 
 - `E2E_DUE_USERNAME`, `E2E_DUE_PASSWORD`
 - `E2E_STABLE_USERNAME`, `E2E_STABLE_PASSWORD`

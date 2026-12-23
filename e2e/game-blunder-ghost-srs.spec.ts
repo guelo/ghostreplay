@@ -115,7 +115,7 @@ test("seeded due blunder flow: game -> ghost review fail -> SRS updates", async 
 }) => {
   test.setTimeout(120_000);
 
-  await loginAs(page, "due");
+  await loginAs(page, "srsReview");
   await page.goto("/blunders");
   await expect(
     page.getByRole("heading", { name: "Blunder Library" }),

@@ -150,7 +150,7 @@ test("narrow game layout keeps controls usable and overlays in viewport", async 
 }) => {
   test.slow();
   await page.setViewportSize({ width: 360, height: 740 });
-  await loginAs(page, "due");
+  await loginAs(page, "mobileReview");
   await page.goto("/game");
 
   await startNewGameAsWhite(page);
