@@ -1,3 +1,4 @@
+import gc
 import os
 import subprocess
 import threading
@@ -1050,6 +1051,19 @@ def _stop_leaked_scheduler_daemons():
         evidence_singleton,
     ):
         stop_scheduler_daemon(singleton)
+
+    # Freezing is process-wide, and the history worker stopped above can do it.
+    gc.unfreeze()
+
+
+@pytest.fixture(autouse=True)
+def _reset_shared_book_index():
+    """A graph reused across tests must not keep children derived under one test's
+    patched middlegame rule (g-6qwoj)."""
+    from app.opening_rootcalc import _shared_book_index
+
+    yield
+    _shared_book_index.cache_clear()
 
 
 @pytest.fixture(autouse=True)

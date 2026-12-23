@@ -198,6 +198,30 @@ contention the history saves loading time, but most of the wait is the recompute
 the same CPU. The harness advances the counter without adding a game, so these runs
 include no changed game. Worst contention p95 with the history on was 2106 ms.
 
+## Garbage collection and the shared book index (2026-12-23, g-6qwoj)
+
+Two changes to the scoring stage, measured on the same September copy. Scores were
+identical for 157 drill chains and for both colours' full recomputes.
+
+- `_BookIndex` in `opening_rootcalc.py` keeps what depends only on the opening book
+  between runs. With collections off, scoring the usual drill went from 129 to 91 ms
+  (black) and from 163 to 140 ms (white).
+- `app/gc_pauses.py` exempts long-lived data from garbage collection after startup and
+  after a history is loaded. A white run hit by a full collection went from 261 to
+  150 ms, and the slowest black run from 439 to 106 ms. Each exemption stops the process
+  once, for 105-170 ms here. The one after a history load waits until the lane is idle;
+  the one at startup runs as soon as the roots are ready.
+
+This gate passed in both formats, but it never triggers the exemption, so it shows only
+the first change: idle medians 421 / 319 ms against 442 / 341 before (normal / drill,
+current format). Under whole-graph contention there was no clear change.
+
+In production, `opening_score_delta_lane_run` reports `gc_ms`, `gc_full_collections` and
+`score_gc_ms` (the scoring stage's share). Judge by the two times: full collections are
+now cheap and happen more often, so `gc_full_collections` above zero is normal.
+`gc_freeze` reports `frozen_objects`: a count that keeps rising while the same players
+are active means something is leaking.
+
 ## Integrated qualification run (2026-09-23)
 
 `g-score-store-qualify` ran this gate as its cell C7 on the disposable QC-PROD

@@ -636,14 +636,21 @@ class OpeningHistoryStore:
     def __init__(self, *, enabled: bool = True, max_rows: int = HISTORY_MAX_ROWS) -> None:
         self.enabled = enabled
         self.max_rows = max_rows
-        # Guards the two structures below. Taken while holding an entry's lock, never
+        # Guards everything below. Taken while holding an entry's lock, never
         # the other way round, except for the non-blocking attempt in ``_evict``.
         self._lock = threading.Lock()
         self._entries: OrderedDict[Key, _Entry] = OrderedDict()  # MRU at the end
         self._switched_off: set[Key] = set()
+        self._load_count = 0
 
     def is_enabled(self, user_id: int, player_color: str) -> bool:
         return self.enabled and (user_id, player_color) not in self._switched_off
+
+    @property
+    def load_count(self) -> int:
+        """How many histories have been loaded from scratch, by any caller."""
+        with self._lock:
+            return self._load_count
 
     def is_loaded(self, user_id: int, player_color: str) -> bool:
         with self._lock:
@@ -804,6 +811,9 @@ class OpeningHistoryStore:
             entry.history = history
         finally:
             entry.lock.release()
+        if not warm:
+            with self._lock:
+                self._load_count += 1
         self._evict()
 
     def _switch_off(self, user_id: int, player_color: str) -> None:

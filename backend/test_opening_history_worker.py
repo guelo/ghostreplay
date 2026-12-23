@@ -41,6 +41,7 @@ def _worker(world: HistoryWorld, **overrides) -> OpeningHistoryWorker:
         store=world.store,
         load_graph=lambda: world.graph,
         lane_is_busy=lambda: False,
+        freeze=lambda _reason: None,
         auto_start=False,
     )
     return OpeningHistoryWorker(**{**settings, **overrides})
@@ -84,6 +85,90 @@ def test_warm_is_not_queued_when_the_history_is_off(world):
     worker = _worker(world)
     worker.enqueue_warm(USER, "white")
     assert not worker._pending
+
+
+def test_new_histories_are_frozen_once_and_only_while_nobody_waits(world):
+    """The freeze stops the process, so it must not land on a player's wait. A drill that
+    ends while its history is loading leaves it to the check after the recompute."""
+    frozen: list[str] = []
+    busy = True
+    worker = _worker(world, freeze=frozen.append, lane_is_busy=lambda: busy)
+    worker.enqueue_warm(USER, "white")
+    worker.enqueue_warm(USER, "black")
+    worker.run_pending()
+    assert world.store.is_loaded(USER, "white") and not frozen
+
+    busy = False
+    _enqueue_check(worker, world)
+    worker.run_pending()
+    assert frozen == ["history"]
+
+    # An update to a held history is small, so it is not worth another stop.
+    world.play("white", LINES[0])
+    world.commit()
+    world.held("white")
+    _enqueue_check(worker, world)
+    worker.run_pending()
+    assert frozen == ["history"]
+
+
+def test_a_history_the_lane_loaded_is_frozen_too(world):
+    frozen: list[str] = []
+    worker = _worker(world, freeze=frozen.append)
+    world.held("white")
+    _enqueue_check(worker, world)
+    worker.run_pending()
+    assert frozen == ["history"]
+
+
+def test_a_failed_freeze_is_retried_and_leaves_the_worker_running(world, caplog):
+    attempts: list[str] = []
+
+    def freeze(reason: str) -> None:
+        attempts.append(reason)
+        if len(attempts) == 1:
+            raise RuntimeError("freeze")
+
+    worker = _worker(world, freeze=freeze)
+    worker.enqueue_warm(USER, "white")
+    worker.run_pending()  # must not raise: that would end the worker's thread
+    assert attempts == ["history"]
+    assert "opening history freeze failed" in caplog.text
+
+    for _ in range(2):
+        _enqueue_check(worker, world)
+        worker.run_pending()
+    assert attempts == ["history"] * 2
+
+
+def test_a_history_loaded_during_a_freeze_gets_the_next_one(world):
+    frozen: list[str] = []
+
+    def freeze(reason: str) -> None:
+        frozen.append(reason)
+        if len(frozen) == 1:
+            world.held("black")
+
+    worker = _worker(world, freeze=freeze)
+    worker.enqueue_warm(USER, "white")
+    for _ in range(3):
+        worker.run_pending()
+    assert frozen == ["history"] * 2
+
+
+def test_shutdown_during_a_load_skips_the_freeze(world):
+    """An exiting process gains nothing from it, and shutdown would wait for it."""
+    frozen: list[str] = []
+    worker = _worker(world, freeze=frozen.append)
+
+    def load_graph():
+        worker.shutdown()
+        return world.graph
+
+    worker.load_graph = load_graph
+    worker.enqueue_warm(USER, "white")
+    worker.run_pending()
+    assert world.store.is_loaded(USER, "white") and not frozen
 
 
 def test_check_reports_a_match(world, caplog):

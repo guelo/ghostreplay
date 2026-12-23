@@ -357,9 +357,16 @@ def test_new_generation_supersedes_a_delayed_retry_and_runs_now():
     assert lane._pending == {}
 
 
-def test_completion_log_carries_how_the_history_was_built(caplog):
+def test_completion_log_carries_history_and_garbage_collection_fields(caplog):
     history = history_telemetry(HistoryReport("warm", changed_games=1, check_ms=74.5))
-    report = {"outcome": "published", "stage_ms": {}, "total_ms": 1.0, **history}
+    collections = {"gc_ms": 12.5, "gc_full_collections": 2, "score_gc_ms": 3.25}
+    report = {
+        "outcome": "published",
+        "stage_ms": {},
+        "total_ms": 1.0,
+        **history,
+        **collections,
+    }
 
     def publish(db, user_id, player_color, requests, *, on_complete):
         on_complete(report)
@@ -371,8 +378,8 @@ def test_completion_log_carries_how_the_history_was_built(caplog):
         lane.run_due()
 
     # Every field the report has must be in the line, so neither can drift.
-    for name, value in history.items():
-        assert f"{name}={value}" in caplog.text
+    for name, value in (history | collections).items():
+        assert f" {name}={value}" in caplog.text
 
 
 def test_failure_rolls_back_closes_and_exhausts_bounded_retries(caplog):

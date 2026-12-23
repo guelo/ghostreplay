@@ -369,6 +369,7 @@ class _Player:
         worker = worker_module.OpeningHistoryWorker(
             session_factory=self.session_factory,
             load_graph=lambda: self.graph,
+            freeze=lambda _reason: None,
             auto_start=False,
         )
         with (

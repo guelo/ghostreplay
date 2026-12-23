@@ -158,6 +158,10 @@ class OpeningGraph:
             object.__setattr__(node, "_frozen", True)
         self._frozen = True
 
+    @property
+    def is_frozen(self) -> bool:
+        return self._frozen
+
     def get_node(self, fen: str) -> OpeningGraphNode | None:
         return self._nodes.get(fen)
 

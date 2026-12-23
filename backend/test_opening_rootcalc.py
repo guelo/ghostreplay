@@ -628,7 +628,7 @@ def test_constructor_validates_only_routing_forward_potential():
         FOLD_NOW,
     )
     # Construction no longer materializes Coverage children for every graph node.
-    assert calculator._coverage_structural_cache == {}
+    assert calculator._book.coverage_children == {}
 
     backward_snapshot = DensifiedEdges(((child, "backward", root),))
     with pytest.raises(DensificationError, match="does not strictly increase"):
@@ -641,6 +641,71 @@ def test_constructor_validates_only_routing_forward_potential():
             FOLD_NOW,
             routing_snapshot=backward_snapshot,
         )
+
+
+def _book_calc(graph, overlay, color="white", **kwargs) -> _SharedCalculator:
+    return _SharedCalculator(
+        color,
+        graph,
+        overlay,
+        _roots(_root(graph.root_fen)),
+        RootCalcConfig(),
+        FOLD_NOW,
+        **kwargs,
+    )
+
+
+def test_calculators_over_a_frozen_book_share_what_depends_only_on_it():
+    line = ["e2e4", "e7e5", "g1f3"]
+    start, _e4, after_e5, off_book = _positions(line)
+    book = [["e2e4", "e7e5"], ["e2e4", "c7c5"]]
+    snapshot = DensifiedEdges(((start, "routed", after_e5),))
+    played = EvidenceOverlay(1, "white")
+    played.edges[(after_e5, off_book)] = EdgeEvidence(
+        after_e5, off_book, "g1f3", traversal_count=1, live_attempts=1
+    )
+
+    def results(calc):
+        fens = [*sorted(calc._domain), off_book]
+        return (
+            [calc._reference_children(fen) for fen in fens],
+            [calc._coverage_structural_children(fen) for fen in fens],
+            calc.compute_position_scores(),
+        )
+
+    frozen, growing = _graph(book), _graph(book)
+    frozen.freeze()
+    first = _book_calc(frozen, played, routing_snapshot=snapshot)
+    expected = results(_book_calc(growing, played, routing_snapshot=snapshot))
+    assert results(first) == expected
+
+    # Another player's calculator reuses it and must not see the first one's moves.
+    other = _book_calc(
+        frozen, EvidenceOverlay(2, "black"), "black", routing_snapshot=snapshot
+    )
+    assert other._book is first._book
+    assert off_book not in other._domain
+    assert results(_book_calc(frozen, played, routing_snapshot=snapshot)) == expected
+
+    # Off-book positions come from players and have no limit, so none is kept.
+    assert set(first._book.reference_children) <= set(frozen._nodes)
+    assert set(first._book.coverage_children) <= set(frozen._nodes)
+
+    # Different routing, or a graph that can still change, gets its own.
+    unrouted = _book_calc(frozen, played)
+    assert unrouted._book is not first._book
+    assert after_e5 not in unrouted._coverage_structural_children(start)
+    assert _book_calc(growing, played)._book is not _book_calc(growing, played)._book
+
+
+def test_a_rejected_routing_snapshot_is_rejected_every_time():
+    root, child = _positions(["e2e4"])
+    graph = _graph([["e2e4"]])
+    graph.freeze()
+    backward = DensifiedEdges(((child, "backward", root),))
+    for _ in range(2):
+        with pytest.raises(DensificationError, match="does not strictly increase"):
+            _book_calc(graph, EvidenceOverlay(1, "white"), routing_snapshot=backward)
 
 
 def test_short_observed_route_keeps_answered_prefix_exposure():

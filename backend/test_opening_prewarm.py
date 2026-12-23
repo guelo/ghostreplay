@@ -45,6 +45,14 @@ def _clean_prewarm_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _freeze(monkeypatch):
+    """Record the freeze instead of freezing this test process."""
+    freeze = Mock()
+    monkeypatch.setattr("app.opening_prewarm.freeze_long_lived", freeze)
+    return freeze
+
+
 def _patch_fast_build(monkeypatch):
     """Replace the real graph/roots build with instant fakes; return the roots
     sentinel and the build mock."""
@@ -93,7 +101,7 @@ def test_unrecognized_value_falls_back_to_platform_default(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_prewarm_openings_warms_roots_singleton(monkeypatch):
+def test_prewarm_openings_warms_roots_singleton(monkeypatch, _freeze):
     fake_roots, build = _patch_fast_build(monkeypatch)
 
     prewarm_openings()
@@ -101,9 +109,12 @@ def test_prewarm_openings_warms_roots_singleton(monkeypatch):
     assert is_opening_roots_warm() is True
     assert opening_roots.get_opening_roots() is fake_roots
     build.assert_called_once()
+    _freeze.assert_called_once_with("startup")
 
 
-def test_prewarm_openings_swallows_build_failure_and_preserves_lazy_retry(monkeypatch):
+def test_prewarm_openings_swallows_build_failure_and_preserves_lazy_retry(
+    monkeypatch, _freeze
+):
     monkeypatch.setattr(
         opening_roots,
         "get_opening_graph",
@@ -114,6 +125,16 @@ def test_prewarm_openings_swallows_build_failure_and_preserves_lazy_retry(monkey
 
     # Singleton stays None so the next real request retries via the lazy path.
     assert is_opening_roots_warm() is False
+    _freeze.assert_not_called()
+
+
+def test_prewarm_openings_swallows_a_failed_freeze(monkeypatch, _freeze):
+    _patch_fast_build(monkeypatch)
+    _freeze.side_effect = RuntimeError("freeze")
+
+    prewarm_openings()
+
+    assert is_opening_roots_warm() is True
 
 
 # ---------------------------------------------------------------------------

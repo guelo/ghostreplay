@@ -23,6 +23,7 @@ import threading
 import time
 
 from app.database_url import is_deploy_platform
+from app.gc_pauses import freeze_long_lived
 from app.opening_roots import get_opening_roots
 
 logger = logging.getLogger(__name__)
@@ -49,19 +50,22 @@ def prewarm_enabled() -> bool:
 def prewarm_openings() -> None:
     """Force the opening roots (and, transitively, graph) singletons warm.
 
-    Never raises: on failure the singletons stay None (build assigns only on
-    success), so the next request retries via the existing lazy path.
+    Never raises: if the build fails the singletons stay None (build assigns only
+    on success), so the next request retries via the existing lazy path.
     """
     started = time.monotonic()
     logger.info("opening prewarm: starting")
     try:
         get_opening_roots()
+        logger.info(
+            "opening prewarm: roots ready in %.1fs", time.monotonic() - started
+        )
+        # The graph and roots now live as long as the process, so collections can skip
+        # them. This does not wait for a quiet moment: a request this early has just
+        # waited for the build itself.
+        freeze_long_lived("startup")
     except Exception:
         logger.exception("opening prewarm failed")
-        return
-    logger.info(
-        "opening prewarm: roots ready in %.1fs", time.monotonic() - started
-    )
 
 
 def start_prewarm() -> threading.Thread | None:

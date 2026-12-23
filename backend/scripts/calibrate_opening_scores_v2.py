@@ -91,6 +91,7 @@ SCORER_SOURCE_FILES: tuple[str, ...] = (
     "backend/app/evidence_policy.py",
     "backend/app/fen.py",
     "backend/app/game_phase.py",
+    "backend/app/gc_pauses.py",
     "backend/app/models.py",
     "backend/app/move_classification.py",
     "backend/app/opening_aggregate.py",

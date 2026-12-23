@@ -9,6 +9,10 @@ Two best-effort jobs, neither of which anything waits for:
   recompute built from the database. A confirmed difference switches the history off for
   that user and colour. The recompute has already replaced the scoped scores by then.
 
+After its jobs, if any history was loaded since the last time, the worker exempts it from
+garbage collection (``app.gc_pauses``). That stops the process for one full collection, so
+it waits for a moment when the score-delta lane has nothing to do.
+
 Own daemon thread, because neither job may delay the lane, the recompute or the baseline
 capture. Jobs coalesce per (user, colour) and are never retried: a missed warm-up costs one
 slow run, and the next recompute brings the next check.
@@ -26,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from app.db import SessionLocal
+from app.gc_pauses import freeze_long_lived
 from app.opening_cache import current_cache_epoch, current_evidence_seq
 from app.opening_evidence import EvidenceOverlay
 from app.opening_graph import get_opening_graph
@@ -67,11 +72,13 @@ class OpeningHistoryWorker:
     store: OpeningHistoryStore = field(default_factory=get_history_store)
     load_graph: Callable = get_opening_graph
     lane_is_busy: Callable[[], bool] = _lane_is_busy
+    freeze: Callable[[str], None] = freeze_long_lived
     auto_start: bool = True
     max_pending_keys: int = HISTORY_WORKER_MAX_PENDING_KEYS
 
     _pending: OrderedDict[Key, _Jobs] = field(default_factory=OrderedDict, init=False)
     _inflight: set[Key] = field(default_factory=set, init=False)
+    _frozen_load_count: int = field(default=0, init=False)
     _shutdown: bool = field(default=False, init=False)
     _thread: threading.Thread | None = field(default=None, init=False)
 
@@ -168,18 +175,42 @@ class OpeningHistoryWorker:
 
     def run_pending(self) -> None:
         """Run everything queued, on the caller's thread. Also the test surface."""
-        while True:
-            with self._lock:
-                if not self._pending:
-                    return
-                key, jobs = self._pending.popitem(last=False)
-                self._inflight.add(key)
-            try:
-                self._run_one(key, jobs)
-            finally:
-                with self._cond:
-                    self._inflight.discard(key)
-                    self._cond.notify_all()
+        while self._run_next():
+            pass
+        self._freeze_new_histories()
+
+    def _run_next(self) -> bool:
+        with self._lock:
+            if not self._pending:
+                return False
+            key, jobs = self._pending.popitem(last=False)
+            self._inflight.add(key)
+        try:
+            self._run_one(key, jobs)
+        finally:
+            with self._cond:
+                self._inflight.discard(key)
+                self._cond.notify_all()
+        return True
+
+    def _freeze_new_histories(self) -> None:
+        with self._lock:
+            if self._shutdown:
+                return
+        # Read before freezing, so a history loaded meanwhile still gets its own freeze.
+        load_count = self.store.load_count
+        if load_count == self._frozen_load_count:
+            return
+        try:
+            # Skipping while the lane is busy only delays this: a recompute follows every
+            # lane run, and the check it queues comes back here. So does a failure.
+            if self.lane_is_busy():
+                return
+            self.freeze("history")
+        except Exception:
+            logger.exception("opening history freeze failed")
+            return
+        self._frozen_load_count = load_count
 
     # ------------------------------------------------------------------
     # Jobs

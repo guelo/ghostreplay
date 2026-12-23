@@ -5,12 +5,13 @@ import math
 from collections import deque
 from dataclasses import dataclass, fields, replace
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Literal, NamedTuple
 
 from app.fen import active_color, normalize_fen
 from app.game_phase import is_middlegame_position
 from app.opening_evidence import EvidenceOverlay, observed_off_book_fens
-from app.opening_graph import OpeningGraph
+from app.opening_graph import OpeningGraph, OpeningGraphNode
 from app.opening_roots import OpeningRoot, OpeningRoots
 from app.opening_transposition_artifact import (
     DensificationError,
@@ -831,6 +832,82 @@ def _session_ramp(sessions: int, k: float) -> float:
     return -math.expm1(-sessions / k)
 
 
+@dataclass(frozen=True, slots=True)
+class _BookIndex:
+    """What a calculator needs from the opening book alone.
+
+    Nothing here depends on a player, a colour or a config, so every calculator over the
+    same frozen graph and routing snapshot shares one. The two child maps start empty and
+    calculators add each book position the first time one reaches it. Any calculator
+    would add the same value, so concurrent runs need no lock. Only positions in the book
+    are added, which bounds the maps by the book's size.
+    """
+
+    nodes: dict[str, OpeningGraphNode]
+    routing_children: dict[str, frozenset[str]]
+    reference_children: dict[str, tuple[str, ...]]
+    coverage_children: dict[str, tuple[str, ...]]
+
+
+def _build_book_index(
+    graph: OpeningGraph, routing_snapshot: DensifiedEdges
+) -> _BookIndex:
+    _validate_routing_forward_potential(graph, routing_snapshot)
+    routing_children: dict[str, set[str]] = {}
+    for raw_parent, _uci, raw_child in routing_snapshot.edges:
+        routing_children.setdefault(_normalized(raw_parent), set()).add(
+            _normalized(raw_child)
+        )
+    return _BookIndex(
+        nodes={_normalized(fen): node for fen, node in graph._nodes.items()},
+        routing_children={
+            parent: frozenset(children)
+            for parent, children in routing_children.items()
+        },
+        reference_children={},
+        coverage_children={},
+    )
+
+
+# One entry, because production scores one graph with one routing snapshot. Both are
+# compared by identity. A snapshot that fails validation raises, so it is never kept.
+_shared_book_index = lru_cache(maxsize=1)(_build_book_index)
+
+
+def _book_index(graph: OpeningGraph, routing_snapshot: DensifiedEdges) -> _BookIndex:
+    """The shared index, or a private one while the graph can still change."""
+    build = _shared_book_index if graph.is_frozen else _build_book_index
+    return build(graph, routing_snapshot)
+
+
+def _validate_routing_forward_potential(
+    graph: OpeningGraph, routing_snapshot: DensifiedEdges
+) -> None:
+    """Fail closed unless every routing edge moves forward in the base DAG.
+
+    Base edges define ``longest_path_depths`` and therefore already increase
+    that potential by construction. Strict artifact loading validates routing
+    edges too, but validating here as well keeps direct immutable snapshots
+    fail-closed without scanning and phase-parsing every base edge.
+    """
+
+    if not routing_snapshot.edges:
+        return
+    depths = longest_path_depths(graph)
+    for raw_parent, _uci, raw_child in routing_snapshot.edges:
+        parent = _normalized(raw_parent)
+        child = _normalized(raw_child)
+        if parent not in depths or child not in depths:
+            raise DensificationError(
+                "coverage routing edge references a position outside the graph"
+            )
+        if depths[child] <= depths[parent]:
+            raise DensificationError(
+                "coverage routing edge does not strictly increase the "
+                "graph longest-path potential"
+            )
+
+
 class _SharedCalculator:
     def __init__(
         self,
@@ -852,9 +929,7 @@ class _SharedCalculator:
         self.now = now
         self.debug = debug
         self.routing_snapshot = routing_snapshot
-        self._graph_nodes = {
-            _normalized(fen): node for fen, node in graph._nodes.items()
-        }
+        self._book = _book_index(graph, routing_snapshot)
 
         self._overlay_nodes = {
             _normalized(fen): evidence for fen, evidence in overlay.nodes.items()
@@ -874,19 +949,11 @@ class _SharedCalculator:
             self._traversed_children.setdefault(parent, set()).add(child)
             self._visited_nodes.update((parent, child))
 
-        self._routing_children: dict[str, set[str]] = {}
-        for raw_parent, _uci, raw_child in routing_snapshot.edges:
-            parent = _normalized(raw_parent)
-            child = _normalized(raw_child)
-            self._routing_children.setdefault(parent, set()).add(child)
-
-        self._reference_cache: dict[str, tuple[str, ...]] = {}
         self._structural_cache: dict[str, tuple[str, ...]] = {}
         self._reachable_cache: dict[str, set[str]] = {}
         self._coverage_totals_cache: dict[str, tuple[int, int]] = {}
         self._middlegame_cache: dict[str, bool] = {}
         self._weights_cache: dict[str, dict[str, float]] = {}
-        self._coverage_structural_cache: dict[str, tuple[str, ...]] = {}
         self._coverage_selected_cache: dict[str, tuple[str, ...]] = {}
         self._coverage_off_book_cache: dict[str, tuple[str, ...]] = {}
         self._coverage_weights_cache: dict[str, dict[str, float]] = {}
@@ -930,7 +997,6 @@ class _SharedCalculator:
         self._scc_index, self._scc_order = self._build_scc_cut(
             self._precut_weights
         )
-        self._validate_routing_forward_potential()
 
     def _is_middlegame(self, fen: str) -> bool:
         if fen not in self._middlegame_cache:
@@ -951,20 +1017,21 @@ class _SharedCalculator:
 
     def _reference_children(self, fen: str) -> tuple[str, ...]:
         fen = _normalized(fen)
-        cached = self._reference_cache.get(fen)
+        cached = self._book.reference_children.get(fen)
         if cached is not None:
             return cached
+        node = self._book.nodes.get(fen)
+        if node is None:
+            return ()
 
         children: set[str] = set()
-        node = self._graph_nodes.get(fen)
-        if node is not None:
-            for raw_child in node.children.values():
-                child = _normalized(raw_child)
-                if not self._is_middlegame(child):
-                    children.add(child)
+        for raw_child in node.children.values():
+            child = _normalized(raw_child)
+            if not self._is_middlegame(child):
+                children.add(child)
 
         result = tuple(sorted(children))
-        self._reference_cache[fen] = result
+        self._book.reference_children[fen] = result
         return result
 
     def _enumerate_domain(self, seeds: list[str]) -> set[str]:
@@ -1062,11 +1129,14 @@ class _SharedCalculator:
         """Coverage-only ``T(v)`` from reference plus routing destinations."""
 
         fen = _normalized(fen)
-        cached = self._coverage_structural_cache.get(fen)
+        cached = self._book.coverage_children.get(fen)
         if cached is not None:
             return cached
+        # Both kinds of edge start in the book: routing edges are validated to.
+        if fen not in self._book.nodes:
+            return ()
         children = set(self._reference_children(fen))
-        children.update(self._routing_children.get(fen, ()))
+        children.update(self._book.routing_children.get(fen, ()))
         result = tuple(
             child
             for child in sorted(children)
@@ -1074,7 +1144,7 @@ class _SharedCalculator:
                 fen, child, is_middlegame=self._is_middlegame
             )
         )
-        self._coverage_structural_cache[fen] = result
+        self._book.coverage_children[fen] = result
         return result
 
     def _coverage_selected_structural_children(self, fen: str) -> tuple[str, ...]:
@@ -1112,31 +1182,6 @@ class _SharedCalculator:
         )
         self._coverage_off_book_cache[fen] = result
         return result
-
-    def _validate_routing_forward_potential(self) -> None:
-        """Fail closed unless every routing edge moves forward in the base DAG.
-
-        Base edges define ``longest_path_depths`` and therefore already increase
-        that potential by construction. Strict artifact loading validates routing
-        edges too, but calculator-level validation keeps direct immutable snapshots
-        fail-closed without scanning and phase-parsing every base edge.
-        """
-
-        if not self.routing_snapshot.edges:
-            return
-        depths = longest_path_depths(self.graph)
-        for raw_parent, _uci, raw_child in self.routing_snapshot.edges:
-            parent = _normalized(raw_parent)
-            child = _normalized(raw_child)
-            if parent not in depths or child not in depths:
-                raise DensificationError(
-                    "coverage routing edge references a position outside the graph"
-                )
-            if depths[child] <= depths[parent]:
-                raise DensificationError(
-                    "coverage routing edge does not strictly increase the "
-                    "graph longest-path potential"
-                )
 
     def _build_scc_cut(
         self, precut_weights: dict[str, dict[str, float]]
@@ -1737,7 +1782,7 @@ class _SharedCalculator:
             else 0.0
         )
         live, review = self._subtree_coverage_totals(fen)
-        graph_node = self._graph_nodes.get(fen)
+        graph_node = self._book.nodes.get(fen)
         observed_parent = fen in self._observed_children
         self.debug_nodes[fen] = NodeDebug(
             fen=fen,
@@ -2155,7 +2200,7 @@ class _SharedCalculator:
         scoreable_count = 0
         off_book_count = 0
         for fen in sorted(self._domain):
-            in_book = fen in self._graph_nodes
+            in_book = fen in self._book.nodes
             has_evidence = self.has_mastery_below(fen)
             if not has_evidence and in_book:
                 # Static in-book no-evidence node: represented by OpeningGraph, not

@@ -5,6 +5,7 @@ and the endpoint wiring that surfaces ``opening_score_changes`` on game end, dri
 natural-end, drill accuracy-fail, and the off-route route-check failure path.
 """
 
+import gc
 import json
 import threading
 import uuid
@@ -19,6 +20,7 @@ from sqlalchemy import text
 import app.opening_evidence as opening_evidence
 from conftest import TestingSessionLocal
 
+from app.gc_pauses import gc_pauses
 from app.models import (
     AnalysisCache,
     AnalysisCacheSubmission,
@@ -42,6 +44,7 @@ from app.opening_cache import (
     current_evidence_seq,
     opening_score_inputs_fingerprint,
 )
+from app.opening_evidence import shared_scope_snapshot
 from app.opening_history import get_history_store
 from app.opening_graph import (
     OpeningGraph,
@@ -51,7 +54,11 @@ from app.opening_graph import (
 )
 from app.game_phase import Division, prove_complete_standard_line
 from app.opening_roots import OpeningRoot, OpeningRoots, get_opening_roots
-from app.opening_rootcalc import RootCalcConfig, root_calc_config_fingerprint
+from app.opening_rootcalc import (
+    RootCalcConfig,
+    compute_scoped_root_scores,
+    root_calc_config_fingerprint,
+)
 from app.opening_score_delta import (
     OPENING_BASELINE_SCHEMA_VERSION,
     SCOPED_DELTA_SOURCE_OPENING_BOUNDARY,
@@ -1679,6 +1686,59 @@ def test_scoped_publication_is_the_same_with_and_without_the_held_history(db_ses
     assert (cold["history_mode"], cold["history_changed_games"]) == ("cold", 1)
     assert (warm["history_mode"], warm["history_changed_games"]) == ("warm", 1)
     assert bypassed["history_mode"] == "bypassed"
+
+
+def test_scoped_completion_reports_time_lost_to_garbage_collection(db_session):
+    """Only the scoring share of it belongs to the score stage."""
+    session = _make_session(db_session, baseline=_baseline_json({}))
+    _insert_scoped_evidence(db_session, session.id)
+
+    def collecting(real):
+        def call(*args, **kwargs):
+            gc.collect()
+            return real(*args, **kwargs)
+
+        return call
+
+    with (
+        _patched_delta_registry(_ruy_graph(), _ruy_roots()),
+        patch(
+            "app.opening_score_delta.shared_scope_snapshot",
+            collecting(shared_scope_snapshot),
+        ),
+        patch(
+            "app.opening_score_delta.compute_scoped_root_scores",
+            collecting(compute_scoped_root_scores),
+        ),
+    ):
+        report = _publish_scoped_report(db_session, session.id)
+
+    assert report["gc_full_collections"] >= 2
+    assert 0 < report["score_gc_ms"] < report["gc_ms"]
+    assert report["score_gc_ms"] <= report["stage_ms"]["score"]
+
+
+def test_a_collection_as_a_timed_window_closes_is_in_both_its_times(db_session):
+    session = _make_session(db_session, baseline=_baseline_json({}))
+    _insert_scoped_evidence(db_session, session.id)
+    readings = 0
+
+    def reading():
+        nonlocal readings
+        readings += 1
+        if readings > 2:  # the first two open the run and its score stage
+            gc.collect()
+        return gc_pauses()
+
+    with (
+        _patched_delta_registry(_ruy_graph(), _ruy_roots()),
+        patch("app.opening_score_delta.gc_pauses", reading),
+    ):
+        report = _publish_scoped_report(db_session, session.id)
+
+    assert readings == 4
+    assert 0 < report["score_gc_ms"] <= report["stage_ms"]["score"]
+    assert report["gc_ms"] <= report["total_ms"]
 
 
 def test_scoped_completion_reports_l2_adapter_failures(db_session):

@@ -3489,6 +3489,9 @@ class TestScorerSourceDigest:
             "backend/app/evidence_policy.py",
             "backend/app/fen.py",
             "backend/app/game_phase.py",
+            # g-6qwoj: score runs time collections, and the history worker sets histories
+            # aside from them.
+            "backend/app/gc_pauses.py",
             "backend/app/models.py",
             "backend/app/move_classification.py",
             "backend/app/opening_aggregate.py",

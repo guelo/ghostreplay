@@ -541,7 +541,8 @@ class OpeningScoreDeltaLane:
             "replay_cache_l2_write_failed=%s "
             "history_mode=%s history_changed_games=%s history_removed_games=%s "
             "history_wait_ms=%s history_check_ms=%s history_load_ms=%s "
-            "history_analysis_ms=%s history_totals_ms=%s history_assemble_ms=%s",
+            "history_analysis_ms=%s history_totals_ms=%s history_assemble_ms=%s "
+            "gc_ms=%s gc_full_collections=%s score_gc_ms=%s",
             outcome,
             user_id,
             player_color,
@@ -580,6 +581,9 @@ class OpeningScoreDeltaLane:
             phase.get("history_analysis_ms", 0.0),
             phase.get("history_totals_ms", 0.0),
             phase.get("history_assemble_ms", 0.0),
+            phase.get("gc_ms"),
+            phase.get("gc_full_collections"),
+            phase.get("score_gc_ms"),
         )
 
     def _requeue_failed_locked(

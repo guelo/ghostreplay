@@ -50,6 +50,7 @@ from app.game_phase import (
     divide,
     prove_complete_standard_line,
 )
+from app.gc_pauses import gc_pauses
 from app.models import (
     CurrentOpeningScope,
     EvidenceEpoch,
@@ -1883,7 +1884,9 @@ def publish_scoped_opening_score_deltas(
     Unexpected failures propagate to the lane's best-effort retry boundary.
     """
     started = time.perf_counter()
+    gc_at_start = gc_pauses()
     stage_ms: dict[str, float] = {}
+    score_gc_ms: float | None = None
     sessions: list[_ScopedDeltaCandidate] = []
     replay_cache_stats = ReplayCacheStats()
     history_report: HistoryReport | None = None
@@ -1905,6 +1908,8 @@ def publish_scoped_opening_score_deltas(
         # rejects, however, have performed reads and would otherwise hand an open
         # READ COMMITTED transaction to the following whole-graph recompute.
         db.rollback()
+        # Read inside the clock's window, so ``gc_ms`` stays part of ``total_ms``.
+        collected = gc_pauses().since(gc_at_start)
         total_ms = round((time.perf_counter() - started) * 1000.0, 3)
         report: dict[str, object] = {
             "outcome": outcome,
@@ -1913,6 +1918,9 @@ def publish_scoped_opening_score_deltas(
             "published_count": published,
             "stage_ms": dict(stage_ms),
             "total_ms": total_ms,
+            "gc_ms": collected.total_ms,
+            "gc_full_collections": collected.full_collections,
+            "score_gc_ms": score_gc_ms,
         }
         report.update(replay_cache_telemetry(replay_cache_stats))
         report.update(history_telemetry(history_report))
@@ -2127,6 +2135,7 @@ def publish_scoped_opening_score_deltas(
     db.rollback()
     computed_at = datetime.now(timezone.utc)
     stage_started = time.perf_counter()
+    gc_before_score = gc_pauses()
     scored_groups = []
     for group in prepared:
         requested_keys = [
@@ -2145,6 +2154,7 @@ def publish_scoped_opening_score_deltas(
             routing_snapshot=routing_snapshot,
         )
         scored_groups.append((group, scores))
+    score_gc_ms = gc_pauses().since(gc_before_score).total_ms
     stage_ms["score"] = round(
         (time.perf_counter() - stage_started) * 1000.0, 3
     )
