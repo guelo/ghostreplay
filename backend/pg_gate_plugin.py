@@ -588,6 +588,19 @@ REQUIRED_PG_GATE_TESTS = frozenset({
     "test_real_recompute_persists_l2_across_caller_rollback",
     "test_opening_evidence_digest_pg.py::test_sql_and_python_digest_bodies_are_byte_equal",
     "test_opening_evidence_digest_pg.py::test_warm_rebuild_on_postgres_fetches_no_rows",
+    # The in-memory opening history (g-6qwoj). Its per-game keys come from PostgreSQL-only
+    # SQL, so on SQLite a different key is used and proves nothing about these. A key that
+    # misses an edit serves stale scores. Real threads and connections are only here too.
+    "test_opening_history_pg.py::test_pg_an_upload_landing_mid_run_discards_it_and_the_next_run_is_exact",
+    "test_opening_history_pg.py::test_pg_concurrent_builds_and_writes_converge",
+    "test_opening_history_pg.py::test_pg_every_kind_of_edit_equals_a_full_rebuild",
+    "test_opening_history_pg.py::test_pg_every_route_gives_a_game_the_same_key",
+    "test_opening_history_pg.py::test_pg_failed_drills_are_scored_over_http_from_the_held_history",
+    "test_opening_history_pg.py::test_pg_key_moves_with_every_column_the_replay_reads",
+    "test_opening_history_pg.py::test_pg_new_game_fetches_only_its_own_rows",
+    "test_opening_history_pg.py::test_pg_random_edits_never_diverge",
+    "test_opening_history_pg.py::test_pg_restart_loads_from_the_stored_replay_cache",
+    "test_opening_history_pg.py::test_pg_second_build_waits_for_a_load_in_progress",
     # The shared-schema pytest lease (g-pytest-tmp-collide). Two complete pytest
     # subprocesses target one disposable database concurrently; the second records a
     # failed pg_try_advisory_lock while the first owns a committed sentinel row, and

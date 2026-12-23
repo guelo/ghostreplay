@@ -97,6 +97,8 @@ SCORER_SOURCE_FILES: tuple[str, ...] = (
     "backend/app/opening_cache.py",
     "backend/app/opening_evidence.py",
     "backend/app/opening_graph.py",
+    "backend/app/opening_history.py",
+    "backend/app/opening_history_worker.py",
     "backend/app/opening_quality.py",
     "backend/app/opening_rootcalc.py",
     "backend/app/opening_roots.py",

@@ -25,7 +25,7 @@ import json
 import logging
 import threading
 from collections import Counter, OrderedDict, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Callable, Iterable
@@ -297,6 +297,46 @@ def replay_cache_telemetry(
     }
 
 
+_HISTORY_MODES = ("warm", "cold", "bypassed", "fault")  # healthiest first
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryReport:
+    """How ``app.opening_history`` built one overlay. Diagnostics only.
+
+    ``mode`` is ``warm`` (history already in memory), ``cold`` (loaded by this
+    build), ``bypassed`` (switched off, or this user/colour was switched off after
+    a fault) or ``fault`` (the in-memory build failed and this overlay is a full
+    rebuild). Never consulted by scoring.
+    """
+
+    mode: str
+    changed_games: int = 0
+    removed_games: int = 0
+    wait_ms: float = 0.0
+    check_ms: float = 0.0
+    load_ms: float = 0.0
+    analysis_ms: float = 0.0
+    totals_ms: float = 0.0
+    assemble_ms: float = 0.0
+
+    def merged(self, other: "HistoryReport") -> "HistoryReport":
+        """Several builds in one operation: the least healthy mode, and summed work."""
+        return HistoryReport(
+            max(self.mode, other.mode, key=_HISTORY_MODES.index),
+            *(
+                round(getattr(self, item.name) + getattr(other, item.name), 3)
+                for item in fields(self)[1:]
+            ),
+        )
+
+
+def history_telemetry(report: HistoryReport | None) -> dict[str, object]:
+    """Fixed, non-sensitive lane telemetry. ``history_mode`` is ``none`` without a build."""
+    report = report or HistoryReport(mode="none")
+    return {f"history_{item.name}": getattr(report, item.name) for item in fields(report)}
+
+
 @dataclass
 class EvidenceOverlay:
     user_id: int
@@ -323,6 +363,9 @@ class EvidenceOverlay:
     replay_cache_stats: ReplayCacheStats = field(
         default_factory=ReplayCacheStats
     )
+    # None for an ordinary full rebuild. Holds timings, so it is excluded from equality:
+    # two overlays with the same evidence must compare equal.
+    history_report: HistoryReport | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -880,6 +923,16 @@ def _body_fold(dialect: str) -> tuple[str, Callable[[str], str]]:
     return _BODY_FOLDS.get(dialect, _IDENTITY_FOLD)
 
 
+# Which ``session_moves`` rows are opening evidence for one (user, colour). Shared by
+# every statement that probes or fetches them, here and in ``app.opening_history``: a
+# session probed under one predicate and replayed under another would be wrong.
+_EVIDENCE_MOVES_WHERE_SQL = f"""gs.user_id = :user_id
+      AND gs.player_color = :player_color
+      AND sm.fen_before IS NOT NULL
+      AND gs.session_mode IN ('normal', 'drill')
+      AND {SESSION_EVIDENCE_ELIGIBLE_SQL}"""
+
+
 @lru_cache(maxsize=8)
 def _probe_sql(dialect: str) -> str:
     """STEP 1 of ``_build_move_rows``: one fixed-size row per eligible session.
@@ -898,11 +951,7 @@ def _probe_sql(dialect: str) -> str:
                AS terminal_line_reconciled
     FROM session_moves sm
     JOIN game_sessions gs ON gs.id = sm.session_id
-    WHERE gs.user_id = :user_id
-      AND gs.player_color = :player_color
-      AND sm.fen_before IS NOT NULL
-      AND gs.session_mode IN ('normal', 'drill')
-      AND {SESSION_EVIDENCE_ELIGIBLE_SQL}
+    WHERE {_EVIDENCE_MOVES_WHERE_SQL}
     GROUP BY sm.session_id
 """
 
@@ -920,11 +969,7 @@ _SESSION_ROWS_SQL = f"""
                AS terminal_line_reconciled
     FROM session_moves sm
     JOIN game_sessions gs ON gs.id = sm.session_id
-    WHERE gs.user_id = :user_id
-      AND gs.player_color = :player_color
-      AND sm.fen_before IS NOT NULL
-      AND gs.session_mode IN ('normal', 'drill')
-      AND {SESSION_EVIDENCE_ELIGIBLE_SQL}
+    WHERE {_EVIDENCE_MOVES_WHERE_SQL}
       AND sm.session_id IN :sids
 """
 
@@ -1235,11 +1280,16 @@ def _mark_exclusion_warned_if_new(session_id: str, content_hash: str) -> bool:
 
 
 def reset_session_evidence_cache() -> None:
-    """Clear the value LRU, the warned-exclusion set, and all counters.
+    """Clear the value LRU, the warned-exclusion set, all counters, and the histories
+    ``app.opening_history`` holds: everything a new process would start without.
 
     Test hook (conftest autouse fixture) so cross-test state cannot leak and the
     instrumented replay counts stay deterministic.
     """
+    # Function-local import: opening_history imports THIS module at load.
+    from app.opening_history import get_history_store
+
+    get_history_store().reset()
     global _session_cache_rows, _session_cache_evictions
     with _SESSION_EVIDENCE_LOCK:
         _SESSION_EVIDENCE_CACHE.clear()
@@ -1460,59 +1510,40 @@ def _derive_session(srows) -> _CachedSession:
     )
 
 
-def _build_move_rows(
+def _expected_hash(probe_row) -> str:
+    """The replay-cache key one ``_probe_sql`` row describes."""
+    return _session_digest(
+        probe_row.row_count,
+        probe_row.body,
+        probe_row.session_ts,
+        probe_row.session_pgn_body,
+        probe_row.terminal_line_reconciled,
+    )
+
+
+def _resolve_sessions(
     db: Session,
     user_id: int,
     player_color: str,
-    overlay: EvidenceOverlay,
-) -> list[_MoveRow]:
-    """Load session moves, phase-tag them, and attach continuous quality.
+    expected_hashes: dict[str, str],
+    *,
+    rows_sql: str = _SESSION_ROWS_SQL,
+    on_fetched: Callable[[str, list], None] | None = None,
+) -> tuple[dict[str, _CachedSession], ReplayCacheStats]:
+    """Replay products for the probed sessions, from L1, then L2, then raw rows.
 
-    Five steps, so an unchanged session is resolved from memory or durable replay
-    storage without fetching authoritative move rows:
-
-    1. PROBE — one grouped statement returns a content digest per eligible
-       session (``_probe_sql(dialect)``).
-    2. L1 RESOLVE — hit the in-process replay cache on that digest. A fully warm
-       build stops here having transferred no replay payload or raw rows.
-    3. L2 RESOLVE — hydrate remaining sessions from strict persisted JSON.
-    4. FETCH + REPLAY — only for sessions that missed both tiers, keyed on a digest of the
-       rows actually fetched (see the torn-read note inline).
-    5. COPY OUT — a fresh mutable ``_MoveRow`` per cached premove, in sorted
-       session order, with quality recomputed live so a QUALITY/TAU version bump
-       honours automatically with no cache invalidation and
-       ``_apply_cache_fallbacks`` can never poison the frozen cached value.
-
-    Sessions with broken continuity are excluded and counted.
+    Steps 2-4 of ``_build_move_rows``, shared with ``app.opening_history``. That
+    caller passes a ``rows_sql`` selecting extra columns and receives the exact rows
+    each raw derivation used through ``on_fetched``, so its own key can describe the
+    same snapshot as the value.
     """
-    # STEP 1 — probe. One grouped statement per (user, color) yields one
-    # fixed-size row per eligible session carrying its folded content digest,
-    # instead of transferring every historical row to hash it here.
-    dialect = db.get_bind().dialect.name
-    fold = _body_fold(dialect)[1]
-    probe_rows = db.execute(
-        text(_probe_sql(dialect)),
-        {"user_id": user_id, "player_color": player_color},
-    ).fetchall()
-    if not probe_rows:
-        overlay.replay_cache_stats = ReplayCacheStats(build_count=1)
-        return []
+    fold = _body_fold(db.get_bind().dialect.name)[1]
 
     # STEP 2 — resolve against the process-local L1. Warm builds end here: every
     # session hits and not one persisted payload or raw row is fetched.
     derived: dict[str, _CachedSession] = {}
-    expected_hashes: dict[str, str] = {}
     l1_missed: list[str] = []
-    for pr in probe_rows:
-        sid = str(pr.sid)
-        content_hash = _session_digest(
-            pr.row_count,
-            pr.body,
-            pr.session_ts,
-            pr.session_pgn_body,
-            pr.terminal_line_reconciled,
-        )
-        expected_hashes[sid] = content_hash
+    for sid, content_hash in expected_hashes.items():
         cached = _session_cache_get(sid, content_hash)
         if cached is None:
             l1_missed.append(sid)
@@ -1551,7 +1582,7 @@ def _build_move_rows(
     # STEP 4 — fetch and replay ONLY the sessions that missed both tiers.
     if raw_missed:
         rows = db.execute(
-            text(_SESSION_ROWS_SQL).bindparams(bindparam("sids", expanding=True)),
+            text(rows_sql).bindparams(bindparam("sids", expanding=True)),
             {
                 "user_id": user_id,
                 "player_color": player_color,
@@ -1591,6 +1622,8 @@ def _build_move_rows(
                 )
             evicted_rows += _session_cache_put(sid, content_hash, cached)
             derived[sid] = cached
+            if on_fetched is not None:
+                on_fetched(sid, srows)
             to_persist.append(
                 _PersistedSession(
                     session_id=sid,
@@ -1608,6 +1641,116 @@ def _build_move_rows(
         # so an at-or-newer overlay re-verifies on the next pass.
 
     persisted_upserts, l2_write_failed = _upsert_persisted_sessions(db, to_persist)
+
+    if evicted_rows > 0:
+        # Silent thrash reads as "incremental working" while it repeatedly
+        # transfers entries from L2 (or replays on L2 failure); surface it so an
+        # undersized budget is diagnosable. The count is build-local (summed
+        # from each _session_cache_put), so it is precise for this user even
+        # under concurrent rebuilds on other threads.
+        logger.warning(
+            "session-evidence cache evicted %d rows during build for "
+            "user=%s color=%s — _SESSION_CACHE_MAX_ROWS may be undersized",
+            evicted_rows,
+            user_id,
+            player_color,
+        )
+
+    return derived, ReplayCacheStats(
+        build_count=1,
+        probed_sessions=len(expected_hashes),
+        l1_hits=len(expected_hashes) - len(l1_missed),
+        l2_hits=len(persisted),
+        raw_derivations=len(to_persist),
+        persisted_upserts=persisted_upserts,
+        l2_read_failed=l2_read_failed,
+        l2_write_failed=l2_write_failed,
+    )
+
+
+def _fresh_move_row(cm: _CachedMove) -> _MoveRow:
+    """COPY-OUT: a fresh MUTABLE row, with quality computed live from the raw evals."""
+    quality, source = move_quality(
+        eval_cp=cm.eval_cp,
+        best_move_eval_cp=cm.best_move_eval_cp,
+        # Normalize the continuous-quality eval_delta read through the shared cap
+        # (g-no51): historical raw >1000 rows produce a different quality_sum than
+        # the capped value. The _MoveRow below keeps the raw eval_delta (its binary
+        # PASS_THRESHOLD read is cap-independent).
+        eval_delta=centipawn_loss(cm.eval_delta),
+    )
+    return _MoveRow(
+        session_id=cm.session_id,
+        move_number=cm.move_number,
+        color=cm.color,
+        norm_before=cm.norm_before,
+        norm_after=cm.norm_after,
+        fen_before_raw=cm.fen_before_raw,
+        move_san=cm.move_san,
+        uci=cm.uci,
+        eval_delta=cm.eval_delta,
+        quality=quality,
+        quality_source=source,
+        session_ts=cm.session_ts,
+    )
+
+
+def _needs_shared_analysis(cm: _CachedMove, player_color: str) -> bool:
+    """True for a user move that fell back to eval_delta (or has no signal yet), which
+    may be upgradable to a win-chance score from analysis_cache."""
+    return cm.color == player_color and (
+        cm.eval_cp is None or cm.best_move_eval_cp is None
+    )
+
+
+def _side_to_move(fen_before_raw: str) -> str:
+    return "w" if " w " in fen_before_raw else "b"
+
+
+def _build_move_rows(
+    db: Session,
+    user_id: int,
+    player_color: str,
+    overlay: EvidenceOverlay,
+) -> list[_MoveRow]:
+    """Load session moves, phase-tag them, and attach continuous quality.
+
+    Five steps, so an unchanged session is resolved from memory or durable replay
+    storage without fetching authoritative move rows:
+
+    1. PROBE — one grouped statement returns a content digest per eligible
+       session (``_probe_sql(dialect)``).
+    2. L1 RESOLVE — hit the in-process replay cache on that digest. A fully warm
+       build stops here having transferred no replay payload or raw rows.
+    3. L2 RESOLVE — hydrate remaining sessions from strict persisted JSON.
+    4. FETCH + REPLAY — only for sessions that missed both tiers, keyed on a digest of the
+       rows actually fetched (see the torn-read note inline).
+    5. COPY OUT — a fresh mutable ``_MoveRow`` per cached premove, in sorted
+       session order, with quality recomputed live so a QUALITY/TAU version bump
+       honours automatically with no cache invalidation and
+       ``_apply_cache_fallbacks`` can never poison the frozen cached value.
+
+    Sessions with broken continuity are excluded and counted.
+    """
+    # STEP 1 — probe. One grouped statement per (user, color) yields one
+    # fixed-size row per eligible session carrying its folded content digest,
+    # instead of transferring every historical row to hash it here.
+    dialect = db.get_bind().dialect.name
+    probe_rows = db.execute(
+        text(_probe_sql(dialect)),
+        {"user_id": user_id, "player_color": player_color},
+    ).fetchall()
+    if not probe_rows:
+        overlay.replay_cache_stats = ReplayCacheStats(build_count=1)
+        return []
+
+    # STEPS 2-4 — L1, then L2, then replay of only the sessions that missed both.
+    derived, stats = _resolve_sessions(
+        db,
+        user_id,
+        player_color,
+        {str(pr.sid): _expected_hash(pr) for pr in probe_rows},
+    )
 
     opening_moves: list[_MoveRow] = []
     # Candidates needing an analysis_cache lookup: index into opening_moves plus
@@ -1628,73 +1771,25 @@ def _build_move_rows(
         # COPY-OUT: build a fresh MUTABLE _MoveRow per frozen _CachedMove, with
         # quality recomputed live so a QUALITY/TAU bump needs no invalidation.
         for cm in cached.moves:
-            quality, source = move_quality(
-                eval_cp=cm.eval_cp,
-                best_move_eval_cp=cm.best_move_eval_cp,
-                # Normalize the continuous-quality eval_delta read through the shared
-                # cap (g-no51): historical raw >1000 rows produce a different
-                # quality_sum than the capped value. The _MoveRow below keeps the raw
-                # eval_delta (its binary PASS_THRESHOLD read is cap-independent).
-                eval_delta=centipawn_loss(cm.eval_delta),
-            )
-            mr = _MoveRow(
-                session_id=cm.session_id,
-                move_number=cm.move_number,
-                color=cm.color,
-                norm_before=cm.norm_before,
-                norm_after=cm.norm_after,
-                fen_before_raw=cm.fen_before_raw,
-                move_san=cm.move_san,
-                uci=cm.uci,
-                eval_delta=cm.eval_delta,
-                quality=quality,
-                quality_source=source,
-                session_ts=cm.session_ts,
-            )
-            # A user move that fell back to eval_delta (or has no signal yet) may
-            # be upgradable to a win-chance score from analysis_cache.
-            needs_cache = (
-                cm.color == player_color
-                and (cm.eval_cp is None or cm.best_move_eval_cp is None)
-            )
-            if needs_cache:
+            if _needs_shared_analysis(cm, player_color):
                 # ``cm.uci`` replaces a per-build _uci_from_san re-parse. The old
                 # code skipped the candidate when that returned None; the cached
                 # uci is always present (the replay proved the SAN legal), so this
                 # branch no longer has an unreachable skip.
-                stm = "w" if " w " in cm.fen_before_raw else "b"
                 cache_candidates.append(
-                    (len(opening_moves), cm.fen_before_raw, cm.uci, stm)
+                    (
+                        len(opening_moves),
+                        cm.fen_before_raw,
+                        cm.uci,
+                        _side_to_move(cm.fen_before_raw),
+                    )
                 )
-            opening_moves.append(mr)
-
-    if evicted_rows > 0:
-        # Silent thrash reads as "incremental working" while it repeatedly
-        # transfers entries from L2 (or replays on L2 failure); surface it so an
-        # undersized budget is diagnosable. The count is build-local (summed
-        # from each _session_cache_put), so it is precise for this user even
-        # under concurrent rebuilds on other threads.
-        logger.warning(
-            "session-evidence cache evicted %d rows during build for "
-            "user=%s color=%s — _SESSION_CACHE_MAX_ROWS may be undersized",
-            evicted_rows,
-            user_id,
-            player_color,
-        )
+            opening_moves.append(_fresh_move_row(cm))
 
     overlay.shared_scope = _apply_cache_fallbacks(
         db, user_id, opening_moves, cache_candidates
     )
-    overlay.replay_cache_stats = ReplayCacheStats(
-        build_count=1,
-        probed_sessions=len(probe_rows),
-        l1_hits=len(probe_rows) - len(l1_missed),
-        l2_hits=len(persisted),
-        raw_derivations=len(to_persist),
-        persisted_upserts=persisted_upserts,
-        l2_read_failed=l2_read_failed,
-        l2_write_failed=l2_write_failed,
-    )
+    overlay.replay_cache_stats = stats
     return opening_moves
 
 
@@ -1821,6 +1916,13 @@ def _collect_session_moves(
     moves = _build_move_rows(db, user_id, player_color, overlay)
 
     _apply_session_move_rows(graph, overlay, moves, player_color)
+
+
+# Fills an empty overlay's session-move evidence. ``app.opening_history`` supplies the
+# in-memory alternative to ``_collect_session_moves``; both must produce equal evidence.
+SessionMoveCollector = Callable[
+    [Session, int, str, OpeningGraph, EvidenceOverlay], None
+]
 
 
 def _apply_session_move_rows(
@@ -2057,10 +2159,15 @@ def overlay_evidence(
     user_id: int,
     player_color: str,
     graph: OpeningGraph,
+    *,
+    collect_moves: SessionMoveCollector | None = None,
 ) -> EvidenceOverlay:
-    """Build an evidence overlay for one (user, color) pair on the opening graph."""
+    """Build an evidence overlay for one (user, color) pair on the opening graph.
+
+    A full rebuild from the database unless ``collect_moves`` is given.
+    """
     overlay = EvidenceOverlay(user_id=user_id, player_color=player_color)
-    _collect_session_moves(db, user_id, player_color, graph, overlay)
+    (collect_moves or _collect_session_moves)(db, user_id, player_color, graph, overlay)
     _collect_ghost_targets(db, user_id, player_color, graph, overlay)
     _collect_reviews(db, user_id, player_color, graph, overlay)
     return overlay
@@ -2075,6 +2182,7 @@ def overlay_evidence_with_active_prefix(
     *,
     through_ply: int,
     session_ts: datetime | str | None,
+    collect_moves: SessionMoveCollector | None = None,
 ) -> EvidenceOverlay | None:
     """Build historical evidence plus one ephemeral active prefix.
 
@@ -2088,7 +2196,7 @@ def overlay_evidence_with_active_prefix(
     """
 
     overlay = EvidenceOverlay(user_id=user_id, player_color=player_color)
-    _collect_session_moves(db, user_id, player_color, graph, overlay)
+    (collect_moves or _collect_session_moves)(db, user_id, player_color, graph, overlay)
     if not add_active_prefix_evidence(
         db,
         user_id,

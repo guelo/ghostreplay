@@ -62,6 +62,9 @@ That first build populates process L1, so the later `opening_scores_recomputed`
 event will truthfully report L1 hits and cannot, by itself, verify restart-time
 L2 hydration. The `opening_score_delta_lane_run` completion log therefore emits
 the same eight `replay_cache_*` fields for the delta lane's own overlay boundary.
+The lane keeps a combined history in memory, so its `replay_cache_l1_hits` also counts
+games that history already held. After a restart the background warm-up
+(`opening_history_warm`) usually does the L2 hydration before either of them.
 
 For a cold-process terminal-flow verification, read the records in execution
 order for the same user/color. Apply the restart signature to the delta-lane

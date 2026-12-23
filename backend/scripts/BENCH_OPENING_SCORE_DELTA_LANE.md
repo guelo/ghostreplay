@@ -134,8 +134,8 @@ satisfy the integrated evaluator's homogeneity check.
 
 The harness selects the heaviest `(user_id, player_color)` in the restored copy
 that has both a supported normal terminal and a supported drill terminal with a
-played registered opening. It warms the Phase-1 evidence replay cache before
-warm measurements.
+played registered opening. It warms the Phase-1 evidence replay cache and the
+lane's in-memory history before warm measurements.
 
 It reports:
 
@@ -145,7 +145,7 @@ It reports:
 - overlap with the real asynchronous baseline job on its epoch-drift scoped
   digest branch;
 - process-cold normal and drill visibility after clearing the evidence replay
-  cache.
+  cache and the in-memory history.
 
 The primary boundary starts immediately after the synthetic terminal
 freshness-counter transaction is durable and ends on the first poll read that
@@ -177,6 +177,26 @@ Both runs passed both `<3000 ms` gates. The final verification's idle p95 was
 was `574.358 ms`, so the measured result does not justify adding a baseline
 defer/retry state machine. Process-cold visibility was approximately 12.9
 seconds for each mode and remains outside the warm gate, as designed.
+
+## In-memory history (2026-12-22, g-6qwoj)
+
+A disposable copy of September production data, PostgreSQL 18, on a machine that was
+also running other work. "Off" is `OPENING_SCORE_HISTORY_ENABLED=false`, same code. All
+four runs passed the `<3000 ms` gates. Median end to end, normal / drill:
+
+| Cell | Format | History on | History off |
+|---|---|---|---|
+| idle | current | 432 / 327 ms | 816 / 640 ms |
+| idle | legacy | 480 / 393 ms | 706 / 661 ms |
+| whole-graph contention | current | 1596 / 1611 ms | 1738 / 1770 ms |
+| whole-graph contention | legacy | 1543 / 1584 ms | 1619 / 1672 ms |
+| process cold | current | 1117 / 1201 ms | 927 / 1010 ms |
+| process cold | legacy | 1145 / 1074 ms | 1007 / 912 ms |
+
+Repetitions: 3 idle; 10 (on) and 5 (off) under contention; 1 process-cold. Under
+contention the history saves loading time, but most of the wait is the recompute using
+the same CPU. The harness advances the counter without adding a game, so these runs
+include no changed game. Worst contention p95 with the history on was 2106 ms.
 
 ## Integrated qualification run (2026-09-23)
 

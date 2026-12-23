@@ -40,6 +40,7 @@ from app.opening_cache import bump_evidence_seq
 from app.opening_densify import routing_view
 from app.opening_evidence import session_is_evidence_eligible
 from app.opening_graph import get_opening_graph
+from app.opening_history_worker import enqueue_history_warm
 from app.opening_roots import derive_family, get_opening_roots
 from app.opening_score_delta import (
     OpeningScoreDeltaItem,
@@ -592,6 +593,9 @@ def start_drill(
     # the game-start path. The worker fills it only when a batch is proven to
     # represent the durable start watermark; otherwise it stays NULL. Best-effort.
     enqueue_baseline_snapshot(session.id, user.user_id, request.player_color.value)
+    # Load this colour's opening history now, if this process has not yet, so the score
+    # at the end does not wait for it (g-6qwoj). Best-effort, off the request thread.
+    enqueue_history_warm(user.user_id, request.player_color.value)
     contract = _contract(session)
     capture(
         str(user.user_id),

@@ -3495,6 +3495,10 @@ class TestScorerSourceDigest:
             "backend/app/opening_cache.py",
             "backend/app/opening_evidence.py",
             "backend/app/opening_graph.py",
+            # g-6qwoj: the scoped lane's in-memory history, and the worker the recompute
+            # hands its overlay to for checking.
+            "backend/app/opening_history.py",
+            "backend/app/opening_history_worker.py",
             "backend/app/opening_quality.py",
             "backend/app/opening_rootcalc.py",
             "backend/app/opening_roots.py",

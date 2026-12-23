@@ -80,9 +80,11 @@ from app.opening_score_storage import (
 )
 from app.opening_evidence import (
     EvidenceOverlay,
+    HistoryReport,
     OverlaySharedScope,
     ReplayCacheStats,
     SharedScopeSnapshot,
+    history_telemetry,
     overlay_evidence,
     overlay_evidence_with_active_prefix,
     replay_cache_telemetry,
@@ -91,6 +93,7 @@ from app.opening_evidence import (
     shared_scope_snapshot,
 )
 from app.opening_graph import get_opening_graph
+from app.opening_history import collect_session_moves_from_history
 from app.opening_rootcalc import (
     RootCalcConfig,
     SYNTHETIC_INITIAL_FEN,
@@ -1883,6 +1886,17 @@ def publish_scoped_opening_score_deltas(
     stage_ms: dict[str, float] = {}
     sessions: list[_ScopedDeltaCandidate] = []
     replay_cache_stats = ReplayCacheStats()
+    history_report: HistoryReport | None = None
+
+    def note_overlay(overlay: EvidenceOverlay) -> None:
+        nonlocal replay_cache_stats, history_report
+        replay_cache_stats = replay_cache_stats.merged(overlay.replay_cache_stats)
+        if overlay.history_report is not None:
+            history_report = (
+                overlay.history_report
+                if history_report is None
+                else history_report.merged(overlay.history_report)
+            )
 
     def finish(outcome: str, published: int = 0) -> int:
         # Every exit leaves the lane-owned Session in the same clean state.
@@ -1901,6 +1915,7 @@ def publish_scoped_opening_score_deltas(
             "total_ms": total_ms,
         }
         report.update(replay_cache_telemetry(replay_cache_stats))
+        report.update(history_telemetry(history_report))
         if on_complete is not None:
             try:
                 on_complete(report)
@@ -2045,8 +2060,14 @@ def publish_scoped_opening_score_deltas(
     overlay_started = time.perf_counter()
     overlay_inputs: list[tuple[EvidenceOverlay, tuple[_ScopedDeltaCandidate, ...]]] = []
     if terminal_candidates:
-        overlay = overlay_evidence(db, user_id, player_color, graph)
-        replay_cache_stats = replay_cache_stats.merged(overlay.replay_cache_stats)
+        overlay = overlay_evidence(
+            db,
+            user_id,
+            player_color,
+            graph,
+            collect_moves=collect_session_moves_from_history,
+        )
+        note_overlay(overlay)
         overlay_inputs.append((overlay, terminal_candidates))
     for candidate in boundary_candidates:
         overlay = overlay_evidence_with_active_prefix(
@@ -2057,10 +2078,11 @@ def publish_scoped_opening_score_deltas(
             list(candidate.active_rows),
             through_ply=candidate.opening_middle_ply or 0,
             session_ts=candidate.session_ts,
+            collect_moves=collect_session_moves_from_history,
         )
         if overlay is None:
             continue
-        replay_cache_stats = replay_cache_stats.merged(overlay.replay_cache_stats)
+        note_overlay(overlay)
         overlay_inputs.append((overlay, (candidate,)))
     stage_ms["overlay"] = round(
         (time.perf_counter() - overlay_started) * 1000.0, 3

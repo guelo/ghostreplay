@@ -312,7 +312,7 @@ def test_snapshot_covers_every_overlay_field():
         "shared_scope",
     }
     identity = {"user_id", "player_color"}
-    diagnostics = {"replay_cache_stats"}
+    diagnostics = {"replay_cache_stats", "history_report"}
     actual = {f.name for f in dataclasses.fields(EvidenceOverlay)}
     assert actual == compared | identity | diagnostics, (
         "EvidenceOverlay gained/lost a field — update bench.snapshot() and "

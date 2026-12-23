@@ -248,6 +248,11 @@ class OpeningScoreDeltaLane:
         with self._lock:
             return key in self._pending or key in self._inflight
 
+    def has_work(self) -> bool:
+        """Whether any player's scores are queued or being computed."""
+        with self._lock:
+            return bool(self._pending or self._inflight)
+
     def is_inflight(self, user_id: int, player_color: str) -> bool:
         key: Key = (user_id, player_color)
         with self._lock:
@@ -533,7 +538,10 @@ class OpeningScoreDeltaLane:
             "replay_cache_raw_derivations=%s "
             "replay_cache_persisted_upserts=%s "
             "replay_cache_l2_read_failed=%s "
-            "replay_cache_l2_write_failed=%s",
+            "replay_cache_l2_write_failed=%s "
+            "history_mode=%s history_changed_games=%s history_removed_games=%s "
+            "history_wait_ms=%s history_check_ms=%s history_load_ms=%s "
+            "history_analysis_ms=%s history_totals_ms=%s history_assemble_ms=%s",
             outcome,
             user_id,
             player_color,
@@ -563,6 +571,15 @@ class OpeningScoreDeltaLane:
             phase.get("replay_cache_persisted_upserts", 0),
             phase.get("replay_cache_l2_read_failed", False),
             phase.get("replay_cache_l2_write_failed", False),
+            phase.get("history_mode", "none"),
+            phase.get("history_changed_games", 0),
+            phase.get("history_removed_games", 0),
+            phase.get("history_wait_ms", 0.0),
+            phase.get("history_check_ms", 0.0),
+            phase.get("history_load_ms", 0.0),
+            phase.get("history_analysis_ms", 0.0),
+            phase.get("history_totals_ms", 0.0),
+            phase.get("history_assemble_ms", 0.0),
         )
 
     def _requeue_failed_locked(

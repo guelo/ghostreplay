@@ -33,6 +33,7 @@ from app.maia3_client import (
 from app.opening_baseline_scheduler import get_baseline_scheduler
 from app.opening_cache import default_storage_format
 from app.opening_prewarm import start_prewarm
+from app.opening_history_worker import get_history_worker
 from app.opening_score_delta_lane import get_delta_lane
 from app.opening_score_scheduler import get_scheduler
 from app.opponent_target_facts import target_source
@@ -161,6 +162,14 @@ async def lifespan(app: FastAPI):
             get_baseline_scheduler().shutdown(drain=True)
         except Exception:
             logging.getLogger(__name__).exception("opening baseline scheduler shutdown failed")
+        # The history worker starts itself on first use and only reads. Its queued jobs
+        # are worthless to an exiting process, so drop them and wait for a running one:
+        # it must be off the engine before engine.dispose(). A recompute drained below
+        # finds the worker latched shut and skips its check.
+        try:
+            get_history_worker().shutdown()
+        except Exception:
+            logging.getLogger(__name__).exception("opening history worker shutdown failed")
         # SHUTDOWN ORDER IS LOAD-BEARING. Drain the evidence scheduler before the
         # opening scheduler: its drain runs _run_session_move_evidence_side_effects,
         # whose last step calls request_recompute(...) on the OPENING scheduler. That

@@ -37,6 +37,7 @@ from app.opening_evidence import (
     reset_session_evidence_cache,
 )
 from app.opening_graph import get_opening_graph
+from app.opening_history import get_history_store
 from app.opening_roots import get_opening_roots, played_opening_chain
 from app.opening_score_delta import (
     _session_played_fens,
@@ -402,8 +403,10 @@ def test_restored_dump_terminal_lane_p95_under_whole_graph_contention(monkeypatc
             mode: _terminal_session_id(db, user_id, color, mode)
             for mode in ("normal", "drill")
         }
-        # Warm the graph/roots and Phase-1 replay cache before timing warm cells.
+        # Warm the graph/roots, the Phase-1 replay cache and the lane's in-memory
+        # history before timing warm cells, as starting a game does in production.
         overlay_evidence(db, user_id, color, get_opening_graph())
+        get_history_store().warm(db, user_id, color, get_opening_graph())
         db.rollback()
 
     storage_format = _storage_format()

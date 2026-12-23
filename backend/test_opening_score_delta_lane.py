@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from app.opening_evidence import HistoryReport, history_telemetry
 from app.opening_score_delta import (
     ScopedDeltaRequest,
     is_scoped_delta_request_current,
@@ -356,6 +357,24 @@ def test_new_generation_supersedes_a_delayed_retry_and_runs_now():
     assert lane._pending == {}
 
 
+def test_completion_log_carries_how_the_history_was_built(caplog):
+    history = history_telemetry(HistoryReport("warm", changed_games=1, check_ms=74.5))
+    report = {"outcome": "published", "stage_ms": {}, "total_ms": 1.0, **history}
+
+    def publish(db, user_id, player_color, requests, *, on_complete):
+        on_complete(report)
+        return 1
+
+    lane, _ = _make_lane(_FakeClock(), publish)
+    lane.enqueue(1, "white", uuid.uuid4())
+    with caplog.at_level(logging.INFO, logger="app.opening_score_delta_lane"):
+        lane.run_due()
+
+    # Every field the report has must be in the line, so neither can drift.
+    for name, value in history.items():
+        assert f"{name}={value}" in caplog.text
+
+
 def test_failure_rolls_back_closes_and_exhausts_bounded_retries(caplog):
     clock = _FakeClock()
 
@@ -472,8 +491,10 @@ def test_inflight_probe_counts_running_not_merely_pending():
         return 0
 
     lane, _ = _make_lane(time.monotonic, publish)
+    assert lane.has_work() is False
     lane.enqueue(1, "white", uuid.uuid4())
     lane.enqueue(2, "black", uuid.uuid4())
+    assert lane.has_work() is True
     assert lane.is_scheduled(1, "white") is True
     assert lane.is_inflight(1, "white") is False
 
@@ -489,6 +510,7 @@ def test_inflight_probe_counts_running_not_merely_pending():
     worker.join(timeout=5.0)
     assert lane.is_scheduled(1, "white") is False
     assert lane.is_scheduled(2, "black") is False
+    assert lane.has_work() is False
 
 
 def test_start_failure_is_swallowed_and_pending_work_remains(caplog):

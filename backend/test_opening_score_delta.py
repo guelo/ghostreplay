@@ -42,6 +42,7 @@ from app.opening_cache import (
     current_evidence_seq,
     opening_score_inputs_fingerprint,
 )
+from app.opening_history import get_history_store
 from app.opening_graph import (
     OpeningGraph,
     OpeningGraphNode,
@@ -1645,6 +1646,39 @@ def test_scoped_completion_reports_incremental_raw_fallback(db_session):
         "replay_cache_l2_read_failed": False,
         "replay_cache_l2_write_failed": False,
     }
+
+
+def test_scoped_publication_is_the_same_with_and_without_the_held_history(db_session):
+    """The lane scores from the in-memory history; the off switch must not change a
+    score, and a second run must report that it loaded only the new game."""
+    graph = _ruy_graph()
+    roots = _ruy_roots()
+    first = _make_session(db_session, baseline=_baseline_json({}))
+    _insert_scoped_evidence(db_session, first.id)
+
+    fixed_clock = Mock(wraps=datetime)
+    fixed_clock.now.return_value = datetime(2026, 3, 2, tzinfo=timezone.utc)
+    with (
+        _patched_delta_registry(graph, roots),
+        patch("app.opening_score_delta.datetime", fixed_clock),
+    ):
+        cold = _publish_scoped_report(db_session, first.id)
+        second = _make_session(
+            db_session,
+            baseline=_baseline_json({}),
+            started_at=datetime(2026, 3, 1, 12, tzinfo=timezone.utc),
+        )
+        _insert_scoped_evidence(db_session, second.id)
+        warm = _publish_scoped_report(db_session, second.id)
+        held_scores = dict(_current_scoped_delta(second.id).scored_roots)
+        with patch.object(get_history_store(), "enabled", False):
+            bypassed = _publish_scoped_report(db_session, second.id)
+            rebuilt_scores = dict(_current_scoped_delta(second.id).scored_roots)
+
+    assert held_scores and held_scores == rebuilt_scores
+    assert (cold["history_mode"], cold["history_changed_games"]) == ("cold", 1)
+    assert (warm["history_mode"], warm["history_changed_games"]) == ("warm", 1)
+    assert bypassed["history_mode"] == "bypassed"
 
 
 def test_scoped_completion_reports_l2_adapter_failures(db_session):

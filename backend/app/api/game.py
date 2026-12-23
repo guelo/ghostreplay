@@ -48,6 +48,7 @@ from app.opening_cache import bump_evidence_seq
 from app.opening_densify import routing_view
 from app.opening_evidence import session_is_evidence_eligible
 from app.opening_graph import get_opening_graph
+from app.opening_history_worker import enqueue_history_warm
 from app.opening_score_delta import (
     OpeningScoreDeltaItem,
     capture_baseline_watermark,
@@ -824,6 +825,9 @@ def start_game(
     # start watermark above; otherwise it stays NULL. Best-effort: an enqueue
     # failure must not regress /start from 201.
     enqueue_baseline_snapshot(session.id, user.user_id, request.player_color.value)
+    # Load this colour's opening history now, if this process has not yet, so the score
+    # at the end does not wait for it (g-6qwoj). Best-effort, off the request thread.
+    enqueue_history_warm(user.user_id, request.player_color.value)
 
     capture(
         str(user.user_id),

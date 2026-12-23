@@ -955,6 +955,22 @@ def _no_op_baseline_enqueue():
         yield game_stub, drills_stub
 
 
+@pytest.fixture(autouse=True)
+def _no_op_history_worker():
+    """Keep the opening-history worker's real daemon out of tests (g-6qwoj).
+
+    Same hazard as the baseline scheduler above: the singleton is bound to the real
+    ``SessionLocal``. The /start handlers hold bound aliases; the recompute imports its
+    facade lazily, so that one is patched at its source.
+    """
+    with patch("app.api.game.enqueue_history_warm") as game_stub, patch(
+        "app.api.drills.enqueue_history_warm"
+    ) as drills_stub, patch(
+        "app.opening_history_worker.enqueue_history_check"
+    ) as check_stub:
+        yield game_stub, drills_stub, check_stub
+
+
 def stop_scheduler_daemon(singleton) -> bool:
     """Stop ``singleton``'s worker if it is running, and leave it REUSABLE either way.
 
@@ -996,7 +1012,7 @@ def stop_scheduler_daemon(singleton) -> bool:
 def _stop_leaked_scheduler_daemons():
     """Stop any REAL scheduler singleton a test started, at that test's boundary.
 
-    The four module singletons default their ``session_factory`` to ``SessionLocal``,
+    The module singletons default their ``session_factory`` to ``SessionLocal``,
     i.e. ``DATABASE_URL`` — which in CI is the SHARED PostgreSQL test database, the
     same one ``pg_client`` truncates between tests. A singleton started once is a
     daemon thread for the REST OF THE PROCESS: it opens its own connections, holds its
@@ -1021,12 +1037,14 @@ def _stop_leaked_scheduler_daemons():
     """
     yield
     from app.opening_baseline_scheduler import _scheduler as baseline_singleton
+    from app.opening_history_worker import _worker as history_singleton
     from app.opening_score_delta_lane import _lane as delta_singleton
     from app.opening_score_scheduler import _scheduler as score_singleton
     from app.session_evidence_scheduler import _scheduler as evidence_singleton
 
     for singleton in (
         baseline_singleton,
+        history_singleton,
         delta_singleton,
         score_singleton,
         evidence_singleton,
@@ -1041,7 +1059,8 @@ def _reset_session_evidence_cache():
     The cache is a module-level in-process LRU keyed by session_id; without a
     reset, a session created in one test could serve a stale replay product to
     another, and the instrumented ``reconstruct_board_sequence`` call counts the
-    incremental-replay tests assert on would leak across tests.
+    incremental-replay tests assert on would leak across tests. The same call drops
+    the in-memory opening histories (g-6qwoj).
     """
     from app.opening_evidence import reset_session_evidence_cache
 

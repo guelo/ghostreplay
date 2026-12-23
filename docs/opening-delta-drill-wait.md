@@ -110,6 +110,39 @@ recovery line. The poll line carries no digest, token, FEN, opening key or
 score. Report any log-derived number through
 [`railway-log-query-completeness.md`](./railway-log-query-completeness.md).
 
+### What the lane loads
+
+The lane scores from a history held in memory (`backend/app/opening_history.py`), so
+an ordinary run loads one new game instead of rebuilding every past game.
+`opening_score_delta_lane_run` says how that went:
+
+| Field | Meaning |
+|---|---|
+| `history_mode` | `warm` (updated in memory), `cold` (loaded by this run), `bypassed` (switched off), `fault` (failed, so this run rebuilt from the database). A run that builds more than once reports the worst of them, in this order |
+| `history_changed_games`, `history_removed_games` | Games loaded or dropped. Normally 1 and 0 |
+| `history_wait_ms` | Time spent waiting for another load of the same history |
+| `history_check_ms` | The query that finds changed games. It covers every game on every run |
+| `history_load_ms`, `history_analysis_ms`, `history_totals_ms`, `history_assemble_ms` | Loading changed games, shared-analysis lookups, re-adding affected positions, building the result |
+
+These are parts of `overlay_ms`, which also covers ghost targets and reviews.
+
+A process starts with nothing in memory. Starting a game or drill loads that colour's
+history in the background and logs `opening_history_warm … total_ms=…`. A `cold` lane run
+means that did not happen in time.
+
+After each whole-graph recompute, which still reads everything from the database, a
+background job compares the two and logs `opening_history_check outcome=…`:
+
+| Outcome | Meaning |
+|---|---|
+| `match` | Identical evidence |
+| `mismatch` | Different evidence, confirmed by building both again. Logged as an ERROR. That player and colour use full rebuilds until the process restarts. `fields` names what differed |
+| `mismatch_unconfirmed` | Different at first, identical when built again: something changed the evidence without moving a counter |
+| `skipped_absent`, `skipped_busy`, `skipped_drift` | Nothing in memory, the lane has scores to compute for any player, or new evidence since the recompute read it. `fields` is filled in if a difference was seen but could not be confirmed |
+
+To turn the held history off, set `OPENING_SCORE_HISTORY_ENABLED=false` and restart.
+Scores do not change; the lane goes back to a full rebuild per run.
+
 ## Example PostHog queries
 
 Use a deployment-bounded date range for every query. Client capture can be

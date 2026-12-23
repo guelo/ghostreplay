@@ -1832,6 +1832,30 @@ def _emit_opening_scores_recomputed(
     capture(str(user_id), "opening_scores_recomputed", properties)
 
 
+def _offer_history_check(
+    user_id: int,
+    player_color: PlayerColor,
+    overlay: EvidenceOverlay,
+    freshness: FreshnessSnapshot,
+) -> None:
+    """Let the in-memory opening history be compared with this full rebuild (g-6qwoj).
+
+    Hands the finished overlay to a background worker and returns. The scoped lane scores
+    from ``app.opening_history``; this recompute reads everything from the database, so it
+    is the independent answer to compare with.
+    """
+    # Function-local import: opening_history_worker imports THIS module at load.
+    from app.opening_history_worker import enqueue_history_check
+
+    enqueue_history_check(
+        user_id,
+        player_color,
+        overlay,
+        evidence_seq=freshness.evidence_seq,
+        cache_epoch=freshness.cache_epoch,
+    )
+
+
 def recompute_opening_scores_if_needed(
     db: Session,
     user_id: int,
@@ -1921,6 +1945,7 @@ def recompute_opening_scores_if_needed(
             replay_cache_stats=overlay.replay_cache_stats,
             row_isolation=isolation_summary,
         )
+        _offer_history_check(user_id, player_color, overlay, freshness)
         return OpeningScoreRecomputeResult(
             disposition=RecomputeDisposition.REBUILT,
             batch=BatchView.from_batch(result),
@@ -2010,6 +2035,7 @@ def recompute_opening_scores_if_needed(
         replay_cache_stats=overlay.replay_cache_stats,
         row_isolation=isolation_summary,
     )
+    _offer_history_check(user_id, player_color, overlay, freshness)
     return OpeningScoreRecomputeResult(
         disposition=RecomputeDisposition.REBUILT,
         batch=BatchView.from_batch(result),
