@@ -2,7 +2,7 @@
 """Historical opening-score v2 calibration tooling and synthetic regression.
 
 The report and release-selection paths preserve the evidence used to develop v2,
-but are not authority for the explicit sm-v2-6 product semantics. The
+but are not authority for the explicit sm-v2-7 product semantics. The
 ``cutoff-readiness`` mode writes a private, non-authoritative population-readiness
 assessment, and ``emit-user14-fixture`` regenerates the shared synthetic regression
 without reading a database.
@@ -749,12 +749,12 @@ INHERITED_BRANCH_SHARE = RootCalcConfig.gamma / (1.0 + RootCalcConfig.gamma)
 class GridCell:
     """One point of the readiness-fold calibration grid.
 
-    Twelve behavioral axes. The two existing positional fields (lcb_z, coverage_fold)
+    Thirteen behavioral axes. The two existing positional fields (lcb_z, coverage_fold)
     stay first so every current 2-arg ``GridCell(lcb_z, coverage_fold)`` call keeps
-    compiling; the ten additions default to their identity values, so a bare 2-arg
+    compiling; the eleven additions default to their identity values, so a bare 2-arg
     cell is a no-fold cell (threshold=1, p=0, keep, sums, charge, step).
     ``__post_init__`` canonicalizes the INERT axes — report_fold_scope (inert when
-    report_fold_p == 0), branch_share (inert under branch_norm == "sums") and the
+    report_fold_p == 0), report_fold_visit_k (likewise), branch_share (inert under branch_norm == "sums") and the
     frontier axes wherever nothing reads them — so GridCell's native
     ``eq``/``hash`` IS the behavioral key: ``set[GridCell]`` dedupe and
     ``dict[GridCell, PairScore]`` scoring maps collapse behaviorally-equal cells with
@@ -775,14 +775,18 @@ class GridCell:
     frontier_unprepared_credit: float | None = None
     readiness_ramp: str = "step"
     readiness_ramp_k: float | None = None
+    report_fold_visit_k: float | None = None
 
     def __post_init__(self) -> None:
         # Inert-axis canonicalization: with no report fold (p == 0) the scope selects
-        # nothing, so force it to the single canonical sentinel "all". This makes the
+        # nothing and no visit credit is read, so force the scope to the single canonical
+        # sentinel "all" and the visit scale to None. This makes the
         # native eq/hash the behavioral key AND makes .config reflect the canonical
         # scope, so no scoring map can key on a raw (behaviorally-inert) scope literal.
         if self.report_fold_p == 0.0 and self.report_fold_scope != "all":
             object.__setattr__(self, "report_fold_scope", "all")
+        if self.report_fold_p == 0.0:
+            object.__setattr__(self, "report_fold_visit_k", None)
         # The SAME rule for branch_share (g-branch-ratio-norm), at the cell boundary:
         #   - under "sums" the score channel reads gamma and never the share, so an
         #     explicit share is inert and collapses to None. RootCalcConfig REJECTS
@@ -827,6 +831,7 @@ class GridCell:
             frontier_unprepared_credit=self.frontier_unprepared_credit,
             readiness_ramp=self.readiness_ramp,
             readiness_ramp_k=self.readiness_ramp_k,
+            report_fold_visit_k=self.report_fold_visit_k,
         )
 
     @property
@@ -879,10 +884,10 @@ ORIGINAL_CELL = GridCell(
 
 
 def _cell_axes(cell: GridCell) -> dict[str, object]:
-    """The TWELVE behavioral axes as JSON primitives (never a raw GridCell).
+    """The THIRTEEN behavioral axes as JSON primitives (never a raw GridCell).
 
     The single module-level helper both the cohort grid report rows and the diagnostic
-    CellRows use, so every serialized row identifies its cell by all twelve axes and no
+    CellRows use, so every serialized row identifies its cell by all thirteen axes and no
     two swept cells collide. Reports are emitted via ``json.dumps(..., default=str)``,
     under which a raw GridCell would serialize as its dataclass repr STRING and hide
     the axes; ``_cell_axes`` makes the axes survive that (``default=str`` becomes only
@@ -901,6 +906,7 @@ def _cell_axes(cell: GridCell) -> dict[str, object]:
         "frontier_unprepared_credit": cell.frontier_unprepared_credit,
         "readiness_ramp": cell.readiness_ramp,
         "readiness_ramp_k": cell.readiness_ramp_k,
+        "report_fold_visit_k": cell.report_fold_visit_k,
     }
 
 
@@ -930,7 +936,7 @@ def _cfg_fp(cell_or_config: "GridCell | RootCalcConfig") -> str:
 # demo — matching the anchor-first cells order) and sort + dedupe every merged tuple by
 # it at the ONE point roles_by_cell is built, so every downstream read is already
 # stable. An unknown label raises KeyError (fail-closed, like grade_rank).
-ROLE_ORDER = ("original", "current", "arm1", "arm2", "arm3", "arm4", "b1", "demo")
+ROLE_ORDER = ("original", "current", "arm1", "arm2", "arm3", "arm4", "arm5", "b1", "demo")
 _ROLE_RANK = {role: i for i, role in enumerate(ROLE_ORDER)}
 
 
@@ -1070,7 +1076,7 @@ def arm3_cells(
     does for arms 1 and 2, so the one-axis comparison is taken between the two cells'
     ``named_score_distribution`` rows. ``build_arm_grid`` pins the comparator cell into
     the grid so it is always SCORED, whatever ``--report-fold-grid`` is given. Emitting
-    a per-arm comparator column is flip-time work (g-sm-v2-7-release).
+    a per-arm comparator column is not implemented.
 
     ``_graded_for`` classifies every eligible non-B1 cell as "selection", so this arm
     joins each diagnostic's aggregate ``passed``. That aggregate is rendered in the
@@ -1080,9 +1086,8 @@ def arm3_cells(
     An ``Arm`` is defined by a report-fold p-sweep -- its validator pins role to
     arm1|arm2, ties scope to the role, and requires the cells' p values to BE
     ``REPORT_FOLD_P_GRID`` -- while arm 3 sweeps lambda at a FIXED p. So arm 3 is scored
-    and graded by the grid and the diagnostics, and becomes a selector candidate only at
-    the flip, where ``SM_V2_7_CANDIDATE_CELL`` is re-pinned to the chosen lambda
-    (g-sm-v2-7-release).
+    and graded by the grid and the diagnostics only. The shipped sm-v2-7 cell reaches the
+    selector as its own one-cell arm; see ``SM_V2_7_DEFAULT_CELL``.
     """
     return tuple(
         GridCell(
@@ -1099,17 +1104,26 @@ def arm3_cells(
     )
 
 
-# The sm-v2-7 candidate is the arm-3 member at the chosen lambda — never a free
-# constant. Until the grid picks one it is the inherited-share cell, the only arm-3
-# point that isolates the normalisation from a lambda re-pick.
+# The arm-3 member at the lambda sm-v2-7 ships, the inherited share — never a free
+# constant. It isolates the normalisation: no frontier credit and no ramp. The cell that
+# ships is SM_V2_7_DEFAULT_CELL below.
 SM_V2_7_CANDIDATE_CELL = arm3_cells()[0]
+# The served sm-v2-7 model, spelled out so it keeps its meaning after a later flip.
+SM_V2_7_DEFAULT_CELL = replace(
+    SM_V2_7_CANDIDATE_CELL,
+    frontier_credit="unprepared_charged",
+    frontier_unprepared_credit=0.0,
+    readiness_ramp="sessions",
+    readiness_ramp_k=1.0,
+    report_fold_visit_k=3.0,
+)
 
 
 # ARM-4 — "frontier credit" (g-mix-guard-arm4): the alternatives to charging a position
 # for replies nobody has played, each with and without the readiness ramp because the
 # release turns the ramp on beside whichever one is picked. The credits and the ramp
 # scale are the ones docs/openingscore_final.md tabulates; k is one reference point, not
-# a sweep, and choosing it is g-sm-v2-7-release's.
+# a sweep, and not the k=1 that ships.
 FRONTIER_CREDIT_GRID: tuple[tuple[str, float | None], ...] = (
     ("charge", None),
     ("neutral", None),
@@ -1185,7 +1199,7 @@ def build_arm_grid(p_grid: tuple[float, ...] = REPORT_FOLD_P_GRID) -> ArmGrid:
 
     Emits exactly ``{ORIGINAL_CELL, CURRENT_SM_V2_3_CELL, ARM-1×p_grid, ARM-2×p_grid,
     SM_V2_6_DEFAULT_CELL (ARM-3's comparator; already an ARM-2 cell at the default
-    p_grid), ARM-3×BRANCH_SHARE_GRID, ARM-4, B1}``, deduped by native identity
+    p_grid), ARM-3×BRANCH_SHARE_GRID, ARM-4, SM_V2_7_DEFAULT_CELL (ARM-5), B1}``, deduped by native identity
     (inert-axis canonicalization collapses any accidental p=0 / scope overlap onto an
     anchor), ordered anchors-first. role is
     carried OUTSIDE the cell in ``roles_by_cell``: when one deduped cell earns more than
@@ -1206,6 +1220,7 @@ def build_arm_grid(p_grid: tuple[float, ...] = REPORT_FOLD_P_GRID) -> ArmGrid:
         (SM_V2_6_DEFAULT_CELL, "arm2"),
         *[(cell, "arm3") for cell in arm3_cells()],
         *[(cell, "arm4") for cell in arm4_cells()],
+        (SM_V2_7_DEFAULT_CELL, "arm5"),
         (B1_CELL, "b1"),
     ]
     cells: list[GridCell] = []
@@ -1475,7 +1490,7 @@ def build_cell_report(
     REFERENCE cell (CURRENT_SM_V2_3_CELL) omits deltas — deltas against itself are all
     zero and carry no signal; ORIGINAL_CELL now EMITS deltas like any non-reference
     cell, so its continuity column carries a real delta-vs-current. Each row's cell
-    identity is the full TWELVE-axis ``_cell_axes(cell)`` dict, not a flat two-field pair
+    identity is the full THIRTEEN-axis ``_cell_axes(cell)`` dict, not a flat two-field pair
     (which would collide across the arm p-cells and B1), plus explicit ``is_original``
     / ``is_reference`` booleans so a consumer can identify each anchor unambiguously.
     """
@@ -3761,6 +3776,7 @@ def _opp_behavior_key(cell: GridCell) -> tuple[object, ...]:
         cell.frontier_unprepared_credit,
         cell.readiness_ramp,
         cell.readiness_ramp_k,
+        cell.report_fold_visit_k if opp_fold_p else None,
     )
 
 
@@ -3779,6 +3795,7 @@ def _user_behavior_key(cell: GridCell) -> tuple[object, ...]:
         cell.frontier_unprepared_credit,
         cell.readiness_ramp,
         cell.readiness_ramp_k,
+        cell.report_fold_visit_k,
     )
 
 
@@ -3865,10 +3882,32 @@ FoldMirrorScenario = tuple[
 ]
 
 
+def _fold_operand(
+    root_fen: str,
+    player_color: str,
+    graph: OpeningGraph,
+    overlay: EvidenceOverlay,
+    roots: OpeningRoots,
+    config: RootCalcConfig,
+    *,
+    as_of: datetime,
+) -> float:
+    """The fraction the report fold raises to ``report_fold_p``, computed apart from it.
+
+    Displayed Coverage unless ``report_fold_visit_k`` ramps the visit credit, when the two
+    differ even with every position saturated.
+    """
+    decay = config.coverage_depth_decay
+    return compute_root_coverage_decay_sweep(
+        root_fen, player_color, graph, overlay, roots, (decay,),
+        visit_k=config.report_fold_visit_k, now=as_of,
+    )[decay]
+
+
 def _user14_cell_operands(
     scenario: User14Scenario, cell: GridCell, *, as_of: datetime
 ) -> dict[str, object]:
-    """The ten User-14 synthetic operands for ONE grid cell, at now=as_of, debug=True.
+    """The twelve User-14 synthetic operands for ONE grid cell, at now=as_of, debug=True.
 
     Extracted so the User-14 diagnostic rows and the release-path DiagnosticCellResult
     (g-p4ih-replay-bind) compute the SAME operands from ONE code path — a divergence
@@ -3900,6 +3939,12 @@ def _user14_cell_operands(
         # compare the two multipliers to each other, and this scenario's two sides do not
         # carry the same coverage — each multiplier is checkable only against ITS OWN.
         "synth_opp_root_coverage_fraction": white_root.coverage / 100.0,
+        "synth_root_fold_coverage_fraction": _fold_operand(
+            root_fen, "black", graph, black_overlay, roots, config, as_of=as_of
+        ),
+        "synth_opp_root_fold_coverage_fraction": _fold_operand(
+            root_fen, "white", graph, white_overlay, roots, config, as_of=as_of
+        ),
         "user_tp_score": black_root.opening_score,
     }
 
@@ -4635,6 +4680,10 @@ class DiagnosticCellResult:
     synth_caro_child_score: float
     synth_root_coverage_fraction: float
     synth_opp_root_coverage_fraction: float
+    # What the report fold reads (see _fold_operand); the displayed Coverage above unless
+    # the cell ramps the visit credit.
+    synth_root_fold_coverage_fraction: float
+    synth_opp_root_fold_coverage_fraction: float
     synth_user_turn_multiplier: float
     synth_opp_turn_multiplier: float
     synth_user_turn_pre_fold_quality: float
@@ -4647,6 +4696,10 @@ class DiagnosticCellResult:
     fold_mirror_user_multiplier: float
     fold_mirror_opp_multiplier: float
     broad_guard_opp_score: float
+    # The broad guard cannot see the traversal axes, so a cell that moves them is only
+    # judged by these two.
+    deep_guard_opp_score: float
+    mix_guard_opp_score: float
     specialist_pre_fold_quality: float
     user_tp_score: float
 
@@ -4686,8 +4739,8 @@ def _diagnostic_cell_result(
     *,
     as_of: datetime,
 ) -> DiagnosticCellResult:
-    """The full raw-gate operand set for ONE cell: the ten User-14 operands, the four
-    turn-symmetry mirror operands, plus the broad-guard NOT-crater operand and the
+    """The full raw-gate operand set for ONE cell: the twelve User-14 operands, the four
+    turn-symmetry mirror operands, plus the three opponent-guard operands and the
     specialist leak operand, all under now=as_of. Both scenarios are built ONCE by the
     caller and passed in — they are frozen fixtures, not per-cell state."""
     ops = _user14_cell_operands(scenario, cell, as_of=as_of)
@@ -4697,6 +4750,10 @@ def _diagnostic_cell_result(
         synth_caro_child_score=float(ops["synth_caro_child_score"]),
         synth_root_coverage_fraction=float(ops["synth_root_coverage_fraction"]),
         synth_opp_root_coverage_fraction=float(ops["synth_opp_root_coverage_fraction"]),
+        synth_root_fold_coverage_fraction=float(ops["synth_root_fold_coverage_fraction"]),
+        synth_opp_root_fold_coverage_fraction=float(
+            ops["synth_opp_root_fold_coverage_fraction"]
+        ),
         synth_user_turn_multiplier=float(ops["synth_user_turn_multiplier"]),
         synth_opp_turn_multiplier=float(ops["synth_opp_turn_multiplier"]),
         synth_user_turn_pre_fold_quality=float(ops["synth_user_turn_pre_fold_quality"]),
@@ -4707,6 +4764,8 @@ def _diagnostic_cell_result(
         fold_mirror_user_multiplier=float(mops["fold_mirror_user_multiplier"]),
         fold_mirror_opp_multiplier=float(mops["fold_mirror_opp_multiplier"]),
         broad_guard_opp_score=float(run_broad_guard_diagnostic(cell, as_of=as_of)),
+        deep_guard_opp_score=float(run_deep_guard_diagnostic(cell, as_of=as_of)),
+        mix_guard_opp_score=float(run_mix_guard_diagnostic(cell, as_of=as_of)),
         specialist_pre_fold_quality=float(run_specialist_diagnostic(cell, as_of=as_of)),
         user_tp_score=float(ops["user_tp_score"]),
     )
@@ -6363,9 +6422,10 @@ MIN_CUTOFF_SUFFICIENCY_CRITERIA_VERSION: int = 1
 # Per-role fold_symmetry_i check count: ARM-1 (two report-stage identities + each User-14
 # multiplier against ITS OWN coverage + the mirror's two pinned coverages + the mirror
 # multiplier equality) = 7; ARM-2 (two identities + user-mult against its own coverage +
-# user-mult<1 + opp-mult==1.0) = 5.
-_ARM_FOLD_CHECK_COUNT: dict[str, int] = {"arm1": 7, "arm2": 5}
-_VALID_CANDIDATE_ROLES: tuple[str, ...] = ("arm1", "arm2")
+# user-mult<1 + opp-mult==1.0) = 5. ARM-5 folds user rows only, like ARM-2.
+_ARM_FOLD_CHECK_COUNT: dict[str, int] = {"arm1": 7, "arm2": 5, "arm5": 5}
+_VALID_CANDIDATE_ROLES: tuple[str, ...] = ("arm1", "arm2", "arm5")
+_CANDIDATE_ROLES_TEXT = "|".join(_VALID_CANDIDATE_ROLES)
 _OP_SYMBOLS: frozenset[str] = frozenset({"<", "<=", ">=", "==", "in"})
 
 
@@ -6544,7 +6604,7 @@ class Arm:
     def __post_init__(self) -> None:
         object.__setattr__(self, "cells", tuple(self.cells))
         if self.role not in _VALID_CANDIDATE_ROLES:
-            raise ValueError(f"Arm role must be arm1|arm2, got {self.role!r}")
+            raise ValueError(f"Arm role must be {_CANDIDATE_ROLES_TEXT}, got {self.role!r}")
         if self.scope not in ("all", "user"):
             raise ValueError(f"Arm scope must be all|user, got {self.scope!r}")
         expected_scope = "all" if self.role == "arm1" else "user"
@@ -6560,7 +6620,10 @@ class Arm:
                     f"Arm {self.role!r}: cell {cell.label!r} report_fold_scope "
                     f"{cell.report_fold_scope!r} != arm scope {self.scope!r}"
                 )
-        if tuple(cell.report_fold_p for cell in self.cells) != REPORT_FOLD_P_GRID:
+        if self.role == "arm5":
+            if self.cells != (SM_V2_7_DEFAULT_CELL,):
+                raise ValueError("Arm 'arm5' must hold SM_V2_7_DEFAULT_CELL and nothing else")
+        elif tuple(cell.report_fold_p for cell in self.cells) != REPORT_FOLD_P_GRID:
             raise ValueError(
                 f"Arm {self.role!r}: swept p-grid "
                 f"{tuple(c.report_fold_p for c in self.cells)} != REPORT_FOLD_P_GRID "
@@ -6575,14 +6638,16 @@ class Arm:
 
 ARM1 = Arm(role="arm1", scope="all", cells=arm1_cells(REPORT_FOLD_P_GRID), fold_symmetry_check_count=7)
 ARM2 = Arm(role="arm2", scope="user", cells=arm2_cells(REPORT_FOLD_P_GRID), fold_symmetry_check_count=5)
+# ARM-5 is the served sm-v2-7 cell on its own: a point, not a sweep.
+ARM5 = Arm(role="arm5", scope="user", cells=(SM_V2_7_DEFAULT_CELL,), fold_symmetry_check_count=5)
 # The pinned release policy. NOT caller-controlled: the arm sequence sets BOTH the
-# enumeration order (ARM-1 preferred; ARM-2 the lazy fallback) AND the required-cell set.
-# ARM-3 (branch_norm/branch_share, g-branch-ratio-norm) is intentionally absent: an Arm
-# is a report-fold p-sweep by construction, and arm 3 sweeps lambda at a fixed p. It is
-# scored and graded through build_arm_grid and the diagnostics; it enters the selector
-# only at the flip. See arm3_cells. ARM-4 (the frontier axes) is absent for the same
-# reason. See arm4_cells.
-RELEASE_ARMS: tuple[Arm, ...] = (ARM1, ARM2)
+# enumeration order (ARM-1 preferred; each later arm a lazy fallback) AND the required-cell
+# set. ARM-5 is last and still always reached: every ARM-1 and ARM-2 cell fails
+# parent_le_child_raw, which reads only the synthetic User-14 scenario, so no cohort can
+# change that. The served cell fails it too, so a run returns no_ship: sm-v2-7 shipped on
+# the user's recorded override (g-sm-v2-7-release, g-user-parent-gap), not on a win here.
+# ARM-3 and ARM-4 are graded in the report only; see arm3_cells and arm4_cells.
+RELEASE_ARMS: tuple[Arm, ...] = (ARM1, ARM2, ARM5)
 
 
 def _required_cells(arms: tuple[Arm, ...]) -> frozenset[GridCell]:
@@ -6599,7 +6664,7 @@ def selector_required_cells() -> tuple[GridCell, ...]:
 
     The reporting grid and the selector's required-cell set are NOT the same thing.
     ``build_arm_grid().cells`` is the REPORTING grid and may carry cells no release arm
-    claims — today ARM-3 and ARM-4, graded in the report but deliberately absent from
+    claims — ARM-3 and ARM-4, graded in the report but deliberately absent from
     ``RELEASE_ARMS``. ``_check_required_cells`` demands EXACT equality with
     ``_required_cells(RELEASE_ARMS)``, so a producer that scores the grid instead makes
     select-candidates refuse every artifact with a binding error (exit 4). Both producers
@@ -6655,7 +6720,7 @@ class CandidateResult:
     order_keys: tuple[float, float, float] | None
     # The run's ONE fitness verdict, as an InitVar: it is consumed to re-derive
     # cutoffs_shippable and never stored, so the shared CohortFitness record is not copied
-    # into all eight candidates of the serialized artifact. SelectionResult re-checks every
+    # into every candidate of the serialized artifact. SelectionResult re-checks every
     # candidate against the single stored record, which is what stops a candidate from
     # carrying a fitness verdict of its own.
     cohort_fit: InitVar[bool]
@@ -6664,7 +6729,7 @@ class CandidateResult:
         object.__setattr__(self, "raw_gates", tuple(self.raw_gates))
         object.__setattr__(self, "derived_gates", tuple(self.derived_gates))
         if self.role not in _VALID_CANDIDATE_ROLES:
-            raise ValueError(f"CandidateResult role must be arm1|arm2, got {self.role!r}")
+            raise ValueError(f"CandidateResult role must be {_CANDIDATE_ROLES_TEXT}, got {self.role!r}")
         if self.p != self.cell.report_fold_p:
             raise ValueError(
                 f"CandidateResult p={self.p} != cell.report_fold_p={self.cell.report_fold_p}"
@@ -6675,7 +6740,7 @@ class CandidateResult:
         if type(cohort_fit) is not bool:
             raise ValueError(f"CandidateResult {self.role}@{self.p}: cohort_fit must be a bool")
         if not self.evaluated:
-            # Lazy ARM-2: represented HONESTLY as not-reached, never a false rejection. An
+            # Lazy arm: represented HONESTLY as not-reached, never a false rejection. An
             # unreached candidate proves NOTHING about the mechanism, so mechanism_admissible
             # is False here in the sense of "not established" — the summary's `evaluated`
             # flag is what distinguishes it from a candidate that was reached and failed.
@@ -6901,7 +6966,7 @@ class SelectionResult:
 
     def __post_init__(self, cohort: ScoredCalibrationCohort) -> None:
         object.__setattr__(self, "candidates", tuple(self.candidates))
-        # The candidate set is BOTH arms' full sweep — the pinned (role, CELL) multiset,
+        # The candidate set is EVERY arm's full sweep — the pinned (role, CELL) multiset,
         # order-independent (the private arm-swap reorders it but never changes the
         # multiset). Keying on the full GridCell (not just its p) rejects a candidate whose
         # cell was swapped for an unscored look-alike sharing the same role and p.
@@ -6910,7 +6975,7 @@ class SelectionResult:
         )
         if Counter((c.role, c.cell) for c in self.candidates) != expected_candidates:
             raise ValueError(
-                "SelectionResult: candidates are not the pinned (role, cell) sweep of both arms"
+                "SelectionResult: candidates are not the pinned (role, cell) sweep of every arm"
             )
         # cohort_provenance IS the verified input-side record (identity, not a rebuild) —
         # so a forged provenance disagreeing with winner_binding cannot be smuggled in.
@@ -7391,6 +7456,7 @@ def _check_single_clock(inputs: SelectionInputs) -> None:
 
 _DIAGNOSTIC_UNIT_FIELDS = (
     "synth_root_coverage_fraction", "synth_opp_root_coverage_fraction",
+    "synth_root_fold_coverage_fraction", "synth_opp_root_fold_coverage_fraction",
     "synth_user_turn_multiplier", "synth_opp_turn_multiplier",
     "fold_mirror_user_coverage_fraction", "fold_mirror_opp_coverage_fraction",
     "fold_mirror_user_multiplier", "fold_mirror_opp_multiplier",
@@ -7398,7 +7464,8 @@ _DIAGNOSTIC_UNIT_FIELDS = (
 _DIAGNOSTIC_SCORE_FIELDS = (
     "synth_black_root_score", "synth_caro_child_score", "synth_opp_turn_score",
     "synth_user_turn_pre_fold_quality", "synth_opp_turn_pre_fold_quality",
-    "broad_guard_opp_score", "specialist_pre_fold_quality", "user_tp_score",
+    "broad_guard_opp_score", "deep_guard_opp_score", "mix_guard_opp_score",
+    "specialist_pre_fold_quality", "user_tp_score",
 )
 
 
@@ -7465,7 +7532,7 @@ def _coverage_consistent(name: str, scale: str, dcr: DiagnosticCellResult, p: fl
     band. Grade "no better than X" == grade_rank(parent) >= grade_rank(X)."""
     parent_rank = grade_rank(_grade_letter(dcr.synth_black_root_score, cutoffs))
     child_rank = grade_rank(_grade_letter(dcr.synth_caro_child_score, cutoffs))
-    cov_rank = grade_rank(_grade_letter(_coverage_implied_score(dcr.synth_root_coverage_fraction, p), cutoffs))
+    cov_rank = grade_rank(_grade_letter(_coverage_implied_score(dcr.synth_root_fold_coverage_fraction, p), cutoffs))
     c1 = GateCheck(f"{name}_parent_le_child", parent_rank, child_rank, ">=", parent_rank >= child_rank)
     c2 = GateCheck(f"{name}_parent_le_cov", parent_rank, cov_rank - 1, ">=", parent_rank >= cov_rank - 1)
     return GateOutcome(name, scale, c1.passed and c2.passed, (c1, c2), "parent grade consistent with child + coverage")
@@ -7477,8 +7544,9 @@ def _fold_symmetry(dcr: DiagnosticCellResult, arm: Arm, p: float) -> GateOutcome
     opponent 0), so "um == om" there demanded (1/12)**p == 0 and could never pass.
 
       * fold identity in coverage, on the User-14 operands: every report the configured
-        scope folds has a multiplier equal to that side's OWN coverage**p. ARM-1 folds both
-        reports; ARM-2 folds only the user report and pins the opponent multiplier at 1.0.
+        scope folds has a multiplier equal to that side's OWN fold operand**p (its coverage,
+        or the ramped operand when the cell sets report_fold_visit_k). ARM-1 folds both
+        reports; ARM-2 and ARM-5 fold only the user report and pin the opponent multiplier at 1.0.
         The coverage check is satisfiable at unequal coverage and catches a multiplier that
         is folded, but by an amount inconsistent with the coverage this result reports.
       * turn symmetry, on the _fold_mirror_scenario operands: at equal, nonzero, sub-1
@@ -7496,14 +7564,14 @@ def _fold_symmetry(dcr: DiagnosticCellResult, arm: Arm, p: float) -> GateOutcome
         GateCheck("fold_identity_opp", id_opp, FOLD_IDENTITY_TOL, "<=", id_opp <= FOLD_IDENTITY_TOL),
     ]
     um = dcr.synth_user_turn_multiplier
-    res_user = abs(um - dcr.synth_root_coverage_fraction ** p)
+    res_user = abs(um - dcr.synth_root_fold_coverage_fraction ** p)
     checks.append(GateCheck(
         "fold_multiplier_user_cov", res_user, FOLD_IDENTITY_TOL, "<=", res_user <= FOLD_IDENTITY_TOL
     ))
     if arm.role == "arm1":
         # ARM-1 is scope="all": the fold reaches BOTH reports, so each side's multiplier is
         # that side's own coverage**p.
-        res_opp = abs(dcr.synth_opp_turn_multiplier - dcr.synth_opp_root_coverage_fraction ** p)
+        res_opp = abs(dcr.synth_opp_turn_multiplier - dcr.synth_opp_root_fold_coverage_fraction ** p)
         mirror_user_cov = dcr.fold_mirror_user_coverage_fraction
         mirror_opp_cov = dcr.fold_mirror_opp_coverage_fraction
         mum, mom = dcr.fold_mirror_user_multiplier, dcr.fold_mirror_opp_multiplier
@@ -7531,12 +7599,24 @@ def _fold_symmetry(dcr: DiagnosticCellResult, arm: Arm, p: float) -> GateOutcome
 
 
 def _opp_guard(cand: DiagnosticCellResult, ref: DiagnosticCellResult) -> GateOutcome:
-    cand_rank = grade_rank(fixed_band(cand.broad_guard_opp_score))
-    ref_rank = grade_rank(fixed_band(ref.broad_guard_opp_score))
-    raw_drop = ref.broad_guard_opp_score - cand.broad_guard_opp_score
-    c1 = GateCheck("opp_guard_rank", cand_rank, ref_rank + OPP_GUARD_MAX_RANK_DROP, "<=", cand_rank <= ref_rank + OPP_GUARD_MAX_RANK_DROP)
-    c2 = GateCheck("opp_guard_raw", raw_drop, OPP_GUARD_MAX_RAW_DROP_PTS, "<=", raw_drop <= OPP_GUARD_MAX_RAW_DROP_PTS)
-    return GateOutcome("opp_guard", "raw", c1.passed and c2.passed, (c1, c2), "opponent regression guard")
+    """Every graded opponent shape, each against its own reference. The broad guard keeps
+    the unprefixed check names it had when it was the only one."""
+    checks: list[GateCheck] = []
+    for prefix, field in (
+        ("opp_guard", "broad_guard_opp_score"),
+        ("opp_guard_deep", "deep_guard_opp_score"),
+        ("opp_guard_mix", "mix_guard_opp_score"),
+    ):
+        cand_score, ref_score = getattr(cand, field), getattr(ref, field)
+        cand_rank = grade_rank(fixed_band(cand_score))
+        rank_limit = grade_rank(fixed_band(ref_score)) + OPP_GUARD_MAX_RANK_DROP
+        raw_drop = ref_score - cand_score
+        checks.append(GateCheck(f"{prefix}_rank", cand_rank, rank_limit, "<=", cand_rank <= rank_limit))
+        checks.append(GateCheck(
+            f"{prefix}_raw", raw_drop, OPP_GUARD_MAX_RAW_DROP_PTS, "<=",
+            raw_drop <= OPP_GUARD_MAX_RAW_DROP_PTS,
+        ))
+    return GateOutcome("opp_guard", "raw", all(c.passed for c in checks), tuple(checks), "opponent regression guard")
 
 
 def _leak(cand: DiagnosticCellResult, ref: DiagnosticCellResult) -> GateOutcome:
@@ -7755,12 +7835,12 @@ def _select_candidate(inputs: SelectionInputs, arms: tuple[Arm, ...]) -> Selecti
     diagnostics = inputs.diagnostics
     ref = diagnostics.cells[CURRENT_SM_V2_3_CELL]
     # ONE fitness judgement per run, taken before any candidate is evaluated and shared by
-    # all of them: it is a property of the population, and eight per-candidate re-judgements
+    # all of them: it is a property of the population, and per-candidate re-judgements
     # of the same pairs could only ever differ by a bug.
     fitness = _cohort_fitness(quantile_pairs)
 
     results: dict[int, CandidateResult] = {}
-    # Enumerate all (arm, cell) candidates in the pinned order; ARM-1 first, then ARM-2.
+    # Enumerate all (arm, cell) candidates in the pinned arm order.
     enumeration: list[tuple[int, Arm, GridCell]] = []
     idx = 0
     for arm in arms:
@@ -7769,7 +7849,7 @@ def _select_candidate(inputs: SelectionInputs, arms: tuple[Arm, ...]) -> Selecti
             idx += 1
 
     winner: CandidateResult | None = None
-    # ARM-1 (preferred) evaluated first; ARM-2 only if ARM-1 yields zero survivors (lazy).
+    # Each arm is evaluated only if every arm before it yields zero survivors (lazy).
     for arm in arms:
         arm_indices = [(i, c) for (i, a, c) in enumeration if a is arm]
         for i, cell in arm_indices:
@@ -7826,7 +7906,7 @@ def select_candidate(inputs: SelectionInputs) -> SelectionResult:
 
 # The settled repo-relative fixture path, computed from __file__ (NOT the process CWD,
 # so it is stable regardless of where the CLI is invoked). The explicit
-# --emit-user14-fixture mode binds the builder+writer to SM_V2_6_DEFAULT_CELL and
+# --emit-user14-fixture mode binds the builder+writer to SM_V2_7_DEFAULT_CELL and
 # SCORE_MODEL_VERSION; ordinary report/candidate-selection paths never write the checked-in file.
 DEFAULT_USER14_FIXTURE_PATH = (
     Path(__file__).resolve().parents[2]
@@ -7843,7 +7923,7 @@ def build_user14_fixture(
     """Compute the User-14 fixture dict from the synthetic scenario under ``cell``.
 
     Every field is scored from _user14_scenario under the GIVEN cell at now=as_of.
-    ``coverage_implied_score`` is DERIVED from root_coverage_fraction and report_fold_p
+    ``coverage_implied_score`` is DERIVED from root_fold_coverage_fraction and report_fold_p
     (never an independently-typed number). ``config_fingerprint`` routes through the
     cell's .config via _cfg_fp (g-report-cfg-fp owns the router; this only CALLS it).
     """
@@ -7859,9 +7939,11 @@ def build_user14_fixture(
         root_fen, "white", graph, white_overlay, roots, config, now=as_of, debug=True
     )
     root_coverage_fraction = black_root.coverage / 100.0  # coverage is 0-100 PERCENT
-    coverage_implied_score = 100.0 * root_coverage_fraction ** cell.report_fold_p
+    fold_operand = _fold_operand(
+        root_fen, "black", graph, black_overlay, roots, config, as_of=as_of
+    )
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "model_version": model_version,
         "config_fingerprint": _cfg_fp(cell),
         "report_fold_p": cell.report_fold_p,
@@ -7869,7 +7951,8 @@ def build_user14_fixture(
         "caro_child_score": caro_child.opening_score,
         "white_root_score": white_root.opening_score,
         "root_coverage_fraction": root_coverage_fraction,
-        "coverage_implied_score": coverage_implied_score,
+        "root_fold_coverage_fraction": fold_operand,
+        "coverage_implied_score": _coverage_implied_score(fold_operand, cell.report_fold_p),
     }
 
 
@@ -7981,7 +8064,7 @@ def render_text(report: dict[str, object]) -> str:
 
 
 def _cell_label(entry: dict[str, object]) -> str:
-    """Compact twelve-axis label from a report/diagnostic row's nested ``cell`` dict.
+    """Compact thirteen-axis label from a report/diagnostic row's nested ``cell`` dict.
 
     Reads ``entry["cell"]`` (the ``_cell_axes`` primitive dict) so the arm p-cells and
     the arm-3 and arm-4 cells that share lcb_z/coverage_fold are distinguishable in text,
@@ -8005,6 +8088,8 @@ def _cell_label(entry: dict[str, object]) -> str:
         label += f",u={cell['frontier_unprepared_credit']:g}"
     if cell["readiness_ramp"] != "step":
         label += f",ramp={cell['readiness_ramp']}/{cell['readiness_ramp_k']:g}"
+    if cell["report_fold_visit_k"] is not None:
+        label += f",foldk={cell['report_fold_visit_k']:g}"
     return label
 
 
@@ -8229,7 +8314,7 @@ def serialize_full(result: SelectionResult) -> str:
     WinnerBinding / ArtifactProvenance) so every gate outcome is individually addressable
     instead of buried in a repr; ``cohort`` is an InitVar and therefore not a field, so the
     unstored cohort cannot ride along — and so is CandidateResult's ``cohort_fit``, which is
-    why the fitness verdict appears once, on the result, rather than eight times.
+    why the fitness verdict appears once, on the result, rather than once per candidate.
 
     ``sort_keys=True`` gives byte-identical JSON across runs. ``allow_nan=False`` HARD-FAILS
     on a NaN or Infinity anywhere — JSON has no such literals, and a release record that
@@ -8495,7 +8580,7 @@ def _validate_summary_candidate(candidate: object, index: int, cohort_fit: bool)
     if obj["role"] not in _VALID_CANDIDATE_ROLES:
         # b1 is NOT a candidate role — the reference arm rides the separate b1_reference
         # field — and baseline/current are anchors, never candidates.
-        raise SummarySchemaError(f"{label}.role must be arm1|arm2")
+        raise SummarySchemaError(f"{label}.role must be {_CANDIDATE_ROLES_TEXT}")
     _require_p(obj["p"], f"{label}.p")
     evaluated = _require_summary_bool(obj["evaluated"], f"{label}.evaluated")
     admitted = _require_summary_bool(obj["admitted"], f"{label}.admitted")
@@ -8695,7 +8780,7 @@ def validate_summary_schema(summary: dict[str, object], mounted_digest: str) -> 
     if winner is not None:
         w = _require_keyset(winner, _SUMMARY_WINNER_KEYS, "winner")
         if w["role"] not in _VALID_CANDIDATE_ROLES:
-            raise SummarySchemaError("winner.role must be arm1|arm2")
+            raise SummarySchemaError(f"winner.role must be {_CANDIDATE_ROLES_TEXT}")
         _require_p(w["p"], "winner.p")
         _validate_summary_binding(binding)
     if cutoffs is not None:
@@ -8747,7 +8832,7 @@ def validate_summary_schema(summary: dict[str, object], mounted_digest: str) -> 
     )
     if Counter((c["role"], c["p"]) for c in candidates) != expected_sweep:
         raise SummarySchemaError(
-            "candidates are not the pinned (role, p) sweep of both arms — one is "
+            "candidates are not the pinned (role, p) sweep of every arm — one is "
             "duplicated, missing, or renamed"
         )
     # The winner must BE one of them, and an ADMITTED one. Without this the summary can
@@ -9426,7 +9511,7 @@ def build_cutoff_readiness_report(
             and baseline["policy"] == _readiness_policy_payload()
             and baseline_identity["scored_model_version"] == SCORE_MODEL_VERSION
             and baseline_identity["config_fingerprint"]
-            == _cfg_fp(SM_V2_6_DEFAULT_CELL)
+            == _cfg_fp(SM_V2_7_DEFAULT_CELL)
         )
         if baseline_claims_current_contract:
             try:
@@ -9715,7 +9800,7 @@ def validate_cutoff_readiness_report(payload: object) -> dict[str, object]:
         raise ReadinessReportSchemaError(
             "the current report was not scored under the running model version"
         )
-    if identity["config_fingerprint"] != _cfg_fp(SM_V2_6_DEFAULT_CELL):
+    if identity["config_fingerprint"] != _cfg_fp(SM_V2_7_DEFAULT_CELL):
         raise ReadinessReportSchemaError(
             "the current report was not scored under the running default-cell config"
         )
@@ -10309,7 +10394,7 @@ def _build_cutoff_readiness_from_artifact(
         loaded_pair = loaded_by_id.get(scored.pair_id)
         if loaded_pair is None or loaded_pair.subject_id != scored.subject_id:
             raise ReadinessReportError("the scored and loaded pair manifests disagree")
-        cell_score = scored.grid.get(SM_V2_6_DEFAULT_CELL)
+        cell_score = scored.grid.get(SM_V2_7_DEFAULT_CELL)
         if cell_score is None:
             raise ReadinessReportError("the current default cell is absent from the scored grid")
         pairs.append(CutoffReadinessPair(
@@ -10330,7 +10415,7 @@ def _build_cutoff_readiness_from_artifact(
         artifact_as_of=cohort.as_of,
         captured_model_version=cohort.provenance.captured_model_version,
         scored_model_version=cohort.model_version,
-        config_fingerprint=_cfg_fp(SM_V2_6_DEFAULT_CELL),
+        config_fingerprint=_cfg_fp(SM_V2_7_DEFAULT_CELL),
         scorer_source_digest_value=cohort.scorer_source_digest,
         pairs=pairs,
         baseline_report=baseline_report,
@@ -10663,7 +10748,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     )
     subparsers.add_parser(
         "emit-user14-fixture",
-        help="Write the deterministic sm-v2-6 synthetic User-14 product regression.",
+        help="Write the deterministic sm-v2-7 synthetic User-14 product regression.",
     )
 
     if argv and argv[0] == "select-release":
@@ -11066,7 +11151,7 @@ def main(argv: list[str] | None = None, *, session_factory=None):
     if args.mode == "cutoff-readiness":
         return _run_cutoff_readiness(args)
     if args.mode == "emit-user14-fixture":
-        payload = build_user14_fixture(SM_V2_6_DEFAULT_CELL, SCORE_MODEL_VERSION)
+        payload = build_user14_fixture(SM_V2_7_DEFAULT_CELL, SCORE_MODEL_VERSION)
         write_user14_fixture(payload)
         return 0
 

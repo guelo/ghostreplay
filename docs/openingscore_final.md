@@ -408,6 +408,11 @@ Future option:
 
 Let `S(n)` be the raw recursive score before normalization.
 
+The formulas below are the sm-v2-6 form. sm-v2-7 keeps the same terms and changes three:
+each user node is normalized on its own (`branch_norm = "ratio"`), `branch_covered_e` ramps
+from 0 to 1 with sessions, and a user node with no prepared move is charged when its book
+continues. Each is described after *Perfect normalization*.
+
 Use:
 
 - `gamma = 0.8`
@@ -466,7 +471,7 @@ Using the same prepared-child set in the denominator preserves the intended sema
 **Where the ratio is formed is itself a choice**, and it is the
 `RootCalcConfig.branch_norm` axis (`backend/app/opening_rootcalc.py`, `_calc`).
 
-#### `branch_norm = "sums"` — a ratio of sums at the root (served)
+#### `branch_norm = "sums"` — a ratio of sums at the root (served through sm-v2-6)
 
 Every node's score channel is an un-normalised **mass** and the division happens once,
 at the root. That makes an opponent reply's influence proportional to its perfect-score
@@ -484,7 +489,7 @@ measured at -6.2 points for deepening a branch nobody played worse
 (`backend/scripts/sign_test_opening_score.py mass`). This is the P1 defect recorded as
 `g-branch-ratio-norm`.
 
-#### `branch_norm = "ratio"` — per-node normalization
+#### `branch_norm = "ratio"` — per-node normalization (served from sm-v2-7)
 
 Divide each user non-leaf by its own perfect value `(1 + gamma)`. Equivalently, and this
 is the form the code uses:
@@ -546,14 +551,14 @@ continuations do count against it. `frontier_credit`, next, changes both halves 
 `"neutral"` stops counting unmet continuations, and `"unprepared_charged"` charges a
 position that has no prepared move.
 
-#### Frontier credit and the readiness ramp — **landed dormant**
+#### Frontier credit and the readiness ramp — **served from sm-v2-7**
 
 Two axes offer alternatives to that charge. Both need `branch_norm="ratio"`, and both
 change only the natural score channel: confidence, Coverage, `weighted_depth` and the
 perfect pass stay bit-identical.
 
 - **`frontier_credit`** sets how a user position scores a continuation it has not met.
-  - `"charge"` (default) is the behaviour described above.
+  - `"charge"` (sm-v2-6) is the behaviour described above.
   - `"neutral"` averages over **met** replies only.
   - `"unprepared_charged"` charges a position that has no prepared move although its book
     continues, down to `frontier_unprepared_credit` (`u`) of its continuation:
@@ -654,7 +659,7 @@ Beside a second move drilled 40 times:
 
 **The ramp costs `"charge"` breadth too.** At 3 drills it turns both margins negative, so
 repeating one reply beats covering all three. By 24 drills covering all three wins again.
-`"unprepared_charged"` shares this cost. `g-sm-v2-7-release` plans to turn the ramp on.
+`"unprepared_charged"` shares this cost.
 
 ##### One correcting attempt after a failed one
 
@@ -737,10 +742,10 @@ was landed.
 
 Decided 2026-12-22 in `g-ratio-frontier-drag`. A position whose book continues and that has
 no prepared move earns no continuation credit, the same as a prepared move whose replies are
-all unmet. **The drag of a second move is accepted as a known limit**, so "a strong drill
-never lowers a row" has one written exception: drilling a further move at a position that
-already has a prepared one. `g-sm-v2-7-release` turns it on; until then the default stays
-`"charge"`.
+all unmet. **The drag of a second move is accepted as a known limit**: drilling a further
+move at a position that already has a prepared one still lowers a row. It is one of the two
+exceptions to "a strong drill never lowers a row"; the other is *Playing on past the book*
+below. sm-v2-7 turned it on.
 
 Credit 0.0 was chosen over 0.5 because 0.5 fixes `flip` only at the inherited
 `branch_share`, and the release sweeps it. `flip`, the position holding the attempt, ramp
@@ -775,14 +780,46 @@ move, or its sibling replies, to be drilled already; otherwise the change is +6.
 +6.858. The second-move drag and `breadth` are identical at both credits. `sweep` has no
 falls at either, though its step sizes differ.
 
+##### Known limit: playing on past the book
+
+A perfect game can still lower rows when the opponent plays a reply at a position where the
+book has none, even with one prepared move at every position. Where the book lists replies,
+only those are averaged. Where it lists none, every reply met so far gets an equal share, so
+a reply met once counts as much as one met 40 times. If it is the first reply there, it
+replaces the full credit of a finished line, so playing the same line further is enough.
+
+The `Petrov's Defense: Millennium Attack` row (`1.e4 e5 2.Nf3 Nf6 3.Nxe5 d6 4.Nf3 Nxe4
+5.Bd3`, where the book ends), after one more perfect game. Earlier games all went
+`5...d5 6.O-O`:
+
+| the extra game | earlier games | sm-v2-6 | sm-v2-7 |
+| --- | --- | --- | --- |
+| meets `5...Nc5` | 10 | 75.0 -> 51.3 | 75.0 -> 46.2 |
+| meets `5...Nc5` | 40 | 92.2 -> 59.9 | 92.2 -> 54.8 |
+| same moves, then `6...Be7 7.Re1` | 40 | 92.2 -> 52.9 | 92.2 -> 58.5 |
+
+- **It is not new.** With the new reply this row falls about 5 points more than under
+  sm-v2-6, because the readiness ramp gives a reply met once 63% credit. Most rows above it
+  fall less.
+- **It reaches displayed grades.** In the 40-game `5...Nc5` case the row after `3.Nxe5` goes
+  from 29.2 to 27.2, B to C.
+- **It recovers with practice.** Six more games against `5...Nc5` bring the row after
+  `3.Nxe5` back to a B.
+- **`sweep` and `flip` cannot see it**, because their lines stop where the book does. In a
+  simulation of one-move-per-position players playing only perfect games, no row fell in 522
+  games that stopped with the book. In 1,044 that could play on, 214 lowered a row, and each
+  of them had just met a new reply where the book has none.
+
+Accepted for sm-v2-7 and tracked in `g-past-book-drag`. Pinned by
+`test_playing_on_past_the_book_still_lowers_rows` in `backend/test_opening_cache.py`.
+
 #### Status
 
-`branch_norm` and `branch_share` are landed **dormant**: `"sums"` remains the default,
-every served number and every config fingerprint is unchanged, and the axes exist so the
-calibration grid's arm 3 can score and grade the candidate. The flip to `"ratio"` is
-`g-sm-v2-7-release`. `frontier_credit` and `readiness_ramp` are dormant in the same way.
-Arm 4 carries them: every frontier credit tabulated above, with and without the ramp at
-`k = 1.96`, on the sm-v2-7 candidate cell.
+sm-v2-7 serves `branch_norm="ratio"` at the inherited `branch_share`,
+`frontier_credit="unprepared_charged"` at 0.0 and `readiness_ramp="sessions"` at `k = 1`.
+Why these constants, and what they cost, is under *sm-v2-7 constants* below. In the
+calibration grid, arm 3 sweeps `branch_share`, arm 4 carries every frontier credit tabulated
+above with and without the ramp at `k = 1.96`, and arm 5 is the served cell.
 
 The opponent guard grades arms 3 and 4 on a third shape, a position with two prepared moves
 (`mix_guard_opp_score`). It fires on a **drop** only, so a pass says nothing about how far
@@ -793,7 +830,7 @@ never graded, like the deep guard's unprepared tail, because both measure a char
 `g-ratio-frontier-drag` has since chosen on purpose. At credit 0.0 its drop against the
 reference grows with `branch_share`: 2.21 / 12.07 / 18.20 / 24.48 / 28.32 at 0.444 / 0.583 /
 0.667 / 0.75 / 0.8, against 0.00 / 8.26 / 13.22 / 18.17 / 21.15 under `"charge"`. The ramp
-makes it larger. Weigh that when picking `branch_share`.
+makes it larger: 3.24 for the served cell.
 
 The mix guard also fires on arm 3 at `branch_share` 0.75 and 0.8. The chosen
 `"unprepared_charged"` does not change that, because this scenario scores the same under it
@@ -811,11 +848,9 @@ evidence the replies carry. Drop against the reference, limit 12:
 Arms 3 and 4 live in the **reporting** grid only. They are deliberately absent from
 `RELEASE_ARMS`, so they are never on the selector path: the two producers there score
 `selector_required_cells()`, and `_check_required_cells` demands exactly that set.
-Keeping them out is not bookkeeping — the selector's `_opp_guard` reads only
-`broad_guard_opp_score`, and `DiagnosticCellResult` carries no deep or mix operand, so a
-cell on the selector path today would pass the opponent guard on a shape that cannot see
-the branch-normalisation axes at all. Generalising the arm descriptor and giving the
-release path those operands are flip-time work.
+Arm 5 is on it. The selector's `_opp_guard` therefore reads the deep and mix operands as
+well as the broad one, which cannot see the branch-normalisation axes, and its fold checks
+read the ramped operand rather than displayed Coverage.
 
 ## Confidence Model
 
@@ -1181,8 +1216,14 @@ None of those are required for MVP tuning.
 | `coverage_live_threshold` | 1 |
 | `report_fold_p` | 0.5 |
 | `report_fold_scope` | `user` |
-| `report_fold_visit_k` | unset (binary visit bit) |
+| `report_fold_visit_k` | 3 |
 | `report_self_term` | `keep` |
+| `branch_norm` | `ratio` |
+| `branch_share` | unset (inherits `gamma / (1 + gamma)` = 0.444) |
+| `frontier_credit` | `unprepared_charged` |
+| `frontier_unprepared_credit` | 0.0 |
+| `readiness_ramp` | `sessions` |
+| `readiness_ramp_k` | 1 |
 | `coverage_review_threshold` | `1 live + 1 review` |
 | `tau_wc` | 0.20 |
 | `tau_cp` | 100.0 |
@@ -1235,7 +1276,7 @@ The stats page strongest/weakest top-3 lists sort persisted `opening_score`, so
 specialist openings can reshuffle downward under the readiness fold. That is a
 coherent score-model change, not a stats regression.
 
-### User-turn report fold — **introduced in sm-v2-4, retained in sm-v2-6**
+### User-turn report fold — **introduced in sm-v2-4, session-ramped in sm-v2-7**
 
 The served configuration is exactly:
 
@@ -1245,23 +1286,69 @@ coverage_fold            = "gate"
 coverage_live_threshold = 1
 report_fold_p            = 0.5
 report_fold_scope        = "user"
+report_fold_visit_k      = 3
 report_self_term         = "keep"
+branch_norm              = "ratio"
+branch_share             = None  (inherited, 0.444)
+frontier_credit          = "unprepared_charged"
+frontier_unprepared_credit = 0.0
+readiness_ramp           = "sessions"
+readiness_ramp_k         = 1
 coverage_depth_decay     = 0.79
-SCORE_MODEL_VERSION      = "sm-v2-6"
+SCORE_MODEL_VERSION      = "sm-v2-7"
 ```
 
-The score-readiness gate is unchanged. The shared named-root/tree-position
-reporting funnel applies
-`reported = pre_fold_quality × coverage_fraction**0.5` only when the reported
-row is the user's turn. Opponent-turn rows keep multiplier `1.0`, avoiding a
-second coverage penalty, and full coverage is identity on either turn.
+The shared named-root/tree-position reporting funnel applies
+`reported = pre_fold_quality × fold_operand**0.5` only when the reported row is the
+user's turn. Opponent-turn rows keep multiplier `1.0`, avoiding a second coverage
+penalty. The operand is the session-ramped one described next, not displayed Coverage.
 
-#### Session-ramped visit credit — **landed dormant** (`report_fold_visit_k`)
+#### sm-v2-7 constants
 
-The fold reads Coverage's binary visit bit, so one first visit moves the whole score by
-a step. `RootCalcConfig.report_fold_visit_k = k` gives the fold its own operand instead.
-Displayed Coverage stays binary. The default `None` is the served behavior;
-`g-sm-v2-7-release` picks `k` and turns it on.
+Decided 2026-12-23 in `g-sm-v2-7-release`. The release fixes large score swings after
+drills (`g-drill-score-swings`). On the reported score:
+
+| | sm-v2-6 | sm-v2-7 |
+| --- | --- | --- |
+| rows that fall after a strong drill, `sweep` (768 steps) | 17 | 0 |
+| rows that fall after a correcting attempt, `flip` (648 changes) | 524, worst -9.68 | 0 |
+| largest one-drill rise, new `1...e5` reply | +7.57 | +8.04 |
+| largest one-drill rise, new move `1.d4` | +10.59 | +10.34 |
+
+The falls are counted over the `sweep` and `flip` grids. The rises come from a separate
+shape: 16 drills, one at a time, beside a Sicilian line (`1.e4 c5`) drilled 40 times,
+reading the first three rows of the drilled line. Both sm-v2-6 rises are a row's first
+score; on rows that already had one, the largest rises go from +4.45 to +8.04 (`1...e5`)
+and from +5.97 to +10.34 (`1.d4`), though over the first three drills with the shipped
+book the two versions differ by only about 0.3.
+
+- **`branch_share` inherited.** A share of 0.583 or more drops the ungraded
+  `unprepared_guard_opp_score` by over 12 points.
+- **`readiness_ramp_k = 1`.** The broad guard drops 1.02 / 7.21 / 14.62 / 24.92 at
+  `k = 1 / 1.96 / 3 / 5`, limit 12, and at 1.96 three drills of breadth no longer beat
+  three drills of one line.
+- **`report_fold_visit_k = 3`.** Without the fold ramp the largest one-drill rise on a new
+  reply is about 16 points. A larger `k` makes it smaller and lowers thin rows more.
+- **`report_fold_p` stays 0.5.** About 1.5 would keep a player's-turn row at or below its
+  best child on the real check, but it regrades far too many rows on the displayed bands:
+  one Italian line drilled perfectly ten times goes from 20.8 to 5.4, against 20.6 at 0.5.
+
+**Accepted exceptions.** A further move at a position with a prepared one still lowers the
+row (*Decision* above), and so does a new reply met past the end of the book (*Known limit*
+above). A player's-turn row can score further above its strongest child than
+under sm-v2-6: synthetic User-14 has 1.e4 at 48.4 against the Caro-Kann at 26.7, from 46.9
+against 34.4. The real check fails as well. `select-candidates` therefore returns
+`no_ship`, and the release rests on the recorded decision to override it. The gap is tracked
+in `g-user-parent-gap`.
+
+Judge regrades on the bands in `src/openings/format.ts`. The calibration script's
+`fixed_band` (50/38/28/22) is a diagnostic scale that no player sees.
+
+#### Session-ramped visit credit — **served from sm-v2-7** (`report_fold_visit_k`)
+
+Reading Coverage's binary visit bit made one first visit move the whole score by a step.
+`RootCalcConfig.report_fold_visit_k = k` gives the fold its own operand instead. Displayed
+Coverage stays binary. `None` is the sm-v2-6 behavior.
 
 - **Visit credit.** A position earns `1 - exp(-n / k)` over the `n` distinct sessions
   that traversed any edge touching it.
@@ -1317,11 +1404,11 @@ Together these mean no session can lower the operand. What follows from that:
   change into its quality and fold parts on the shipped book, always under both
   `branch_norm` modes.
 
-The diagnostic `gate_x_cov` arm consumes the sm-v2-6 visited-node Coverage
+The diagnostic `gate_x_cov` arm consumes the visited-node Coverage
 channel. Its outputs are not numerically comparable across the sm-v2-5/sm-v2-6
 boundary and must not be used as cross-version tuning evidence.
 
-This was an explicit product decision using an already-tested synthetic ARM-2
+The fold itself was an explicit product decision using an already-tested synthetic ARM-2
 cell, not another percentile selection run. The pre-release cohort was not
 representative enough to approve display boundaries, and coverage differs per
 opening, so no global remapping of the old bands can preserve grades. The shared
@@ -1333,7 +1420,7 @@ The model bump moves the cache registry fingerprint, forcing exactly one
 recompute per `(user, color)` before the new batch becomes the fast path. Newly
 captured session baselines carry
 `{schema_version, model_version, root_calc_config_fingerprint,
-routing_edge_fingerprint, scores}`. Legacy, malformed, non-sm-v2-6,
+routing_edge_fingerprint, scores}`. Legacy, malformed, non-sm-v2-7,
 non-current-config, or routing-incompatible baselines cannot be
 subtracted from current scores; their after-scores may render, but
 before/delta/new claims are suppressed. The model version protects scorer
@@ -1345,7 +1432,7 @@ config-only retunes that legitimately keep the same model version.
 `A ≥ 44`, `B ≥ 29`, `C ≥ 8`, `D ≥ 2`, `F < 2`; tones `alert < 5`,
 `watch < 29` (`src/openings/format.ts`, pinned by `src/openings/format.test.ts`).
 
-These are the g-xnv7 boundaries, intentionally kept unchanged through sm-v2-6.
+These are the g-xnv7 boundaries, intentionally kept unchanged through sm-v2-7.
 Their original percentile interpretation belongs to the sm-v2-3 distribution;
 it is not claimed for the new user-turn-folded distribution. Representative
 post-release data owns any later recalibration.
@@ -1358,7 +1445,7 @@ post-release data owns any later recalibration.
 >
 > Grade/tone are display of an unchanged stored score, so this re-centre does
 > **not** bump `QUALITY_VERSION`. The score-model semantic change itself is
-> represented by `SCORE_MODEL_VERSION = sm-v2-6` (with the served coverage decay
+> represented by `SCORE_MODEL_VERSION = sm-v2-7` (with the served coverage decay
 > in `RootCalcConfig`).
 > The cohort is still volume-dominated by one user, so the central tendency is
 > useful but the fine 5-band *shape* should be revisited when more high-observation

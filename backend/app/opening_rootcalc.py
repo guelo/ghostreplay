@@ -42,7 +42,7 @@ COVERAGE_FOLD_MODES = frozenset({"off", "gate", "gate_x_cov"})
 # and can lower an ancestor with no change in how anything is played. "ratio"
 # divides each user non-leaf by its own perfect value, making every node's score
 # channel a ratio in [0, 1] whose perfect pass is exactly 1.0; a reply's influence is
-# then its weight alone. Dormant: "sums" remains the default until g-sm-v2-7-release.
+# then its weight alone. "ratio" is served; "sums" is kept as the sm-v2-6 comparator.
 BRANCH_NORM_MODES = frozenset({"sums", "ratio"})
 
 # How a user position is scored while its continuation is not met yet
@@ -54,19 +54,18 @@ BRANCH_NORM_MODES = frozenset({"sums", "ratio"})
 #     move is charged up front, down to frontier_unprepared_credit of its continuation.
 #     The lower that credit, the less preparing the first move costs; near 1 it is
 #     still a loss.
-# Dormant: "charge" remains the default until g-sm-v2-7-release.
+# "unprepared_charged" is served, at credit 0.0.
 FRONTIER_CREDIT_MODES = frozenset({"charge", "neutral", "unprepared_charged"})
 
 # How the readiness gate at opponent nodes opens (g-frontier-axes). "step" is the 0/1
-# gate; "sessions" ramps an open gate over the distinct sessions behind the reply.
+# gate; "sessions" (served) ramps an open gate over the distinct sessions behind the reply.
 READINESS_RAMP_MODES = frozenset({"step", "sessions"})
 
 # Report-fold configuration surface (g-report-cfg-fp, Phase 1a.1). The identity
 # values (report_fold_p=0.0, report_fold_scope="all", report_self_term="keep")
 # remain available for historical comparison and keep their pre-Phase-1
-# fingerprint (see root_calc_config_fingerprint). The served sm-v2-6 default
-# retains the user-turn-only square-root fold while changing the evidence-derived
-# coverage channel to depth-weighted binary visited-node breadth.
+# fingerprint (see root_calc_config_fingerprint). The served default folds user-turn
+# rows only, by the square root of a session-ramped coverage operand.
 #
 #   - report_fold_scope: which turns the report-time coverage fold applies to.
 #     "all" folds both turns; "user" folds only user-turn rows (g-report-fold-score).
@@ -288,9 +287,10 @@ class RootCalcConfig:
     lcb_z: float = 1.0
     coverage_fold: str = "gate"
     # Report-stage axes (see REPORT_FOLD_SCOPES / REPORT_SELF_TERM_MODES).
-    # sm-v2-6 folds only user-turn reported rows by sqrt(coverage), preserving
-    # opponent-turn rows already governed by the recursive coverage gate. The
-    # historical p=0 identity remains fingerprint-compatible with sm-v2-3.
+    # The served model folds only user-turn reported rows, by the square root of the
+    # fold operand (see report_fold_visit_k), preserving opponent-turn rows already
+    # governed by the recursive coverage gate. The historical p=0 identity remains
+    # fingerprint-compatible with sm-v2-3.
     report_fold_p: float = 0.5
     report_fold_scope: str = "user"
     report_self_term: str = "keep"
@@ -305,7 +305,10 @@ class RootCalcConfig:
     #     own parameter precisely so the grid can move depth sensitivity without
     #     touching gamma, which also drives the served weighted_depth field.
     #     INERT under "sums" (rejected there; see __post_init__).
-    branch_norm: str = "sums"
+    # A "sums" config must also spell frontier_credit="charge" and
+    # readiness_ramp="step", with their companions None: the served defaults of both
+    # need "ratio".
+    branch_norm: str = "ratio"
     branch_share: float | None = None
     # Visit credit read by the report fold ONLY (g-report-fold-ramp). ``None`` == the
     # binary visit bit the displayed Coverage uses, so the fold reads Coverage itself.
@@ -313,20 +316,19 @@ class RootCalcConfig:
     # reached it, ``1 - exp(-n / k)``, and reads the user's best-covered route instead
     # of the average of their moves, so no session can lower the fold (see
     # ``_fold_coverage_fraction``). Displayed Coverage stays binary either way.
-    # Dormant until g-sm-v2-7-release. Inert while report_fold_p == 0.
-    report_fold_visit_k: float | None = None
+    # Inert while report_fold_p == 0.
+    report_fold_visit_k: float | None = 3.0
     # Frontier credit and readiness ramp (g-frontier-axes; see FRONTIER_CREDIT_MODES /
-    # READINESS_RAMP_MODES). Both need branch_norm="ratio" and are dormant until
-    # g-sm-v2-7-release.
+    # READINESS_RAMP_MODES). Any mode but "charge" / "step" needs branch_norm="ratio".
     #   - frontier_unprepared_credit: the share of its continuation an unprepared
     #     position keeps, in [0, 1). Required under "unprepared_charged" only.
     #   - readiness_ramp_k: sessions scale of ``1 - exp(-n / k)``. Required under
     #     "sessions" only. It counts sessions over a whole subtree, unlike
     #     report_fold_visit_k, which counts them per position.
-    frontier_credit: str = "charge"
-    frontier_unprepared_credit: float | None = None
-    readiness_ramp: str = "step"
-    readiness_ramp_k: float | None = None
+    frontier_credit: str = "unprepared_charged"
+    frontier_unprepared_credit: float | None = 0.0
+    readiness_ramp: str = "sessions"
+    readiness_ramp_k: float | None = 1.0
 
     @property
     def branch_lambda(self) -> float:
@@ -481,14 +483,14 @@ class RootCalcConfig:
         self._validate_frontier_axes()
 
     def _validate_frontier_axes(self) -> None:
-        for name, modes, default, inert_when_ungated in (
+        for name, modes, identity, inert_when_ungated in (
             ("frontier_credit", FRONTIER_CREDIT_MODES, "charge", "neutral"),
             ("readiness_ramp", READINESS_RAMP_MODES, "step", "sessions"),
         ):
             mode = getattr(self, name)
             if mode not in modes:
                 raise ValueError(f"{name} must be one of {sorted(modes)}; got {mode!r}")
-            if mode != default and self.branch_norm != "ratio":
+            if mode != identity and self.branch_norm != "ratio":
                 raise ValueError(
                     f"{name}={mode!r} is only supported with branch_norm='ratio'"
                 )
@@ -497,7 +499,7 @@ class RootCalcConfig:
                 # fingerprint for byte-identical scores.
                 raise ValueError(
                     f"{name}={mode!r} is inert under coverage_fold='off'; "
-                    f"use {name}={default!r}"
+                    f"use {name}={identity!r}"
                 )
 
         credit = self.frontier_unprepared_credit
@@ -574,8 +576,8 @@ def _report_fold_fingerprint_tokens(config: RootCalcConfig) -> list[str]:
     - ``report_self_term``: an orthogonal pre-fold quality choice that applies even
       at p == 0, so it is emitted whenever it is not the ``"keep"`` identity.
     - ``branch_norm`` / ``branch_share``: appended after those, in that order, so every
-      currently-active non-identity fingerprint (including the served sm-v2-6 default
-      at report_fold_p=0.5) stays byte-stable. ``branch_norm`` is emitted when it is
+      earlier non-identity fingerprint (including the sm-v2-6 one at
+      report_fold_p=0.5) stays byte-stable. ``branch_norm`` is emitted when it is
       not the ``"sums"`` identity. ``branch_share`` is emitted ONLY under ``"ratio"``
       and only when not ``None`` — the same inert-axis rule report_fold_scope obeys at
       p == 0. RootCalcConfig.__post_init__ already rejects a share under ``"sums"``
@@ -586,7 +588,8 @@ def _report_fold_fingerprint_tokens(config: RootCalcConfig) -> list[str]:
       fold that is off reads no visit credit.
     - ``frontier_credit`` / ``frontier_unprepared_credit`` / ``readiness_ramp`` /
       ``readiness_ramp_k``: appended LAST, in that order, each when it is not its
-      default. __post_init__ already rejects every inert combination of them.
+      historical identity ("charge" / None / "step" / None), which is no longer the
+      class default. __post_init__ already rejects every inert combination of them.
     """
     tokens: list[str] = []
     if config.coverage_depth_decay != RootCalcConfig.coverage_depth_decay:
@@ -1819,14 +1822,14 @@ class _SharedCalculator:
         The SCORE channel's normalisation is selected by ``config.branch_norm``
         (g-branch-ratio-norm):
 
-        - ``"sums"`` (default, served): each node's score channel is an un-normalised
+        - ``"sums"`` (served through sm-v2-6): each node's score channel is an un-normalised
           MASS, ``p_n * (1 + gamma * sum(w * child))`` at a user non-leaf, and the
           ratio to perfect is formed once at the root. An opponent reply's influence
           is therefore proportional to its perfect-score mass, not its weight —
           deepening a branch grows its mass, so it votes louder, and a branch whose
           own ratio is below its siblings' pulls an ancestor down with no change in
           how anything is played.
-        - ``"ratio"``: the user non-leaf arm is divided by its own perfect value
+        - ``"ratio"`` (default, served): the user non-leaf arm is divided by its own perfect value
           ``(1 + gamma)``, written as ``p_n * ((1 - lam) + lam * sum(w * child))``
           with ``lam = config.branch_lambda``. Every node's score channel is then a
           ratio in [0, 1] whose perfect pass is exactly 1.0, so a reply's influence is
@@ -2709,11 +2712,13 @@ def compute_root_coverage_decay_sweep(
     *,
     visit_k: float | None = None,
     routing_snapshot: DensifiedEdges = EMPTY_DENSIFIED_EDGES,
+    now: datetime | None = None,
 ) -> dict[float, float]:
     """Evaluate one immutable coverage topology across calibration decays.
 
     ``visit_k=None`` gives displayed Coverage; a positive value gives the operand the
-    report fold reads under ``RootCalcConfig(report_fold_visit_k=visit_k)``.
+    report fold reads under ``RootCalcConfig(report_fold_visit_k=visit_k)``. ``now`` pins
+    the clock for callers that may not read it; it does not change the result.
     """
 
     if roots.get_root(opening_key) is None:
@@ -2729,7 +2734,7 @@ def compute_root_coverage_decay_sweep(
         overlay,
         roots,
         RootCalcConfig(),
-        datetime.now(timezone.utc),
+        now or datetime.now(timezone.utc),
         debug=False,
         seeds=[opening_key],
         routing_snapshot=routing_snapshot,

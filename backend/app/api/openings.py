@@ -188,7 +188,7 @@ class NodeDebugResponse(BaseModel):
     # Historical wire name: score-readiness gate, not visited-node Coverage.
     covered_locally: bool
     # Un-normalized score CHANNEL, whose meaning follows RootCalcConfig.branch_norm:
-    # a perfect-score MASS under the served "sums", a [0, 1] ratio under "ratio"
+    # a [0, 1] ratio under the served "ratio", a perfect-score MASS under "sums"
     # (g-branch-ratio-norm). Still a float either way; no schema change.
     raw_score: float
     raw_confidence: float

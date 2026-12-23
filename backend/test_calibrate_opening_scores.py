@@ -126,7 +126,9 @@ def _scored_overlay() -> tuple[OpeningGraph, EvidenceOverlay, OpeningRoots, str]
     roots = _roots(_root(e4, "King's Pawn"), _root(_MIDGAME_FEN, "Bare kings"))
     overlay = EvidenceOverlay(1, "white")
     overlay.edges[(root, e4)] = EdgeEvidence(root, e4, "e2e4", live_attempts=2)
-    overlay.nodes[e4] = NodeEvidence(fen=e4, quality_sum=0.8, quality_count=3)
+    overlay.nodes[e4] = NodeEvidence(
+        fen=e4, quality_sum=0.8, quality_count=3, session_ids={"s0", "s1", "s2"}
+    )
     overlay.source_counts["session_eval"] = 3
     overlay.phase_samples.append(PhaseSample(opening_interval_len=4, middle_ply=None, end_ply=None))
     return graph, overlay, roots, e4
@@ -477,6 +479,7 @@ _CELL_AXES = {
     "frontier_unprepared_credit",
     "readiness_ramp",
     "readiness_ramp_k",
+    "report_fold_visit_k",
 }
 
 
@@ -539,6 +542,7 @@ class TestArmGrid:
             *cal.arm2_cells(),
             *cal.arm3_cells(),
             *cal.arm4_cells(),
+            cal.SM_V2_7_DEFAULT_CELL,
             cal.B1_CELL,
         }
         assert set(cells) == expected
@@ -669,6 +673,9 @@ class TestArmGrid:
         report_only = {*cal.arm3_cells(), *cal.arm4_cells()}
         assert report_only <= set(cal.build_arm_grid().cells)
         assert not (report_only & set(sel))
+        # The served cell is on both, so readiness and the selector always score it.
+        assert cal.SM_V2_7_DEFAULT_CELL in sel
+        assert cal.build_arm_grid().roles_by_cell[cal.SM_V2_7_DEFAULT_CELL] == ("arm5",)
 
     def test_selector_required_cells_refuses_to_silently_drop_a_release_cell(
         self, monkeypatch
@@ -795,12 +802,31 @@ class TestArmGrid:
 
 
 class TestGridCellConfig:
-    def test_sm_v2_6_cell_matches_served_default(self):
-        assert cal.SM_V2_6_DEFAULT_CELL.config == RootCalcConfig()
-        assert cal._cfg_fp(cal.SM_V2_6_DEFAULT_CELL) == root_calc_config_fingerprint(
+    def test_sm_v2_7_cell_matches_served_default(self):
+        assert cal.SM_V2_7_DEFAULT_CELL.config == RootCalcConfig()
+        assert cal._cfg_fp(cal.SM_V2_7_DEFAULT_CELL) == root_calc_config_fingerprint(
             RootCalcConfig()
         )
+        assert cal.SM_V2_6_DEFAULT_CELL.config != RootCalcConfig()
         assert cal.CURRENT_SM_V2_3_CELL.config != RootCalcConfig()
+
+    def test_visit_scale_is_behavioral_only_where_a_fold_reads_it(self):
+        ramped = cal.GridCell(1.0, "gate", report_fold_p=0.5, report_fold_scope="user",
+                              report_fold_visit_k=3.0)
+        assert ramped.config.report_fold_visit_k == 3.0
+        plain = dataclasses.replace(ramped, report_fold_visit_k=None)
+        assert ramped != plain
+        assert cal._user_behavior_key(ramped) != cal._user_behavior_key(plain)
+        # A user-scope fold never reaches opponent rows; an all-scope one does.
+        assert cal._opp_behavior_key(ramped) == cal._opp_behavior_key(plain)
+        everywhere = dataclasses.replace(ramped, report_fold_scope="all")
+        assert cal._opp_behavior_key(everywhere) != cal._opp_behavior_key(
+            dataclasses.replace(everywhere, report_fold_visit_k=None)
+        )
+        # No fold reads no visit credit, so the scale collapses.
+        assert dataclasses.replace(ramped, report_fold_p=0.0) == dataclasses.replace(
+            plain, report_fold_p=0.0
+        )
 
     def test_all_six_axes_map_through_config(self):
         cell = cal.GridCell(
@@ -872,6 +898,12 @@ class TestCfgFpRouter:
             report_fold_p=0.0,
             report_fold_scope="all",
             report_self_term="keep",
+            branch_norm="sums",
+            report_fold_visit_k=None,
+            frontier_credit="charge",
+            frontier_unprepared_credit=None,
+            readiness_ramp="step",
+            readiness_ramp_k=None,
         )
         assert cal.CURRENT_SM_V2_3_CELL.config == explicit
         assert cal._cfg_fp(cal.CURRENT_SM_V2_3_CELL) == root_calc_config_fingerprint(
@@ -1142,7 +1174,7 @@ class TestDiagnostics:
     def test_user14_operands_aggregate_and_roles(self):
         grid = cal.build_arm_grid()
         diag = cal.run_user14_diagnostic(grid)
-        # The historical sm-v2-4 selection gate is informational under sm-v2-6:
+        # The historical sm-v2-4 selection gate is informational since sm-v2-6:
         # depth-weighted visited-node coverage changes the synthetic fold operand, so the old
         # all-arms-reach-<=C predicate is no longer an approval oracle or a hard failure.
         assert cal.fixed_band(diag["reference"]["user_tp_score"]) == "A"
@@ -1155,7 +1187,7 @@ class TestDiagnostics:
         assert by_roles[("original",)]["graded_for"] == "none"
         assert by_roles[("current",)]["graded_for"] == "none"
         arm_rows = [r for r in diag["rows"] if r["graded_for"] == "selection"]
-        assert len(arm_rows) == 22  # 4 arm1 + 4 arm2 + 5 arm3 + 9 arm4
+        assert len(arm_rows) == 23  # 4 arm1 + 4 arm2 + 5 arm3 + 9 arm4 + 1 arm5
         assert not all(
             cal.grade_rank(cal.fixed_band(r["user_tp_score"])) >= cal.grade_rank("C")
             for r in arm_rows
@@ -1196,7 +1228,11 @@ class TestDiagnostics:
             om = ops["fold_mirror_opp_multiplier"]
             assert 0.0 < uc < 1.0, cell.label
             assert uc == oc, cell.label
-            assert um == uc ** cell.report_fold_p, cell.label
+            if cell.report_fold_visit_k is None:
+                assert um == uc ** cell.report_fold_p, cell.label
+            else:
+                # The ramp reads its own operand, which is not displayed Coverage.
+                assert um != uc ** cell.report_fold_p, cell.label
             if cell.report_fold_scope == "all":
                 assert om == um, cell.label  # bit-identical, not merely close
             else:
@@ -1211,7 +1247,7 @@ class TestDiagnostics:
             r for r in diag["rows"] if r["graded_for"] == "selection" and r["applicable"]
         ]
         assert all(
-            r["roles"] in {("arm1",), ("arm2",), ("arm3",), ("arm4",)}
+            r["roles"] in {("arm1",), ("arm2",), ("arm3",), ("arm4",), ("arm5",)}
             for r in selection
         )
         b1 = next(r for r in diag["rows"] if r["roles"] == ("b1",))
@@ -1511,8 +1547,8 @@ class TestDiagnostics:
         graded_rows = cal._selection_rows(diag["rows"])
         # ARM-2 and B1 share CURRENT's _opp_behavior_key, so with ARM-1 removed the
         # graded set is exactly the arms that sweep a traversal axis.
-        assert {r["roles"] for r in graded_rows} == {("arm3",), ("arm4",)}
-        assert len(graded_rows) == len(cal.arm3_cells()) + len(cal.arm4_cells())
+        assert {r["roles"] for r in graded_rows} == {("arm3",), ("arm4",), ("arm5",)}
+        assert len(graded_rows) == len(cal.arm3_cells()) + len(cal.arm4_cells()) + 1
         # Exactly the broad, deep and mix operands of each row, in row order: one more
         # check on any row, or a reported operand in place of a graded one, breaks this.
         graded = ("broad_guard_opp_score", "deep_guard_opp_score", "mix_guard_opp_score")
@@ -1758,13 +1794,17 @@ class TestReportNodeFor:
 
 class TestUser14Fixture:
     def test_build_shape_and_internal_consistency(self):
-        for cell in (cal.CURRENT_SM_V2_3_CELL, cal.arm2_cells()[1]):
+        for cell in (
+            cal.CURRENT_SM_V2_3_CELL, cal.arm2_cells()[1], cal.SM_V2_7_DEFAULT_CELL
+        ):
             fixture = cal.build_user14_fixture(cell, "sm-v2-3")
-            assert fixture["schema_version"] == 1
+            assert fixture["schema_version"] == 2
             assert fixture["model_version"] == "sm-v2-3"
             assert fixture["config_fingerprint"] == cal._cfg_fp(cell)
             assert fixture["report_fold_p"] == cell.report_fold_p
-            frac = fixture["root_coverage_fraction"]
+            frac = fixture["root_fold_coverage_fraction"]
+            if cell.report_fold_visit_k is None:
+                assert frac == pytest.approx(fixture["root_coverage_fraction"], abs=1e-12)
             expected = 100.0 * frac ** cell.report_fold_p
             assert fixture["coverage_implied_score"] == pytest.approx(expected, abs=1e-9)
 
@@ -1787,14 +1827,14 @@ class TestUser14Fixture:
         cal.write_user14_fixture(payload, path=target)
         assert cal.DEFAULT_USER14_FIXTURE_PATH != target
 
-    def test_emit_mode_is_bound_to_sm_v2_6_default(self):
+    def test_emit_mode_is_bound_to_sm_v2_7_default(self):
         with patch.object(cal, "write_user14_fixture") as writer:
             assert cal.main(["emit-user14-fixture"]) == 0
         payload = writer.call_args.args[0]
         assert payload == cal.build_user14_fixture(
-            cal.SM_V2_6_DEFAULT_CELL, cal.SCORE_MODEL_VERSION
+            cal.SM_V2_7_DEFAULT_CELL, cal.SCORE_MODEL_VERSION
         )
-        assert payload["model_version"] == "sm-v2-6"
+        assert payload["model_version"] == "sm-v2-7"
         assert payload["config_fingerprint"] == root_calc_config_fingerprint()
 
 

@@ -239,7 +239,7 @@ def _overlay(
 
 
 def _config(*, axes: Axes | None = None) -> RootCalcConfig:
-    """Served sm-v2-6 axes with the report fold held OFF (pre-fold ratio)."""
+    """The axes under test, with the report fold held OFF (pre-fold ratio)."""
     axes = AXES if axes is None else axes
     values: dict[str, object] = dict(
         lcb_z=1.0,
@@ -1036,7 +1036,7 @@ def run_breadth() -> None:
 
 # ----------------------------------------------------------------------------- fold
 
-# Illustrative only: g-sm-v2-7-release picks the constant.
+# sm-v2-7 serves 3; the others show the trade.
 VISIT_KS = (None, 1.0, 2.0, 3.0, 5.0, 8.0)
 # A mature 1.e4 e5 2.Nf3 line, then drills of something never played: a new opponent
 # reply, a new user move at either user-turn row, a user move the shipped book does not
@@ -1257,7 +1257,7 @@ def main(argv: list[str] | None = None) -> None:
         "--branch-norm",
         choices=sorted(BRANCH_NORM_MODES),
         default="sums",
-        help="score-channel normalisation (default: the served 'sums')",
+        help="score-channel normalisation (default: 'sums', which sm-v2-6 served)",
     )
     parser.add_argument(
         "--branch-share",

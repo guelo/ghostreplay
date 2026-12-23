@@ -33,6 +33,8 @@ def _play(overlay: EvidenceOverlay, moves: list[str], attempts: int) -> None:
         after = normalize_fen(board.fen())
         edge = overlay.edges.setdefault((before, after), EdgeEvidence(before, after, uci))
         edge.traversal_count += attempts
+        sessions = {f"{'-'.join(moves)}#{i}" for i in range(attempts)}
+        edge.session_ids |= sessions
         if white:
             edge.live_attempts += attempts
             edge.live_passes += attempts
@@ -41,6 +43,7 @@ def _play(overlay: EvidenceOverlay, moves: list[str], attempts: int) -> None:
             node.live_passes += attempts
             node.quality_count += attempts
             node.quality_sum += attempts
+            node.session_ids |= sessions
 
 
 def _fail(overlay: EvidenceOverlay, *moves: str) -> None:
@@ -49,7 +52,9 @@ def _fail(overlay: EvidenceOverlay, *moves: str) -> None:
     for uci in moves:
         board.push_uci(uci)
     fen = normalize_fen(board.fen())
-    overlay.nodes[fen] = NodeEvidence(fen, live_attempts=1, live_fails=1, quality_count=1)
+    overlay.nodes[fen] = NodeEvidence(
+        fen, live_attempts=1, live_fails=1, quality_count=1, session_ids={"failed"}
+    )
 
 
 def _count(overlay: EvidenceOverlay) -> Exposure:

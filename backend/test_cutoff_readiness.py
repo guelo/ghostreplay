@@ -62,7 +62,7 @@ def _report(
         artifact_as_of=as_of,
         captured_model_version=captured_model or cal.SCORE_MODEL_VERSION,
         scored_model_version=cal.SCORE_MODEL_VERSION,
-        config_fingerprint=cal._cfg_fp(cal.SM_V2_6_DEFAULT_CELL),
+        config_fingerprint=cal._cfg_fp(cal.SM_V2_7_DEFAULT_CELL),
         scorer_source_digest_value="3" * 64,
         pairs=_pairs() if pairs is None else pairs,
         baseline_report=baseline,
@@ -172,7 +172,7 @@ def test_stale_capture_model_is_visible_as_its_own_reason():
         captured_model="sm-v2-4",
     )
     assert "captured_model_current" in report["reason_codes"]
-    assert report["identity"]["scored_model_version"] == "sm-v2-6"
+    assert report["identity"]["scored_model_version"] == "sm-v2-7"
 
 
 @pytest.mark.parametrize(

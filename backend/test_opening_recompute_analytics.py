@@ -100,14 +100,14 @@ def test_quarantined_rebuild_emits_only_aggregate_isolation_data(
     db_session, captured, caplog, monkeypatch
 ):
     _seed_black_opening_session(db_session)
-    original = _SharedCalculator._coverage_fraction
+    original = _SharedCalculator._fold_coverage_fraction
 
-    def poison_knight(self, fen):
+    def poison_knight(self, fen, **kwargs):
         if fen == KNIGHT_OPENING_FEN:
             return 1.5
-        return original(self, fen)
+        return original(self, fen, **kwargs)
 
-    monkeypatch.setattr(_SharedCalculator, "_coverage_fraction", poison_knight)
+    monkeypatch.setattr(_SharedCalculator, "_fold_coverage_fraction", poison_knight)
     with caplog.at_level("INFO"):
         result = recompute_opening_scores_if_needed(db_session, 123, "black")
 

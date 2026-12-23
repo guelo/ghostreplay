@@ -70,6 +70,21 @@ def _san_line(sans: list[str]) -> tuple[list[str], list[str]]:
     return fens, ucis
 
 
+def _played_node(fen: str, **values) -> NodeEvidence:
+    """Node evidence as the builder leaves it: played evidence names its sessions, here
+    one per move, and review-only evidence names none."""
+    count = max(values.get("live_attempts", 0), values.get("quality_count", 0))
+    values.setdefault("session_ids", {f"s{i}" for i in range(count)})
+    return NodeEvidence(fen, **values)
+
+
+def _played_edge(parent: str, child: str, uci: str, **values) -> EdgeEvidence:
+    """Edge evidence with one session per traversal, like :func:`_played_node`."""
+    count = values.get("traversal_count", 0)
+    values.setdefault("session_ids", {f"s{i}" for i in range(count)})
+    return EdgeEvidence(parent, child, uci, **values)
+
+
 def _played_line_overlay(sans: list[str], player_color: str) -> EvidenceOverlay:
     fens, ucis = _san_line(sans)
     overlay = EvidenceOverlay(1, player_color)
@@ -79,6 +94,7 @@ def _played_line_overlay(sans: list[str], player_color: str) -> EvidenceOverlay:
             (parent, child), EdgeEvidence(parent, child, uci)
         )
         edge.traversal_count += 1
+        edge.session_ids.add("line")
         if active_color(parent) == player_color:
             edge.live_attempts += 1
             edge.live_passes += 1
@@ -87,6 +103,7 @@ def _played_line_overlay(sans: list[str], player_color: str) -> EvidenceOverlay:
             node.live_passes += 1
             node.quality_sum += 0.9
             node.quality_count += 1
+            node.session_ids.add("line")
     return overlay
 
 
@@ -102,7 +119,7 @@ def test_coverage_decay_sweep_matches_independent_public_scores():
     root, played = _positions(["e2e4"])
     roots = _roots(_root(root))
     overlay = EvidenceOverlay(1, "white")
-    overlay.edges[(root, played)] = EdgeEvidence(
+    overlay.edges[(root, played)] = _played_edge(
         root, played, "e2e4", traversal_count=1
     )
     decays = (0.5, 0.79, 0.95)
@@ -237,8 +254,8 @@ def _quality(
     *,
     at: datetime | None = None,
 ) -> NodeEvidence:
-    return NodeEvidence(
-        fen=fen,
+    return _played_node(
+        fen,
         live_attempts=count,
         quality_sum=value,
         quality_count=count,
@@ -246,8 +263,26 @@ def _quality(
     )
 
 
+# The traversal and fold axes sm-v2-7 turned on, at their sm-v2-6 values. "sums" needs
+# all of them spelled: the served frontier credit and readiness ramp are "ratio"-only.
+_SM_V2_6_AXES = dict(
+    branch_norm="sums",
+    report_fold_visit_k=None,
+    frontier_credit="charge",
+    frontier_unprepared_credit=None,
+    readiness_ramp="step",
+    readiness_ramp_k=None,
+)
+
+
+def _sm_v2_6_config(**overrides) -> RootCalcConfig:
+    """The served defaults with the sm-v2-7 axes put back to sm-v2-6."""
+    return RootCalcConfig(**{**_SM_V2_6_AXES, **overrides})
+
+
 def _neutral_config(**overrides) -> RootCalcConfig:
     values = dict(
+        _SM_V2_6_AXES,
         lcb_z=0.0,
         coverage_fold="off",
         coverage_live_threshold=2,
@@ -262,6 +297,7 @@ def _neutral_config(**overrides) -> RootCalcConfig:
 def _sm_v2_3_config(**overrides) -> RootCalcConfig:
     """Historical served config, explicit so default changes cannot move it."""
     values = dict(
+        _SM_V2_6_AXES,
         lcb_z=1.0,
         coverage_fold="gate",
         coverage_live_threshold=1,
@@ -280,7 +316,7 @@ def _prepared(
     uci: str = "move",
     attempts: int = 2,
 ) -> None:
-    overlay.edges[(parent, child)] = EdgeEvidence(
+    overlay.edges[(parent, child)] = _played_edge(
         parent,
         child,
         uci,
@@ -323,7 +359,7 @@ def test_confidence_preserves_sample_freshness_and_review_discount():
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
     overlay = EvidenceOverlay(1, "white")
 
-    overlay.nodes[fen] = NodeEvidence(fen, live_attempts=5, last_live_at=now)
+    overlay.nodes[fen] = _played_node(fen, live_attempts=5, last_live_at=now)
     recent = compute_root_score(fen, "white", graph, overlay, roots, config, now)
     expected = 1.0 - math.exp(-1.0)
     assert recent.confidence == pytest.approx(100.0 * expected)
@@ -332,7 +368,7 @@ def test_confidence_preserves_sample_freshness_and_review_discount():
     stale = compute_root_score(fen, "white", graph, overlay, roots, config, now)
     assert stale.confidence == pytest.approx(100.0 * expected * math.exp(-1.0))
 
-    overlay.nodes[fen] = NodeEvidence(
+    overlay.nodes[fen] = _played_node(
         fen, review_attempts=10, last_review_at=now
     )
     review = compute_root_score(fen, "white", graph, overlay, roots, config, now)
@@ -350,10 +386,10 @@ def test_prepared_children_and_rho_weights():
     roots = _roots(_root(root))
     overlay = EvidenceOverlay(1, "white")
     _prepared(overlay, root, e4, "e2e4", attempts=3)
-    overlay.edges[(root, d4)] = EdgeEvidence(
+    overlay.edges[(root, d4)] = _played_edge(
         root, d4, "d2d4", live_attempts=1, live_passes=1
     )
-    overlay.nodes[c4] = NodeEvidence(c4, is_ghost_target=True)
+    overlay.nodes[c4] = _played_node(c4, is_ghost_target=True)
 
     score = compute_root_score(root, "white", graph, overlay, roots, debug=True)
     debug = next(node for node in score.debug_nodes if node.fen == root)
@@ -392,10 +428,10 @@ def test_coverage_opponent_weights_add_one_shared_off_book_bucket():
     roots = _roots(_root(root))
     overlay = EvidenceOverlay(1, "white")
     _prepared(overlay, root, opponent, "e2e4")
-    overlay.edges[(opponent, off_book_a)] = EdgeEvidence(
+    overlay.edges[(opponent, off_book_a)] = _played_edge(
         opponent, off_book_a, "c7c5", traversal_count=1
     )
-    overlay.edges[(opponent, off_book_b)] = EdgeEvidence(
+    overlay.edges[(opponent, off_book_b)] = _played_edge(
         opponent, off_book_b, "d7d5", traversal_count=1
     )
     overlay.nodes[reference] = _quality(reference, 1.0)
@@ -418,10 +454,10 @@ def test_coverage_opponent_weights_fall_back_to_observed_only_without_reference(
         {opponent: OpeningGraphNode(opponent, "black")}, opponent
     )
     overlay = EvidenceOverlay(1, "white")
-    overlay.edges[(opponent, observed_a)] = EdgeEvidence(
+    overlay.edges[(opponent, observed_a)] = _played_edge(
         opponent, observed_a, "c7c5", traversal_count=1
     )
-    overlay.edges[(opponent, observed_b)] = EdgeEvidence(
+    overlay.edges[(opponent, observed_b)] = _played_edge(
         opponent, observed_b, "d7d5", traversal_count=1
     )
     calculator = _SharedCalculator(
@@ -448,7 +484,7 @@ def test_off_book_excursion_length_is_one_flat_terminal_bucket(excursion_length)
     overlay = EvidenceOverlay(1, "white")
     for ply in range(1, 1 + excursion_length):
         parent, child = fens[ply], fens[ply + 1]
-        overlay.edges[(parent, child)] = EdgeEvidence(
+        overlay.edges[(parent, child)] = _played_edge(
             parent,
             child,
             off_book_line[ply],
@@ -483,7 +519,7 @@ def test_off_book_only_user_choice_retains_structural_fallback_breadth():
     graph = _graph([["e2e4"], ["d2d4"], ["c2c4"]])
     roots = _roots(_root(root))
     off_book_overlay = EvidenceOverlay(1, "white")
-    off_book_overlay.edges[(root, off_book)] = EdgeEvidence(
+    off_book_overlay.edges[(root, off_book)] = _played_edge(
         root, off_book, "a2a3", traversal_count=1
     )
     off_book_calc = _SharedCalculator(
@@ -499,7 +535,7 @@ def test_off_book_only_user_choice_retains_structural_fallback_breadth():
     assert off_book_calc._coverage_fraction(root) == pytest.approx(0.25)
 
     book_overlay = EvidenceOverlay(1, "white")
-    book_overlay.edges[(root, e4)] = EdgeEvidence(
+    book_overlay.edges[(root, e4)] = _played_edge(
         root, e4, "e2e4", traversal_count=1
     )
     book_calc = _SharedCalculator(
@@ -513,7 +549,7 @@ def test_zero_traversal_and_preparation_evidence_do_not_visit_positions():
     opponent, child = _positions(["e2e4", "e7e5"])[1:]
     graph = _graph([["e2e4", "e7e5"]])
     overlay = EvidenceOverlay(1, "white")
-    overlay.edges[(opponent, child)] = EdgeEvidence(
+    overlay.edges[(opponent, child)] = _played_edge(
         opponent,
         child,
         "e7e5",
@@ -523,7 +559,7 @@ def test_zero_traversal_and_preparation_evidence_do_not_visit_positions():
         quality_sum=5.0,
         quality_count=5,
     )
-    overlay.nodes[child] = NodeEvidence(
+    overlay.nodes[child] = _played_node(
         child,
         live_attempts=5,
         live_passes=5,
@@ -556,10 +592,10 @@ def test_routing_breadth_changes_only_coverage_and_report_folded_score_inputs():
     roots = _roots(_root(root))
     touched_at = datetime(2026, 7, 1, tzinfo=timezone.utc)
     overlay = EvidenceOverlay(1, "black")
-    overlay.edges[(root, e4)] = EdgeEvidence(
+    overlay.edges[(root, e4)] = _played_edge(
         root, e4, "e2e4", traversal_count=1
     )
-    overlay.nodes[root] = NodeEvidence(
+    overlay.nodes[root] = _played_node(
         root,
         quality_sum=0.8,
         quality_count=1,
@@ -816,10 +852,10 @@ def test_local_reply_credit_survives_zero_descendant_coverage():
     )[1:]
     graph = _graph([["e2e4", "e7e5", "g1f3", "b8c6"]])
     overlay = EvidenceOverlay(1, "white")
-    overlay.edges[(opponent, answered)] = EdgeEvidence(
+    overlay.edges[(opponent, answered)] = _played_edge(
         opponent, answered, "e7e5", traversal_count=1
     )
-    overlay.edges[(answered, user_move)] = EdgeEvidence(
+    overlay.edges[(answered, user_move)] = _played_edge(
         answered,
         user_move,
         "g1f3",
@@ -865,10 +901,10 @@ def test_transposed_fen_visit_is_shared_across_eligible_parent_routes():
     nodes[deep].children["deep-leaf"] = leaf
     graph = OpeningGraph(nodes, parent_a)
     overlay = EvidenceOverlay(1, "white")
-    overlay.edges[(parent_a, shared)] = EdgeEvidence(
+    overlay.edges[(parent_a, shared)] = _played_edge(
         parent_a, shared, "a-shared", traversal_count=1
     )
-    overlay.edges[(shared, deep)] = EdgeEvidence(
+    overlay.edges[(shared, deep)] = _played_edge(
         shared,
         deep,
         "shared-deep",
@@ -902,7 +938,7 @@ def test_coverage_user_routes_ignore_unchosen_and_ghost_only_alternatives():
     graph = _graph([["e2e4"], ["d2d4"], ["c2c4"]])
     overlay = EvidenceOverlay(1, "white")
     _prepared(overlay, root, e4, "e2e4", attempts=3)
-    overlay.nodes[d4] = NodeEvidence(d4, is_ghost_target=True)
+    overlay.nodes[d4] = _played_node(d4, is_ghost_target=True)
     calculator = _SharedCalculator(
         "white", graph, overlay, _roots(_root(root)), RootCalcConfig(), FOLD_NOW
     )
@@ -946,7 +982,7 @@ def test_terminal_traversal_changes_coverage_without_fabricating_score_credit():
         seeds=[opponent],
     )
     overlay = EvidenceOverlay(1, "white")
-    overlay.edges[(opponent, child)] = EdgeEvidence(
+    overlay.edges[(opponent, child)] = _played_edge(
         opponent, child, "e7e5", traversal_count=1
     )
     traversed = _SharedCalculator(
@@ -983,7 +1019,7 @@ def test_fixed_opponent_topology_traversal_is_coverage_monotone():
         seeds=[opponent],
     )
     overlay = EvidenceOverlay(1, "white")
-    overlay.edges[(opponent, a)] = EdgeEvidence(
+    overlay.edges[(opponent, a)] = _played_edge(
         opponent, a, "e7e5", traversal_count=1
     )
     after = _SharedCalculator(
@@ -996,7 +1032,7 @@ def test_fixed_opponent_topology_traversal_is_coverage_monotone():
         seeds=[opponent],
     )
     replayed_overlay = EvidenceOverlay(1, "white")
-    replayed_overlay.edges[(opponent, a)] = EdgeEvidence(
+    replayed_overlay.edges[(opponent, a)] = _played_edge(
         opponent, a, "e7e5", traversal_count=10_000
     )
     replayed = _SharedCalculator(
@@ -1039,12 +1075,12 @@ def test_route_extension_can_reveal_a_deeper_coverage_gap():
     )
     roots = _roots(_root(opponent))
     terminal_overlay = EvidenceOverlay(1, "white")
-    terminal_overlay.edges[(opponent, terminal)] = EdgeEvidence(
+    terminal_overlay.edges[(opponent, terminal)] = _played_edge(
         opponent, terminal, "e7e5", traversal_count=1
     )
     visit_source = _positions(["c2c4"])[1]
     for index, alternative in enumerate(alternatives):
-        terminal_overlay.edges[(visit_source, alternative)] = EdgeEvidence(
+        terminal_overlay.edges[(visit_source, alternative)] = _played_edge(
             visit_source,
             alternative,
             f"visited-{index}",
@@ -1061,7 +1097,7 @@ def test_route_extension_can_reveal_a_deeper_coverage_gap():
     )
     extended_overlay = EvidenceOverlay(1, "white")
     extended_overlay.edges.update(terminal_overlay.edges)
-    extended_overlay.edges[(terminal, extended)] = EdgeEvidence(
+    extended_overlay.edges[(terminal, extended)] = _played_edge(
         terminal,
         extended,
         "g1f3",
@@ -1104,7 +1140,7 @@ def test_observed_continuations_cross_raw_middlegame_but_book_edges_stop():
     roots = _roots(_root(root))
     overlay = EvidenceOverlay(1, "white")
     _prepared(overlay, root, observed_middle, "observed")
-    overlay.edges[(observed_middle, observed_continuation)] = EdgeEvidence(
+    overlay.edges[(observed_middle, observed_continuation)] = _played_edge(
         observed_middle, observed_continuation, "continuation"
     )
     overlay.nodes[observed_continuation] = _quality(observed_continuation, 1.0)
@@ -1173,7 +1209,7 @@ def test_scoped_root_scores_match_full_named_rows_at_fixed_now():
     )
     overlay = EvidenceOverlay(1, "white")
     _prepared(overlay, root, e4, "e2e4")
-    overlay.edges[(e4, e4e5)] = EdgeEvidence(e4, e4e5, "e7e5")
+    overlay.edges[(e4, e4e5)] = _played_edge(e4, e4e5, "e7e5")
     overlay.nodes[e4e5] = _quality(e4e5, 0.7, count=2)
     now = datetime(2026, 7, 30, tzinfo=timezone.utc)
 
@@ -1210,7 +1246,7 @@ def test_scoped_root_scores_empty_when_overlay_has_no_quality():
     graph = _graph([[]])
     roots = _roots(_root(root))
     overlay = EvidenceOverlay(1, "white")
-    overlay.nodes[root] = NodeEvidence(root, review_attempts=1)
+    overlay.nodes[root] = _played_node(root, review_attempts=1)
 
     assert compute_scoped_root_scores(
         "white", graph, overlay, roots, [root]
@@ -1231,7 +1267,7 @@ def test_scc_cut_does_not_activate_observed_opponent_fallback_cycle():
     graph._nodes[opponent].children["reference"] = reference
     roots = _roots(_root(opponent))
     overlay = EvidenceOverlay(1, "white")
-    overlay.edges[(opponent, observed)] = EdgeEvidence(
+    overlay.edges[(opponent, observed)] = _played_edge(
         opponent, observed, "observed"
     )
     _prepared(overlay, reference, opponent, "repeat-reference")
@@ -1284,8 +1320,8 @@ def test_transposition_sample_size_counts_unique_nodes():
     overlay = EvidenceOverlay(1, "white")
     _prepared(overlay, root, e4, "e2e4")
     _prepared(overlay, root, nf3, "g1f3")
-    overlay.edges[(e4, diamond)] = EdgeEvidence(e4, diamond, "to-d")
-    overlay.edges[(nf3, diamond)] = EdgeEvidence(nf3, diamond, "to-d")
+    overlay.edges[(e4, diamond)] = _played_edge(e4, diamond, "to-d")
+    overlay.edges[(nf3, diamond)] = _played_edge(nf3, diamond, "to-d")
     overlay.nodes[diamond] = _quality(diamond, 1.2, count=2)
 
     score = compute_root_score(root, "white", graph, overlay, roots)
@@ -1297,7 +1333,7 @@ def test_prior_only_ghost_or_review_does_not_create_rows():
     graph = _graph([[]])
     roots = _roots(_root(root))
     overlay = EvidenceOverlay(1, "white")
-    overlay.nodes[root] = NodeEvidence(
+    overlay.nodes[root] = _played_node(
         root,
         review_attempts=1,
         last_review_at=datetime.now(timezone.utc),
@@ -1366,7 +1402,7 @@ def test_underexposed_branch_stays_on_immediate_named_children():
     )
     overlay = EvidenceOverlay(1, "white")
     _prepared(overlay, root, immediate, "e2e4")
-    overlay.edges[(immediate, deepest)] = EdgeEvidence(
+    overlay.edges[(immediate, deepest)] = _played_edge(
         immediate, deepest, "e7e5", traversal_count=1
     )
     overlay.nodes[deepest] = _quality(deepest, 0.8)
@@ -1393,7 +1429,7 @@ def test_underexposed_branch_uses_route_coverage_not_readiness_gate():
     )
     overlay = EvidenceOverlay(1, "white")
     _prepared(overlay, root, opponent, "e2e4")
-    overlay.edges[(opponent, observed)] = EdgeEvidence(
+    overlay.edges[(opponent, observed)] = _played_edge(
         opponent, observed, "e7e5", traversal_count=1
     )
     overlay.nodes[observed] = _quality(observed, 1.0)
@@ -1407,7 +1443,7 @@ def test_underexposed_branch_uses_route_coverage_not_readiness_gate():
     assert summary.opening_key == opponent
     assert summary.value == pytest.approx(0.5)
 
-    overlay.edges[(opponent, unseen)] = EdgeEvidence(
+    overlay.edges[(opponent, unseen)] = _played_edge(
         opponent, unseen, "c7c5", traversal_count=1
     )
     full, _ = compute_all_root_scores(
@@ -1449,10 +1485,10 @@ def test_shared_memo_computes_diamond_nodes_once_per_pass():
     overlay = EvidenceOverlay(1, "white")
     _prepared(overlay, root, left, "e2e4")
     _prepared(overlay, root, right, "d2d4")
-    overlay.edges[(left, leaf)] = EdgeEvidence(
+    overlay.edges[(left, leaf)] = _played_edge(
         left, leaf, "left-leaf", traversal_count=1
     )
-    overlay.edges[(right, leaf)] = EdgeEvidence(
+    overlay.edges[(right, leaf)] = _played_edge(
         right, leaf, "right-leaf", traversal_count=1
     )
     overlay.nodes[root] = _quality(root, 0.8)
@@ -1680,7 +1716,7 @@ def test_position_rows_include_connected_observed_off_book_as_no_data():
     graph = _graph([[]])
     roots = _roots(_root(root, "Start"))
     overlay = EvidenceOverlay(1, "white")
-    overlay.edges[(root, off_book)] = EdgeEvidence(root, off_book, "observed")
+    overlay.edges[(root, off_book)] = _played_edge(root, off_book, "observed")
     overlay.nodes[root] = _quality(root, 0.5)  # evidence at root, none at/below off_book
 
     rows = _position_rows(_calculator(graph, overlay, roots))
@@ -1706,7 +1742,7 @@ def test_position_rows_score_observed_off_book_with_evidence_below():
     graph = _graph([[]])
     roots = _roots(_root(root, "Start"))
     overlay = EvidenceOverlay(1, "white")
-    overlay.edges[(root, off_book)] = EdgeEvidence(root, off_book, "observed")
+    overlay.edges[(root, off_book)] = _played_edge(root, off_book, "observed")
     overlay.nodes[off_book] = _quality(off_book, 1.0)
 
     rows = _position_rows(_calculator(graph, overlay, roots))
@@ -1734,8 +1770,8 @@ def test_position_rows_dedupe_transpositions_to_one_row_per_fen():
     overlay = EvidenceOverlay(1, "white")
     _prepared(overlay, root, left, "e2e4")
     _prepared(overlay, root, right, "d2d4")
-    overlay.edges[(left, leaf)] = EdgeEvidence(left, leaf, "left-leaf")
-    overlay.edges[(right, leaf)] = EdgeEvidence(right, leaf, "right-leaf")
+    overlay.edges[(left, leaf)] = _played_edge(left, leaf, "left-leaf")
+    overlay.edges[(right, leaf)] = _played_edge(right, leaf, "right-leaf")
     overlay.nodes[root] = _quality(root, 0.8)
     overlay.nodes[leaf] = _quality(leaf, 0.9)
 
@@ -1760,7 +1796,7 @@ def test_position_rows_stop_at_book_middlegame_boundary():
     roots = _roots(_root(root))
     overlay = EvidenceOverlay(1, "white")
     _prepared(overlay, root, observed_middle, "observed")
-    overlay.edges[(observed_middle, observed_continuation)] = EdgeEvidence(
+    overlay.edges[(observed_middle, observed_continuation)] = _played_edge(
         observed_middle, observed_continuation, "continuation"
     )
     overlay.nodes[observed_continuation] = _quality(observed_continuation, 1.0)
@@ -1848,7 +1884,7 @@ def test_compute_all_scores_emits_off_book_no_data_rows_without_any_quality():
     graph = _graph([[]])
     roots = _roots(_root(root, "Start"))
     overlay = EvidenceOverlay(1, "white")
-    overlay.edges[(root, off_book)] = EdgeEvidence(root, off_book, "observed")
+    overlay.edges[(root, off_book)] = _played_edge(root, off_book, "observed")
 
     scores, eligible, positions = compute_all_scores(
         "white", graph, overlay, roots, include_synthetic_root=True
@@ -1926,7 +1962,7 @@ def test_config_fingerprint_includes_readiness_fold_fields():
     assert RootCalcConfig().coverage_fold == "gate"
     assert RootCalcConfig().coverage_live_threshold == 1
     assert base != root_calc_config_fingerprint(RootCalcConfig(lcb_z=0.0))
-    assert base != root_calc_config_fingerprint(RootCalcConfig(coverage_fold="off"))
+    assert base != root_calc_config_fingerprint(RootCalcConfig(coverage_fold="gate_x_cov"))
     assert base != root_calc_config_fingerprint(RootCalcConfig(coverage_live_threshold=2))
 
 
@@ -1935,7 +1971,7 @@ def test_config_rejects_unknown_coverage_fold():
     with pytest.raises(ValueError):
         RootCalcConfig(coverage_fold="bogus")
     for mode in ("off", "gate", "gate_x_cov"):
-        assert RootCalcConfig(coverage_fold=mode).coverage_fold == mode
+        assert _sm_v2_6_config(coverage_fold=mode).coverage_fold == mode
 
 
 def _opponent_root_two_replies():
@@ -1965,7 +2001,7 @@ def test_opponent_gate_removes_unprepared_line_freebie():
             graph,
             overlay,
             roots,
-            RootCalcConfig(lcb_z=0.0, coverage_fold=fold, coverage_live_threshold=2),
+            _sm_v2_6_config(lcb_z=0.0, coverage_fold=fold, coverage_live_threshold=2),
         ).opening_score
 
     off = score("off")
@@ -1989,7 +2025,7 @@ def test_perfect_pass_assumes_full_coverage():
         graph,
         overlay,
         roots,
-        RootCalcConfig(lcb_z=0.0, coverage_fold="off", coverage_live_threshold=2),
+        _sm_v2_6_config(lcb_z=0.0, coverage_fold="off", coverage_live_threshold=2),
     ).opening_score
     gate = compute_root_score(
         opp,
@@ -1997,7 +2033,7 @@ def test_perfect_pass_assumes_full_coverage():
         graph,
         overlay,
         roots,
-        RootCalcConfig(lcb_z=0.0, coverage_fold="gate", coverage_live_threshold=2),
+        _sm_v2_6_config(lcb_z=0.0, coverage_fold="gate", coverage_live_threshold=2),
     ).opening_score
     # Perfect denominator = 1.0 (both replies full credit), so gate == 100*0.5*(5/7).
     assert gate == pytest.approx(100.0 * 0.5 * (5.0 / 7.0))
@@ -2031,7 +2067,7 @@ def test_deep_gap_penalized_once_gate_vs_gate_x_cov_diverge():
             graph,
             overlay,
             roots,
-            RootCalcConfig(lcb_z=0.0, coverage_fold=fold, coverage_live_threshold=2),
+            _sm_v2_6_config(lcb_z=0.0, coverage_fold=fold, coverage_live_threshold=2),
         ).opening_score
 
     off, gate, gate_x_cov = score("off"), score("gate"), score("gate_x_cov")
@@ -2060,7 +2096,7 @@ def test_line_606_gate_alone_leak_returns_node_mastery():
             graph,
             overlay,
             roots,
-            RootCalcConfig(lcb_z=0.0, coverage_fold=fold, coverage_live_threshold=2),
+            _sm_v2_6_config(lcb_z=0.0, coverage_fold=fold, coverage_live_threshold=2),
         ).opening_score
 
     off, gate, gate_x_cov = score("off"), score("gate"), score("gate_x_cov")
@@ -2099,10 +2135,10 @@ def test_position_score_hard_zero_for_all_gate_failing_opponent_turn():
     roots = _roots(_root(root))
     overlay = EvidenceOverlay(1, "white")
     # Thin evidence at the reply: subtree live=1, review=0 fails BOTH gate clauses.
-    overlay.nodes[user_leaf] = NodeEvidence(
+    overlay.nodes[user_leaf] = _played_node(
         fen=user_leaf, quality_sum=0.5, quality_count=1, live_attempts=1
     )
-    overlay.edges[(root, off_book)] = EdgeEvidence(root, off_book, "observed")
+    overlay.edges[(root, off_book)] = _played_edge(root, off_book, "observed")
 
     calc = _shared_calc(
         graph,
@@ -2129,8 +2165,10 @@ def test_position_score_hard_zero_for_all_gate_failing_opponent_turn():
 # a change here is a cache-invalidating fingerprint change and must be intentional.
 # ---------------------------------------------------------------------------
 
-# root_calc_config_fingerprint(RootCalcConfig()) — the sm-v2-6 production default.
-GOLDEN = "301c3130cad49253aa87df8f68f578ab7a320c5bc3401170ff5498d7986c1090"
+# root_calc_config_fingerprint(RootCalcConfig()) — the sm-v2-7 production default.
+GOLDEN = "b9f5106b82aeea85b4ec82ee6a82bc91426c9b1a13a0d428ba7acc5aeb8ba797"
+# The sm-v2-6 default, still byte-stable now that it is only a comparator.
+SM_V2_6_GOLDEN = "301c3130cad49253aa87df8f68f578ab7a320c5bc3401170ff5498d7986c1090"
 # The literal historical sm-v2-3 config remains byte-stable for comparisons.
 SM_V2_3_GOLDEN = (
     "7ca0d6541f2fcf372b7548e0e4caead118547335d424a9359fd5089706fcd262"
@@ -2152,10 +2190,11 @@ def test_report_fold_axes_have_sm_v2_4_defaults():
 
 
 def test_config_fingerprint_pins_golden_hashes():
-    # The served default intentionally moves, while both historical comparator
+    # The served default intentionally moves, while the historical comparator
     # configs remain byte-stable.
     assert root_calc_config_fingerprint() == GOLDEN
     assert root_calc_config_fingerprint(RootCalcConfig()) == GOLDEN
+    assert root_calc_config_fingerprint(_sm_v2_6_config()) == SM_V2_6_GOLDEN
     assert root_calc_config_fingerprint(_sm_v2_3_config()) == SM_V2_3_GOLDEN
     assert (
         root_calc_config_fingerprint(
@@ -2380,7 +2419,7 @@ def _fold_fixture():
     roots = _roots(_root(root, "Root"), _root(opp, "Opp"))
     overlay = EvidenceOverlay(1, "white")
     _prepared(overlay, root, opp, "e2e4")
-    overlay.edges[(opp, covered)] = EdgeEvidence(
+    overlay.edges[(opp, covered)] = _played_edge(
         opp, covered, "e7e5", traversal_count=1
     )
     overlay.nodes[root] = _quality(root, 2.0, count=2, at=FOLD_NOW)
@@ -2435,7 +2474,7 @@ def test_report_fold_uses_raw_fraction_not_percent():
 
     p = 2.0
     active = _fold_calc(
-        graph, overlay, roots, RootCalcConfig(report_fold_p=p, report_fold_scope="all")
+        graph, overlay, roots, _sm_v2_6_config(report_fold_p=p, report_fold_scope="all")
     )
     folded, _, _, _ = active._direct_metrics(root)
     assert folded == pytest.approx(quality * frac**p)
@@ -2468,7 +2507,7 @@ def test_report_fold_isolates_opening_score(p, scope, fen_key, in_scope):
     assert quality > 0.0
 
     active = _fold_calc(
-        graph, overlay, roots, RootCalcConfig(report_fold_p=p, report_fold_scope=scope)
+        graph, overlay, roots, _sm_v2_6_config(report_fold_p=p, report_fold_scope=scope)
     )
     folded_q, folded_c, folded_cov, folded_d = active._direct_metrics(fen)
 
@@ -2480,6 +2519,27 @@ def test_report_fold_isolates_opening_score(p, scope, fen_key, in_scope):
     else:
         # Out of scope: effective multiplier 1.0, opening_score untouched.
         assert folded_q == quality
+
+
+def test_served_fold_reads_the_session_ramped_operand():
+    # Served defaults: only a user-turn row's score is folded, by the square root of the
+    # ramped operand rather than of displayed Coverage, and no other channel moves.
+    graph, overlay, roots, root, opp, _covered = _fold_fixture()
+    unfolded = _fold_calc(graph, overlay, roots, RootCalcConfig(report_fold_p=0.0))
+    served = _fold_calc(graph, overlay, roots, RootCalcConfig())
+    (operand,) = compute_root_coverage_decay_sweep(
+        root, "white", graph, overlay, roots,
+        (RootCalcConfig.coverage_depth_decay,),
+        visit_k=RootCalcConfig.report_fold_visit_k,
+    ).values()
+
+    quality, *others = unfolded._direct_metrics(root)
+    folded, *served_others = served._direct_metrics(root)
+    assert folded == pytest.approx(quality * math.sqrt(operand))
+    assert served_others == others
+    # Thinly played, so the ramp is stricter than the Coverage the row shows.
+    assert 0.0 < operand < others[1] / 100.0
+    assert served._direct_metrics(opp) == unfolded._direct_metrics(opp)
 
 
 def test_report_fold_out_of_scope_multiplier_is_identity():
@@ -2494,7 +2554,7 @@ def test_report_fold_out_of_scope_multiplier_is_identity():
         graph,
         overlay,
         roots,
-        RootCalcConfig(report_fold_p=1.5, report_fold_scope="user"),
+        _sm_v2_6_config(report_fold_p=1.5, report_fold_scope="user"),
     )
     assert user_scope._direct_metrics(opp) == dormant
 
@@ -2503,7 +2563,7 @@ def test_sm_v2_6_full_coverage_user_turn_fold_is_identity():
     graph, overlay, roots, root, _opp, _covered = _fold_fixture()
     uncovered = _positions(["e2e4", "c7c5"])[2]
     opponent = _positions(["e2e4"])[1]
-    overlay.edges[(opponent, uncovered)] = EdgeEvidence(
+    overlay.edges[(opponent, uncovered)] = _played_edge(
         opponent, uncovered, "c7c5", traversal_count=1
     )
     overlay.nodes[uncovered] = _quality(
@@ -2511,7 +2571,7 @@ def test_sm_v2_6_full_coverage_user_turn_fold_is_identity():
     )
 
     historical = _fold_calc(graph, overlay, roots, _sm_v2_3_config())
-    current = _fold_calc(graph, overlay, roots, RootCalcConfig())
+    current = _fold_calc(graph, overlay, roots, _sm_v2_6_config())
     historical_metrics = historical._direct_metrics(root)
     current_metrics = current._direct_metrics(root)
 
@@ -2519,7 +2579,7 @@ def test_sm_v2_6_full_coverage_user_turn_fold_is_identity():
     assert current_metrics == pytest.approx(historical_metrics)
 
 
-def test_sm_v2_6_zero_coverage_user_turn_hard_zeros_positive_quality():
+def test_zero_coverage_user_turn_hard_zeros_positive_quality():
     # A user-turn row can have structural book children but no prepared edge. Its
     # own mastery still gives the historical p=0 scorer positive quality, while the
     # coverage channel is exactly zero. The active sqrt fold intentionally makes
@@ -2567,7 +2627,7 @@ def test_visit_coverage_ignores_ghost_score_weight_and_stays_bounded():
     # observed one-ULP overshoot. Coverage follows only the traversed routes.
     moves_by_child = {child: move for move, child in children_by_move.items()}
     ordered_children = sorted(children_by_move.values())
-    overlay.nodes[ordered_children[0]] = NodeEvidence(
+    overlay.nodes[ordered_children[0]] = _played_node(
         ordered_children[0], is_ghost_target=True
     )
     for child, attempts in zip(ordered_children[1:], (2, 11, 5), strict=True):
@@ -2580,7 +2640,7 @@ def test_visit_coverage_ignores_ghost_score_weight_and_stays_bounded():
     assert historical._calc(root, False)[2] == 1.0
     unfolded = historical._direct_metrics(root)
 
-    active = _fold_calc(graph, overlay, roots, RootCalcConfig())
+    active = _fold_calc(graph, overlay, roots, _sm_v2_6_config())
     assert active._calc(root, False)[2] == 1.0
     assert active._direct_metrics(root) == unfolded
 
@@ -2597,7 +2657,7 @@ def test_report_fold_clamps_both_tolerated_coverage_boundaries(
     # raw to preserve the report fold's non-score-channel identity contract.
     graph, overlay, roots, root, opp, covered = _fold_fixture()
     key = _normalized(root)
-    active = _fold_calc(graph, overlay, roots, RootCalcConfig())
+    active = _fold_calc(graph, overlay, roots, _sm_v2_6_config())
     active._metrics[(key, False)] = (0.6, 0.0, near_boundary, 0.5)
     active._metrics[(key, True)] = (1.0, 0.0, 1.0, 0.5)
 
@@ -2621,7 +2681,7 @@ def test_report_fold_invalid_active_coverage_fails_closed():
             graph,
             overlay,
             roots,
-            RootCalcConfig(report_fold_p=0.5, report_fold_scope="all"),
+            _sm_v2_6_config(report_fold_p=0.5, report_fold_scope="all"),
         )
         # Poison the shared memo so _calc surfaces an out-of-range coverage fraction.
         active._metrics[(key, False)] = (0.6, 0.0, bad, 0.5)
@@ -2654,7 +2714,7 @@ def test_report_fold_invalid_active_coverage_fails_closed():
         graph,
         overlay,
         roots,
-        RootCalcConfig(report_fold_p=0.5, report_fold_scope="user"),
+        _sm_v2_6_config(report_fold_p=0.5, report_fold_scope="user"),
     )
     out_of_scope._metrics[(opp_key, False)] = (0.6, 0.0, 1.5, 0.3)
     out_of_scope._metrics[(opp_key, True)] = (1.0, 0.0, 1.0, 0.3)
@@ -2673,14 +2733,14 @@ def test_isolate_rows_omits_only_invalid_reported_rows(monkeypatch):
     overlay.nodes[e4] = _quality(e4, 1.0)
     overlay.nodes[d4] = _quality(d4, 1.0)
 
-    original = _SharedCalculator._coverage_fraction
+    original = _SharedCalculator._fold_coverage_fraction
 
-    def poisoned_coverage(self, fen):
+    def poisoned_coverage(self, fen, **kwargs):
         if _normalized(fen) == d4:
             return 1.5
-        return original(self, fen)
+        return original(self, fen, **kwargs)
 
-    monkeypatch.setattr(_SharedCalculator, "_coverage_fraction", poisoned_coverage)
+    monkeypatch.setattr(_SharedCalculator, "_fold_coverage_fraction", poisoned_coverage)
     isolation = RowIsolationTelemetry()
     scores, eligible, positions = compute_all_scores(
         "white",
@@ -2992,7 +3052,7 @@ def test_drop_user_nonpositive_child_denominator_falls_back():
     # narrow perfect-child _calc stub (poisoned memo) forces the zero denominator; the
     # row must fall back to the ordinary node ratio rather than dividing by zero.
     graph, overlay, roots, root, opp, covered = _fold_fixture()
-    drop = _fold_calc(graph, overlay, roots, RootCalcConfig(report_self_term="drop_user"))
+    drop = _fold_calc(graph, overlay, roots, _sm_v2_6_config(report_self_term="drop_user"))
     key = _normalized(root)
 
     weights = drop._get_weights(key)
@@ -3018,7 +3078,7 @@ def test_drop_user_composes_with_fold_exactly_once():
     p = 1.5
     key = _normalized(root)
 
-    base = _fold_calc(graph, overlay, roots, RootCalcConfig())
+    base = _fold_calc(graph, overlay, roots, _sm_v2_6_config())
     _, base_conf, cov_pct, base_depth = base._direct_metrics(root)
     frac = cov_pct / 100.0
     assert 0.0 < frac < 1.0  # a real fractional coverage the fold can bite
@@ -3034,7 +3094,7 @@ def test_drop_user_composes_with_fold_exactly_once():
         graph,
         overlay,
         roots,
-        RootCalcConfig(
+        _sm_v2_6_config(
             report_fold_p=p, report_fold_scope="all", report_self_term="drop_user"
         ),
     )
@@ -3155,7 +3215,7 @@ def test_report_debug_multiplier_scope_and_dormant():
         graph,
         overlay,
         roots,
-        RootCalcConfig(report_fold_p=p, report_fold_scope="user"),
+        _sm_v2_6_config(report_fold_p=p, report_fold_scope="user"),
     )
     _, _, root_cov_pct, _ = active._direct_metrics(root)
     active._direct_metrics(opp)
@@ -3333,7 +3393,7 @@ def test_user14_clock_invariant(user14_scenario):
     assert at_other.coverage == pytest.approx(at_synth.coverage)
 
 
-def test_checked_in_user14_fixture_matches_sm_v2_6_and_behavior():
+def test_checked_in_user14_fixture_matches_sm_v2_7_and_behavior():
     fixture_path = (
         Path(__file__).resolve().parents[1]
         / "src"
@@ -3343,7 +3403,7 @@ def test_checked_in_user14_fixture_matches_sm_v2_6_and_behavior():
     )
     checked_in = json.loads(fixture_path.read_text(encoding="utf-8"))
     regenerated = cal.build_user14_fixture(
-        cal.SM_V2_6_DEFAULT_CELL,
+        cal.SM_V2_7_DEFAULT_CELL,
         cal.SCORE_MODEL_VERSION,
         as_of=cal.SYNTHETIC_AS_OF,
     )
@@ -3354,23 +3414,20 @@ def test_checked_in_user14_fixture_matches_sm_v2_6_and_behavior():
         else:
             assert checked_in[key] == expected
 
-    historical = cal.build_user14_fixture(
-        cal.CURRENT_SM_V2_3_CELL,
-        "sm-v2-3",
-        as_of=cal.SYNTHETIC_AS_OF,
+    sm_v2_6 = cal.build_user14_fixture(
+        cal.SM_V2_6_DEFAULT_CELL, "sm-v2-6", as_of=cal.SYNTHETIC_AS_OF
     )
-    assert checked_in["model_version"] == "sm-v2-6"
+    assert checked_in["model_version"] == "sm-v2-7"
     assert checked_in["config_fingerprint"] == root_calc_config_fingerprint()
-    assert checked_in["black_root_score"] == pytest.approx(
-        historical["black_root_score"]
-        * checked_in["root_coverage_fraction"] ** checked_in["report_fold_p"]
-    )
-    assert checked_in["caro_child_score"] == pytest.approx(
-        historical["caro_child_score"], abs=1e-12
-    )
-    assert checked_in["white_root_score"] == pytest.approx(
-        historical["white_root_score"], abs=1e-12
-    )
+    # Displayed Coverage does not move at the flip.
+    assert checked_in["root_coverage_fraction"] == sm_v2_6["root_coverage_fraction"]
+    # The accepted exception to parent <= best child (g-user-parent-gap): 1.e4 scores
+    # above the Caro, and further above than sm-v2-6 did.
+    def gap(fixture):
+        return fixture["black_root_score"] - fixture["caro_child_score"]
+
+    assert gap(sm_v2_6) == pytest.approx(12.48, abs=0.01)
+    assert gap(checked_in) == pytest.approx(21.63, abs=0.01)
 
 
 # ---------------------------------------------------------------------------
@@ -3382,8 +3439,7 @@ def test_checked_in_user14_fixture_matches_sm_v2_6_and_behavior():
 # non-leaf by its own perfect value, making every node's score channel a ratio whose
 # perfect pass is exactly 1.0 and a reply's influence its weight alone.
 #
-# The axes land DORMANT: "sums" stays the default until g-sm-v2-7-release, so the
-# whole suite must be green unchanged. The fixtures below are the ported probes from
+# "ratio" is served from sm-v2-7 on; "sums" stays as the sm-v2-6 comparator. The fixtures below are the ported probes from
 # scripts/sign_test_opening_score.py, so the bands asserted here are the ones that
 # script measures rather than literals with no instrument behind them.
 # ---------------------------------------------------------------------------
@@ -3395,6 +3451,7 @@ _INHERITED_SHARE = RootCalcConfig.gamma / (1.0 + RootCalcConfig.gamma)
 def _ratio_probe_config(**overrides) -> RootCalcConfig:
     """The sign-test script's axes: served sm-v2-6 with the report fold held OFF."""
     values = dict(
+        _SM_V2_6_AXES,
         lcb_z=1.0,
         coverage_fold="gate",
         coverage_live_threshold=1,
@@ -3438,15 +3495,14 @@ def _branch_norm_calculator(config: RootCalcConfig) -> _SharedCalculator:
     return calc
 
 
-# --- 1. dormancy: landing moves no served number and no fingerprint ---------
+# --- 1. served values, and the comparators they leave byte-stable ------------
 
 
-def test_branch_norm_axes_land_dormant():
+def test_ratio_is_served_and_leaves_the_comparator_fingerprints_alone():
     config = RootCalcConfig()
-    assert config.branch_norm == "sums"
+    assert config.branch_norm == "ratio"
     assert config.branch_share is None
     assert BRANCH_NORM_MODES == frozenset({"sums", "ratio"})
-    # The served/comparator fingerprints are byte-identical to the pre-landing ones.
     assert root_calc_config_fingerprint(config) == GOLDEN
     assert root_calc_config_fingerprint(_sm_v2_3_config()) == SM_V2_3_GOLDEN
     assert (
@@ -3455,9 +3511,12 @@ def test_branch_norm_axes_land_dormant():
         )
         == BASELINE_GOLDEN
     )
-    # ...and turning the axis on DOES move it, so the dormancy above is a real
-    # no-op rather than an axis the fingerprint cannot see.
-    assert root_calc_config_fingerprint(RootCalcConfig(branch_norm="ratio")) != GOLDEN
+    assert root_calc_config_fingerprint(_sm_v2_6_config()) == SM_V2_6_GOLDEN
+    # The axis moves the fingerprint on its own.
+    assert (
+        root_calc_config_fingerprint(_sm_v2_6_config(branch_norm="ratio"))
+        != SM_V2_6_GOLDEN
+    )
 
 
 # --- 2. validation ---------------------------------------------------------
@@ -3484,10 +3543,13 @@ def test_config_rejects_branch_share_under_sums():
     # lambda is INERT under "sums": the sums arm reads gamma and never the share. A
     # silently-dropped value is the worse failure here, because the value would look
     # swept while changing nothing.
-    with pytest.raises(ValueError):
-        RootCalcConfig(branch_norm="sums", branch_share=0.5)
+    with pytest.raises(ValueError, match="branch_share is inert"):
+        _sm_v2_6_config(branch_share=0.5)
     # The omitted spelling is of course fine.
-    assert RootCalcConfig(branch_norm="sums", branch_share=None).branch_share is None
+    assert _sm_v2_6_config(branch_share=None).branch_share is None
+    # The served frontier axes need "ratio", so "sums" on its own is refused too.
+    with pytest.raises(ValueError, match="only supported with branch_norm='ratio'"):
+        RootCalcConfig(branch_norm="sums")
 
 
 # --- 3. lambda identity and its canonical form ------------------------------
@@ -3767,7 +3829,7 @@ def test_drop_user_under_ratio_is_the_weighted_mean_of_child_ratios():
 
 # --- 10. the frontier-expansion drag, pinned as a KNOWN LIMIT ---------------
 #
-# This is the drag under the default frontier_credit="charge". What each alternative
+# This is the drag under frontier_credit="charge". What each alternative
 # trades for it is pinned at the end of this file (g-frontier-limits).
 
 
@@ -3780,8 +3842,9 @@ def test_frontier_expansion_drag_is_a_known_cumulative_limit_not_one_step():
     the user drills it correctly, so the row declines at EVERY step. A test pinning
     only the admission step would let that drift through.
 
-    This is a KNOWN LIMIT, not a contract: the leaf-credit semantics decision is owned
-    by g-ratio-frontier-drag, and the flip is blocked on it. The band below is what
+    This is a KNOWN LIMIT, not a contract. g-ratio-frontier-drag kept it: the served
+    "unprepared_charged" at 0.0 has the same drag, an accepted exception that is pinned at
+    the end of this file with the served ramp on. The band below is what
     `sign_test_opening_score.py phase` measures, not a guess.
     """
     shape = sign_test.MIX_SHAPES["new move only"]
@@ -4030,20 +4093,20 @@ def test_lambda_is_the_continuation_share_of_a_user_non_leaf():
 # Report-fold visit ramp (g-report-fold-ramp).
 #
 # report_fold_visit_k swaps the fold's binary visit bit for 1 - exp(-n / k) over the n
-# distinct sessions that reached a position, read along the user's best-covered route. It
-# lands DORMANT (None), and the displayed Coverage channel stays binary on or off. The k
-# values here are arbitrary: g-sm-v2-7-release picks the constant.
+# distinct sessions that reached a position, read along the user's best-covered route.
+# The displayed Coverage channel stays binary on or off. sm-v2-7 serves k=3; the other k
+# values here are arbitrary.
 # ---------------------------------------------------------------------------
 
 
-def test_visit_ramp_lands_dormant_and_moves_the_fingerprint_when_active():
-    assert RootCalcConfig().report_fold_visit_k is None
+def test_visit_ramp_is_served_and_moves_the_fingerprint():
+    assert RootCalcConfig().report_fold_visit_k == 3.0
     assert root_calc_config_fingerprint(RootCalcConfig()) == GOLDEN
     on = {
         root_calc_config_fingerprint(RootCalcConfig(report_fold_visit_k=k))
-        for k in (2.0, 3.0)
+        for k in (2.0, 5.0, None)
     }
-    assert len(on | {GOLDEN}) == 3
+    assert len(on | {GOLDEN}) == 4
     assert root_calc_config_fingerprint(
         RootCalcConfig(report_fold_visit_k=2)
     ) == root_calc_config_fingerprint(RootCalcConfig(report_fold_visit_k=2.0))
@@ -4251,10 +4314,10 @@ def test_visit_ramp_counts_sessions_not_traversals_on_either_side():
     def fraction(first: set[str], second: set[str], traversals: int) -> float:
         overlay = EvidenceOverlay(1, "white")
         overlay.nodes[root] = _quality(root, 1.0)
-        overlay.edges[(root, opp)] = EdgeEvidence(
+        overlay.edges[(root, opp)] = _played_edge(
             root, opp, "e2e4", traversal_count=traversals, session_ids=first
         )
-        overlay.edges[(opp, leaf)] = EdgeEvidence(
+        overlay.edges[(opp, leaf)] = _played_edge(
             opp, leaf, "e7e5", traversal_count=traversals, session_ids=second
         )
         calc = _shared_calc(
@@ -4301,8 +4364,10 @@ def test_visit_ramp_refuses_traversed_edges_without_session_ids():
     # Edges rebuilt from OpeningPositionEdge rows look exactly like this. Reading them
     # as unvisited would silently lower every user-turn row.
     graph, overlay, roots, root, _opp, _covered = _fold_fixture()
-    _fold_calc(graph, overlay, roots, RootCalcConfig())._direct_metrics(root)
-    calc = _fold_calc(graph, overlay, roots, RootCalcConfig(report_fold_visit_k=3.0))
+    for edge in overlay.edges.values():
+        edge.session_ids.clear()
+    _fold_calc(graph, overlay, roots, _sm_v2_6_config())._direct_metrics(root)
+    calc = _fold_calc(graph, overlay, roots, RootCalcConfig())
     with pytest.raises(ValueError, match="session_ids"):
         calc._direct_metrics(root)
 
@@ -4328,14 +4393,21 @@ def test_visit_ramp_drop_on_public_anchors_fades_with_practice():
 #
 # frontier_credit chooses how a user position scores a continuation it has not met yet,
 # and readiness_ramp replaces the 0/1 readiness gate with a ramp over distinct sessions.
-# Both land DORMANT and need branch_norm="ratio". These tests prove that the defaults
-# move nothing and that each new branch computes the value it claims. The measured limits
-# of the candidates belong to g-frontier-limits.
+# Both need branch_norm="ratio". sm-v2-7 serves "unprepared_charged" at 0.0 and the ramp
+# at k=1. These tests prove that each branch computes the value it claims. The measured
+# limits of the candidates belong to g-frontier-limits.
 # ---------------------------------------------------------------------------
 
 _NEUTRAL = {"frontier_credit": "neutral"}
 _RAMP = {"readiness_ramp": "sessions", "readiness_ramp_k": 1.96}
 _UNPREPARED_CREDITS = (0.0, 0.5, 0.9)
+_SERVED_FRONTIER = {
+    name: getattr(RootCalcConfig, name)
+    for name in (
+        "frontier_credit", "frontier_unprepared_credit",
+        "readiness_ramp", "readiness_ramp_k",
+    )
+}
 
 
 def _unprepared(credit) -> dict:
@@ -4357,13 +4429,15 @@ def _frontier_config(**overrides) -> RootCalcConfig:
     return _ratio_probe_config(branch_norm="ratio", **overrides)
 
 
-# --- 1. dormancy -----------------------------------------------------------
+# --- 1. served values ------------------------------------------------------
 
 
-def test_frontier_axes_land_dormant_and_move_the_fingerprint_when_active():
+def test_frontier_axes_are_served_and_each_moves_the_fingerprint():
     config = RootCalcConfig()
-    assert (config.frontier_credit, config.frontier_unprepared_credit) == ("charge", None)
-    assert (config.readiness_ramp, config.readiness_ramp_k) == ("step", None)
+    assert (config.frontier_credit, config.frontier_unprepared_credit) == (
+        "unprepared_charged", 0.0
+    )
+    assert (config.readiness_ramp, config.readiness_ramp_k) == ("sessions", 1.0)
     assert FRONTIER_CREDIT_MODES == {"charge", "neutral", "unprepared_charged"}
     assert READINESS_RAMP_MODES == {"step", "sessions"}
     assert root_calc_config_fingerprint(config) == GOLDEN
@@ -4375,7 +4449,7 @@ def test_frontier_axes_land_dormant_and_move_the_fingerprint_when_active():
     # Every field moves it, the two companions on their own as well.
     arms = [{}, *_FRONTIER_ARMS.values(), _RAMP | {"readiness_ramp_k": 3.0}]
     prints = {
-        root_calc_config_fingerprint(RootCalcConfig(branch_norm="ratio", **arm))
+        root_calc_config_fingerprint(_sm_v2_6_config(branch_norm="ratio", **arm))
         for arm in arms
     }
     assert len(prints | {GOLDEN}) == len(arms) + 1
@@ -4412,7 +4486,7 @@ def test_frontier_axes_land_dormant_and_move_the_fingerprint_when_active():
 )
 def test_config_rejects_bad_frontier_axes(overrides, message):
     with pytest.raises(ValueError, match=message):
-        RootCalcConfig(**{"branch_norm": "ratio", **overrides})
+        _sm_v2_6_config(**{"branch_norm": "ratio", **overrides})
 
 
 @pytest.mark.parametrize("arm", [_unprepared(0.5), _RAMP])
@@ -5007,10 +5081,11 @@ def test_neutral_still_drags_when_the_new_line_runs_deep_is_a_known_limit():
     [
         ({}, -4.065, 0, (0.0, 0.0)),
         (_unprepared(0.0), -4.065, 0, (0.0, 0.0)),
+        (_SERVED_FRONTIER, -4.065, 0, (0.0, 0.0)),
         (_NEUTRAL, 1.599, 7, (-9.641, -11.564)),
         (_NEUTRAL | _RAMP, 1.599, 14, (-5.445, -6.540)),
     ],
-    ids=["charge", "unprepared 0.0", "neutral", "neutral+ramp"],
+    ids=["charge", "unprepared 0.0", "served", "neutral", "neutral+ramp"],
 )
 def test_no_candidate_clears_both_the_drag_and_the_sign_contract(
     arm, drag, drops, worst
@@ -5038,6 +5113,51 @@ def test_no_candidate_clears_both_the_drag_and_the_sign_contract(
             # Every depth from 2 up fails on the very first drill of the new reply.
             first = {step["depth"] for step in lowering if step["drill"] == 1}
             assert first == set(range(2, 9))
+
+
+def test_no_strong_drill_lowers_a_reported_score_under_the_served_defaults(monkeypatch):
+    """The g-drill-score-swings contract on ``sweep`` and ``flip``, on the score players
+    see rather than the pre-fold one. sm-v2-6 fails both.
+
+    Neither grid reaches the two accepted exceptions: a further move where one is prepared
+    (the drag above), and a new reply where the book has none (test_opening_cache.py,
+    test_playing_on_past_the_book_still_lowers_rows).
+    """
+
+    def reported_rows(graph, overlay, roots, ancestors, config):
+        config = replace(
+            config,
+            report_fold_p=RootCalcConfig.report_fold_p,
+            report_fold_visit_k=(
+                None
+                if config.branch_norm == "sums"
+                else RootCalcConfig.report_fold_visit_k
+            ),
+        )
+        calc = _SharedCalculator("white", graph, overlay, roots, config, sign_test.NOW)
+        return {key: calc._direct_metrics(key)[0] for key in ancestors}
+
+    monkeypatch.setattr(sign_test, "_prefold_rows", reported_rows)
+
+    def falls(axes) -> tuple[int, int]:
+        config = sign_test._config(axes=axes)
+        sweep = [
+            row["step"]
+            for mature in sign_test.SWEEP_SIBLINGS.values()
+            for row in sign_test._sweep_steps(config, mature)
+        ]
+        flip = [
+            change
+            for quality in (0.2, 0.5, 0.7)
+            for continuation in (0, sign_test.CONTINUATION_SESSIONS)
+            for point in sign_test._flip_points(quality, continuation, 5, axes)
+            for change in point["sel"]
+        ]
+        assert (len(sweep), len(flip)) == (768, 648)
+        return sum(x < -1e-9 for x in sweep), sum(x < -1e-9 for x in flip)
+
+    assert falls(sign_test.Axes(branch_norm="ratio", **_SERVED_FRONTIER)) == (0, 0)
+    assert falls(sign_test.Axes()) == (17, 524)
 
 
 # (fail quality, branch-head score before the flip, smallest and largest change).

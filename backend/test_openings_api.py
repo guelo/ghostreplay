@@ -79,6 +79,7 @@ def _overlay_with_evidence() -> EvidenceOverlay:
         live_passes=4,
         live_fails=1,
         last_live_at=datetime(2026, 3, 1, tzinfo=timezone.utc),
+        session_ids={f"s{i}" for i in range(5)},
     )
     overlay.edges[(ROOT_FEN, CHILD_FEN)] = EdgeEvidence(
         parent_fen=ROOT_FEN,
@@ -87,6 +88,7 @@ def _overlay_with_evidence() -> EvidenceOverlay:
         live_attempts=5,
         live_passes=4,
         traversal_count=5,
+        session_ids={f"s{i}" for i in range(5)},
     )
     return overlay
 

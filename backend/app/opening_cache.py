@@ -84,6 +84,14 @@ _VALID_PLAYER_COLORS = {"white", "black"}
 # independently stamps root_calc_config_fingerprint(), so a config-only retune can
 # keep this version without allowing cross-config delta subtraction.
 #
+# sm-v2-7: the score channel is normalised at every position instead of once at the
+# root (branch_norm="ratio"), an unprepared position no longer keeps its continuation
+# credit, and both the opponent coverage gate and the user-turn report fold ramp over
+# distinct sessions instead of switching on at the first visit. Displayed Coverage is
+# unchanged. This stops a strong drill from lowering a row, with two accepted
+# exceptions: drilling a further move where one is already prepared, and meeting a new
+# reply where the book has none (g-past-book-drag).
+#
 # sm-v2-4: user-turn reported rows additionally fold their whole pre-fold
 # quality by sqrt(coverage); opponent-turn rows retain the recursive coverage
 # gate without a second report-time fold.
@@ -103,7 +111,7 @@ _VALID_PLAYER_COLORS = {"white", "black"}
 # (recompute_opening_scores_if_needed) would serve them with no direct rows. The
 # bump changes registry_fingerprint -> registry drift -> exactly one recompute per
 # (user, color) on first read after deploy, backfilling position rows.
-SCORE_MODEL_VERSION = "sm-v2-6"
+SCORE_MODEL_VERSION = "sm-v2-7"
 
 # Persisted-read-model schema version. Bump when the SET of persisted batch
 # read-model tables/columns changes (NOT the scoring math — that is

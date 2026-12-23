@@ -90,6 +90,8 @@ def _fold_ops(cell, *, cov, opp_cov, root_score, opp_score):
     return dict(
         synth_root_coverage_fraction=cov,
         synth_opp_root_coverage_fraction=opp_cov,
+        synth_root_fold_coverage_fraction=cov,
+        synth_opp_root_fold_coverage_fraction=opp_cov,
         synth_user_turn_multiplier=um,
         # pre_fold_quality * multiplier == the reported score, to the last ulp.
         synth_user_turn_pre_fold_quality=root_score / um,
@@ -114,6 +116,8 @@ def _cand_ops(cell):
         synth_black_root_score=25.0,
         synth_caro_child_score=30.0,
         broad_guard_opp_score=75.0,
+        deep_guard_opp_score=75.0,
+        mix_guard_opp_score=75.0,
         specialist_pre_fold_quality=80.0,
         user_tp_score=25.0,
         # opp_score 25.0 (not 50.0): pre_fold_quality is opp_score / opp_cov**p, which at
@@ -128,6 +132,8 @@ def _ref_ops(cell):
         synth_black_root_score=40.0,
         synth_caro_child_score=45.0,
         broad_guard_opp_score=80.0,
+        deep_guard_opp_score=80.0,
+        mix_guard_opp_score=80.0,
         specialist_pre_fold_quality=80.0,
         user_tp_score=80.0,
         **_fold_ops(cell, cov=0.5, opp_cov=0.5, root_score=40.0, opp_score=40.0),
@@ -168,6 +174,14 @@ _FIT_COLORS = ("white", "black", "white", "black", "white", "black")
 
 def _dcr(ops):
     return cal.DiagnosticCellResult(**ops)
+
+
+def _real_dcr(cell):
+    """The operands the release path really computes for this cell."""
+    return cal._diagnostic_cell_result(
+        cal._user14_scenario(), cal._fold_mirror_scenario(), cell,
+        as_of=cal.SYNTHETIC_AS_OF,
+    )
 
 
 def _ops_for(cell, *, arm1_ops=_cand_ops, arm2_ops=_arm2_ops):
@@ -380,13 +394,14 @@ class TestHappyPaths:
         r = cal.select_candidate(_arm1_winner_inputs())
         assert r.winner_cutoffs == r.winner.provisional_cutoffs
 
-    def test_candidate_enumeration_is_eight_in_pinned_order(self):
+    def test_candidate_enumeration_is_nine_in_pinned_order(self):
         r = cal.select_candidate(_arm1_winner_inputs())
-        assert len(r.candidates) == 8
+        assert len(r.candidates) == 9
         seq = [(c.role, c.p) for c in r.candidates]
         assert seq == [
             ("arm1", 0.25), ("arm1", 0.5), ("arm1", 0.75), ("arm1", 1.0),
             ("arm2", 0.25), ("arm2", 0.5), ("arm2", 0.75), ("arm2", 1.0),
+            ("arm5", 0.5),
         ]
 
     def test_arm1_win_leaves_arm2_lazy(self):
@@ -750,7 +765,7 @@ class TestB1Reference:
 
     def test_b1_excluded_from_candidates_and_reason(self):
         r = cal.select_candidate(_arm1_winner_inputs())
-        assert all(c.role in ("arm1", "arm2") for c in r.candidates)
+        assert all(c.role in ("arm1", "arm2", "arm5") for c in r.candidates)
         assert cal.B1_CELL not in {c.cell for c in r.candidates}
 
     def test_reference_result_invariants(self):
@@ -776,7 +791,7 @@ class TestReleasePolicy:
     def test_private_arm_swap_elects_arm2(self):
         inputs = _arm1_winner_inputs()  # ARM-1 legitimately wins
         assert cal.select_candidate(inputs).winner.role == "arm1"
-        swapped = cal._select_candidate(inputs, (cal.ARM2, cal.ARM1))
+        swapped = cal._select_candidate(inputs, (cal.ARM2, cal.ARM1, cal.ARM5))
         assert swapped.winner is not None and swapped.winner.role == "arm2"
 
 
@@ -787,9 +802,45 @@ class TestReleasePolicy:
 
 class TestArmDescriptors:
     def test_release_arms(self):
-        assert [a.role for a in cal.RELEASE_ARMS] == ["arm1", "arm2"]
+        assert [a.role for a in cal.RELEASE_ARMS] == ["arm1", "arm2", "arm5"]
         assert cal.ARM1.fold_symmetry_check_count == 7
         assert cal.ARM2.fold_symmetry_check_count == 5
+        assert cal.ARM5.fold_symmetry_check_count == 5
+
+    def test_arm5_is_the_served_cell_and_nothing_else(self):
+        assert cal.ARM5.cells == (cal.SM_V2_7_DEFAULT_CELL,)
+        for cells in (cal.arm2_cells(), (cal.SM_V2_7_DEFAULT_CELL,) * 2):
+            with pytest.raises(ValueError):
+                cal.Arm("arm5", "user", cells, 5)
+
+    def test_every_arm_before_arm5_fails_a_gate_no_cohort_can_change(self):
+        # What keeps the lazy last arm always evaluated, and what makes a run return
+        # no_ship for the served cell too (g-user-parent-gap).
+        for arm in cal.RELEASE_ARMS:
+            for cell in arm.cells:
+                assert not cal._parent_le_child_raw(_real_dcr(cell)).passed, cell.label
+
+    def test_served_cell_passes_the_synthetic_guards_on_real_operands(self):
+        ref = _real_dcr(cal.CURRENT_SM_V2_3_CELL)
+        served = _real_dcr(cal.SM_V2_7_DEFAULT_CELL)
+        assert cal._opp_guard(served, ref).passed
+        assert cal._leak(served, ref).passed
+        fold = cal._fold_symmetry(served, cal.ARM5, 0.5)
+        assert fold.passed
+        # The displayed Coverage is not what this cell's fold reads, so grading the
+        # multiplier against it would reject the cell.
+        displayed = dataclasses.replace(
+            served,
+            synth_root_fold_coverage_fraction=served.synth_root_coverage_fraction,
+        )
+        assert not cal._fold_symmetry(displayed, cal.ARM5, 0.5).passed
+
+    @pytest.mark.parametrize("field", ["deep_guard_opp_score", "mix_guard_opp_score"])
+    def test_a_drop_only_the_wider_guards_see_fails_the_opponent_guard(self, field):
+        ref = _dcr(_ref_ops(cal.CURRENT_SM_V2_3_CELL))
+        ops = _cand_ops(cal.SM_V2_7_DEFAULT_CELL)
+        assert cal._opp_guard(_dcr(ops), ref).passed
+        assert not cal._opp_guard(_dcr({**ops, field: 60.0}), ref).passed
 
     def test_scope_cell_mismatch_raises(self):
         with pytest.raises(ValueError):
@@ -1992,7 +2043,7 @@ class TestSummaryDecisionConsistency:
     def test_a_duplicated_candidate_standing_in_for_a_dropped_one_fails(self):
         summary = self._ship()
         summary["candidates"][1] = copy.deepcopy(summary["candidates"][0])
-        assert len(summary["candidates"]) == 8  # the COUNT is still right
+        assert len(summary["candidates"]) == 9  # the COUNT is still right
         with pytest.raises(cal.SummarySchemaError):
             cal.validate_summary_schema(summary, MOUNTED)
 

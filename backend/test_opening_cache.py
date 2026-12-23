@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
-from dataclasses import fields, replace
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import uuid
 from unittest.mock import patch
 
+import chess
 import pytest
 from sqlalchemy import event
 
@@ -57,7 +58,6 @@ from app.opening_cache import (
 from app.opening_score_scheduler import OpeningScoreTrigger
 from app.game_phase import DIVIDER_VERSION
 from app.opening_evidence import (
-    EdgeEvidence,
     FRESHNESS_CONTRACT_VERSION,
     OPENING_EVIDENCE_INPUTS_VERSION,
 )
@@ -1164,11 +1164,17 @@ def test_sm_v2_3_config_and_model_version_recomputes_once(db_session):
             report_fold_p=0.0,
             report_fold_scope="all",
             report_self_term="keep",
+            branch_norm="sums",
+            report_fold_visit_k=None,
+            frontier_credit="charge",
+            frontier_unprepared_credit=None,
+            readiness_ramp="step",
+            readiness_ramp_k=None,
         )
     )
     current_config_fp = root_calc_config_fingerprint()
     assert old_config_fp != current_config_fp
-    assert oc.SCORE_MODEL_VERSION == "sm-v2-6"
+    assert oc.SCORE_MODEL_VERSION == "sm-v2-7"
     _live_batch(db_session, first).registry_fingerprint = (
         first.registry_fingerprint.replace(current_config_fp, old_config_fp).replace(
             oc.SCORE_MODEL_VERSION, "sm-v2-3"
@@ -1187,16 +1193,16 @@ def test_sm_v2_3_config_and_model_version_recomputes_once(db_session):
     )
 
 
-def test_sm_v2_5_batch_recomputes_once_under_sm_v2_6(db_session):
-    """The visit-breadth cutover invalidates an otherwise current-config batch."""
+def test_sm_v2_6_batch_recomputes_once_under_sm_v2_7(db_session):
+    """The version bump alone invalidates an otherwise current-config batch."""
     _seed_black_opening_session(db_session)
     first = _rebuilt_batch(db_session, 123, "black", reason="cache_miss")
     assert first is not None
-    assert oc.SCORE_MODEL_VERSION == "sm-v2-6"
+    assert oc.SCORE_MODEL_VERSION == "sm-v2-7"
     assert root_calc_config_fingerprint() in first.registry_fingerprint
 
     _live_batch(db_session, first).registry_fingerprint = (
-        first.registry_fingerprint.replace(oc.SCORE_MODEL_VERSION, "sm-v2-5")
+        first.registry_fingerprint.replace(oc.SCORE_MODEL_VERSION, "sm-v2-6")
     )
     db_session.commit()
 
@@ -1286,18 +1292,18 @@ def test_cache_schema_version_bump_invalidates_edgeless_batch(db_session, monkey
 # ---------------------------------------------------------------------------
 # Report-fold config compatibility at the cache boundary.
 #
-# The sm-v2-6 default embeds its active user-scope fold fingerprint. A batch
+# The sm-v2-7 default embeds its active config fingerprint. A batch
 # stamped under any non-default report-stage shape is registry drift and
 # recomputes once.
 # ---------------------------------------------------------------------------
 
 # root_calc_config_fingerprint(RootCalcConfig()) — the production default config fp,
 # embedded verbatim in the registry fingerprint.
-GOLDEN = "301c3130cad49253aa87df8f68f578ab7a320c5bc3401170ff5498d7986c1090"
+GOLDEN = "b9f5106b82aeea85b4ec82ee6a82bc91426c9b1a13a0d428ba7acc5aeb8ba797"
 
 
 def test_registry_fingerprint_composes_golden_config():
-    # Pin the exact sm-v2-6 registry composition, with GOLDEN as the config-fp segment.
+    # Pin the exact sm-v2-7 registry composition, with GOLDEN as the config-fp segment.
     graph = _make_graph()
     roots = _make_roots()
     assert root_calc_config_fingerprint() == GOLDEN
@@ -2283,14 +2289,15 @@ def test_recompute_isolates_one_corrupt_row_and_suppresses_unchanged_work(
     db_session, monkeypatch
 ):
     _seed_black_opening_session(db_session)
-    original = _SharedCalculator._coverage_fraction
+    # The operand the served fold reads, which is no longer displayed Coverage.
+    original = _SharedCalculator._fold_coverage_fraction
 
-    def poison_knight(self, fen):
+    def poison_knight(self, fen, **kwargs):
         if normalize_fen(fen) == KNIGHT_OPENING_FEN:
             return 1.5
-        return original(self, fen)
+        return original(self, fen, **kwargs)
 
-    monkeypatch.setattr(_SharedCalculator, "_coverage_fraction", poison_knight)
+    monkeypatch.setattr(_SharedCalculator, "_fold_coverage_fraction", poison_knight)
     first = recompute_opening_scores_if_needed(db_session, 123, "black")
 
     assert first.disposition is RecomputeDisposition.REBUILT
@@ -2523,46 +2530,83 @@ def test_recompute_persists_observed_edges(db_session):
         assert row.computed_at == batch.computed_at
 
 
-def test_scoring_and_persistence_never_read_edge_session_ids(db_session, monkeypatch):
-    """Edge session ids are inert until a scoring axis reads them on purpose. Any read
-    between the overlay build and the stored batch raises here."""
-
-    class UnreadableSessions(EdgeEvidence):
-        @property
-        def session_ids(self):
-            raise AssertionError("edge session_ids was read")
-
-        @session_ids.setter
-        def session_ids(self, value):
-            pass
-
-    guarded = []
-
-    def guarded_overlay(*args, **kwargs):
-        overlay = _real_overlay_evidence(*args, **kwargs)
-        for key, edge in overlay.edges.items():
-            assert edge.session_ids
-            values = {
-                f.name: getattr(edge, f.name)
-                for f in fields(edge)
-                if f.name != "session_ids"
-            }
-            overlay.edges[key] = UnreadableSessions(**values)
-            guarded.append(key)
-        return overlay
-
+def test_replayed_evidence_names_a_session_for_everything_the_ramps_count(db_session):
+    """The served ramps count distinct sessions and refuse played evidence without them,
+    so one position or edge the builder left unnamed would fail the player's recompute."""
     _seed_black_opening_session(db_session)
-    monkeypatch.setattr("app.opening_cache.overlay_evidence", guarded_overlay)
+    overlay = _real_overlay_evidence(db_session, 123, "black", _make_graph())
 
-    batch = recompute_opening_scores(db_session, 123, "black")
+    played = [n for n in overlay.nodes.values() if n.live_attempts or n.quality_count]
+    traversed = [e for e in overlay.edges.values() if e.traversal_count]
+    assert played and all(node.session_ids for node in played)
+    assert traversed and all(edge.session_ids for edge in traversed)
 
-    assert guarded
-    assert (
-        db_session.query(OpeningPositionEdge)
-        .filter(OpeningPositionEdge.batch_id == batch.id)
-        .count()
-        > 0
-    )
+
+_MILLENNIUM_ATTACK = ("e4", "e5", "Nf3", "Nf6", "Nxe5", "d6", "Nf3", "Nxe4", "Bd3")
+_USUAL_REPLY = (*_MILLENNIUM_ATTACK, "d5", "O-O")
+
+
+def _play_perfect_games(db_session, sans, count: int) -> None:
+    for _ in range(count):
+        session = _create_session_row(db_session, user_id=123, player_color="white")
+        board = chess.Board()
+        for ply, san in enumerate(sans):
+            fen_before = board.fen()
+            board.push_san(san)
+            db_session.add(
+                SessionMove(
+                    session_id=session.id,
+                    move_number=ply // 2 + 1,
+                    color="black" if ply % 2 else "white",
+                    move_san=san,
+                    fen_before=fen_before,
+                    fen_after=board.fen(),
+                    eval_delta=0,
+                )
+            )
+    db_session.commit()
+
+
+@pytest.mark.parametrize(
+    ("extra_game", "book_end_after", "after_nxe5"),
+    [
+        ((*_MILLENNIUM_ATTACK, "Nc5", "O-O"), 54.8, 27.2),
+        ((*_USUAL_REPLY, "Be7", "Re1"), 58.5, 27.4),
+        # Control: an unlisted reply where the book does continue costs nothing.
+        (("e4", "e5", "Nf3", "Nf6", "Nxe5", "h6", "d4"), 92.2, 29.2),
+    ],
+    ids=["a new reply", "the same line, further", "book continues"],
+)
+def test_playing_on_past_the_book_still_lowers_rows(
+    db_session, extra_game, book_end_after, after_nxe5
+):
+    """KNOWN LIMIT (g-past-book-drag): one perfect game lowers rows, with one prepared
+    move at every position, when it meets a new reply where the book has none.
+
+    Shipped book and real session rows. If a change removes the fall, update the limit in
+    docs/openingscore_final.md too.
+    """
+    graph, roots = get_opening_graph(), get_opening_roots()
+    board = chess.Board()
+    fens = []
+    for san in _MILLENNIUM_ATTACK:
+        board.push_san(san)
+        fens.append(normalize_fen(board.fen()))
+    book_end, nxe5 = fens[-1], fens[4]
+
+    def scores() -> tuple[float, float]:
+        overlay = _real_overlay_evidence(db_session, 123, "white", graph)
+        _, _, rows = oc.compute_all_scores(
+            "white", graph, overlay, roots, now=datetime.now(timezone.utc)
+        )
+        by_fen = {row.normalized_fen: row.opening_score for row in rows}
+        return by_fen[book_end], by_fen[nxe5]
+
+    _play_perfect_games(db_session, _USUAL_REPLY, 40)
+    assert scores() == pytest.approx((92.2, 29.2), abs=0.06)
+
+    _play_perfect_games(db_session, extra_game, 1)
+    assert scores() == pytest.approx((book_end_after, after_nxe5), abs=0.06)
 
 
 def test_edge_rows_cascade_through_batch_retention(db_session):
