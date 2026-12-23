@@ -998,7 +998,7 @@ class TestOperationSurface:
             "CaptureIsolationError", "CaptureWorktreeError", "CaptureGovernanceError",
             "CaptureDialectError", "CaptureLockError", "CaptureSourceError",
             "CaptureFenceExhaustedError", "CaptureEpochUnavailableError",
-            "CaptureSessionMixError",
+            "CaptureSessionMixError", "CaptureEpisodesUnsupportedError",
             "CaptureReleaseGuardShapeError", "CaptureSelfCheckError",
             "CapturePublicationError", "CaptureInterRenameError",
         ):

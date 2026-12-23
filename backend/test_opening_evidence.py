@@ -881,9 +881,10 @@ class TestSessionEligibilityParity:
         # OPENING_EVIDENCE grant), which of those a given user may read (submitter
         # scoping), and which PAIRS upgrade (the coherent-tuple requirement) —
         # raw-v7, then g-drill-line-truncate added the terminal complete-line
-        # evidence proof and its PGN cache input — raw-v8. Pre-change batches
-        # must self-heal via a version mismatch, not serve as fresh.
-        assert OPENING_EVIDENCE_INPUTS_VERSION == "raw-v8"
+        # evidence proof and its PGN cache input — raw-v8, then g-retain-evidence
+        # added practice episodes and the review columns they read — raw-v9.
+        # Pre-change batches must self-heal via a version mismatch, not serve as fresh.
+        assert OPENING_EVIDENCE_INPUTS_VERSION == "raw-v9"
 
     def test_in_progress_session_affects_neither_digest_nor_overlay(
         self, db_session, branching_graph

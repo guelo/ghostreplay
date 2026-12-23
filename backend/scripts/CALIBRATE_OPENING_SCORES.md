@@ -44,6 +44,13 @@ Capture reads PostgreSQL in one repeatable-read snapshot, retries if the cohort 
 the fence, pseudonymizes the artifact, writes it atomically with mode `0600`, then publishes
 the reviewable provenance record at `backend/scripts/fixtures/cohort_provenance.json`.
 
+**Capture is currently refused for real evidence.** Since evidence-inputs version `raw-v9`,
+every graded move also produces a practice episode, and schema v4 cannot store episodes.
+`capture-cohort` stops with `episodes-not-supported` before it writes anything, because an
+artifact without them would later score as if nobody had any dated practice. The same version
+change makes the loader refuse artifacts captured earlier; analyze those from a checkout that
+still has `raw-v8`. Capture works again once the episode codec lands (`g-retain-compare`).
+
 Artifact schema v4 records each pair's distinct score-contributing sessions as exact
 `normal`/`drill` counts. Capture derives them from the sessions represented by the frozen
 overlay and fences the complete session-to-mode mapping across the snapshot window. It also

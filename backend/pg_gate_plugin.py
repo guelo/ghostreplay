@@ -544,6 +544,7 @@ REQUIRED_PG_GATE_TESTS = frozenset({
     "test_capture_cohort_pg.py::test_missing_output_directory_is_a_typed_refusal",
     "test_capture_cohort_pg.py::test_movement_every_attempt_exhausts_with_no_side_effects",
     "test_capture_cohort_pg.py::test_orphan_replaced_on_rerun",
+    "test_capture_cohort_pg.py::test_practice_episodes_refuse_the_capture",
     "test_capture_cohort_pg.py::test_published_artifact_is_0600",
     "test_capture_cohort_pg.py::test_quiescent_run_completes_first_attempt",
     "test_capture_cohort_pg.py::test_release_guard_shape_at_source_fails",
@@ -584,6 +585,10 @@ REQUIRED_PG_GATE_TESTS = frozenset({
     "test_opening_evidence_digest_pg.py::test_probe_ordering_is_collation_independent",
     "test_opening_evidence_digest_pg.py::test_probe_payload_is_fixed_size_per_session",
     "test_opening_evidence_digest_pg.py::test_raw_digest_folds_pgn_once_via_postgres_uuid_keys",
+    # Practice episodes join reviews to live moves by session id, which PostgreSQL returns
+    # as a UUID object and SQLite as text.
+    "test_opening_evidence_digest_pg.py::"
+    "test_review_and_live_move_share_one_practice_episode",
     "test_opening_evidence_digest_pg.py::"
     "test_real_recompute_persists_l2_across_caller_rollback",
     "test_opening_evidence_digest_pg.py::test_sql_and_python_digest_bodies_are_byte_equal",

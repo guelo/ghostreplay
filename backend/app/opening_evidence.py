@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import threading
 from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass, field, fields
@@ -48,7 +49,7 @@ from app.evidence_coherence import (
     resolve_coherent_evidence_tuple,
 )
 from app.evidence_policy import Capability
-from app.fen import normalize_fen
+from app.fen import active_color, normalize_fen
 from app.game_phase import (
     ContinuityError,
     divide,
@@ -114,7 +115,10 @@ PASS_THRESHOLD = 50  # eval_delta < this → pass (legacy binary signal, SRS/deb
 # This one-time bump is explicitly NOT a substitute for hashing the association set
 # in ``_shared_evidence_lines`` below: a version bump cannot invalidate anything
 # that changes AFTER it lands, and associations keep mutating.
-OPENING_EVIDENCE_INPUTS_VERSION = "raw-v8"
+# raw-v9 (g-retain-evidence): the overlay additionally carries practice episodes, which
+# read the REVIEW session's owner, colour and start time plus each review's identity, move
+# and loss. The BR| digest lines hash all of them. Scores do not change: retention is off.
+OPENING_EVIDENCE_INPUTS_VERSION = "raw-v9"
 
 # Cheap-freshness-signal contract version (g-jact). Bump whenever the CHEAP
 # signal's semantics change — the shared-scope definition captured on a batch,
@@ -183,6 +187,52 @@ def _parse_ts(val: datetime | str | None) -> datetime | None:
     except (ValueError, TypeError):
         return None
 
+
+@dataclass(frozen=True, slots=True)
+class LiveAttempt:
+    """One admitted user move, as recall evidence for the position it was played from.
+
+    ``loss_cp`` is the recorded, normalized ``eval_delta``, or None when none was
+    recorded. None means the recall grade is UNKNOWN even when ``quality`` exists:
+    quality can come from win chances, which do not convert back into centipawns.
+    """
+
+    move_number: int
+    move_san: str
+    loss_cp: int | None
+    quality: float | None
+    quality_source: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewAttempt:
+    """One explicit SRS review. ``passed`` and ``loss_cp`` are stored independently."""
+
+    review_id: int
+    move_san: str
+    passed: bool
+    loss_cp: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class PracticeEpisode:
+    """Everything one session did at one position: at most ONE memory event.
+
+    Repeating a position inside a session, or reviewing and playing the same move, does
+    not strengthen memory twice. There is no key linking a review to the move it graded,
+    so both are kept and ``app.opening_retention`` decides what they add up to.
+
+    ``at`` is the session's ``started_at`` for live moves and reviews alike, so an
+    episode does not move in time when its second representation arrives. None when the
+    stored time is unusable.
+    """
+
+    session_id: str
+    at: datetime | None
+    live: tuple[LiveAttempt, ...] = ()
+    reviews: tuple[ReviewAttempt, ...] = ()
+
+
 @dataclass(slots=True)
 class NodeEvidence:
     fen: str
@@ -206,6 +256,10 @@ class NodeEvidence:
     review_fails: int = 0
     last_review_at: datetime | None = None
     is_ghost_target: bool = False
+    # Practice history by session id (g-retain-evidence). Independent of the counters
+    # above, which keep their meaning: an episode may exist for a session that is not in
+    # ``session_ids`` (review only). Read only when retention is switched on.
+    episodes: dict[str, PracticeEpisode] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -1362,6 +1416,36 @@ def _uci_from_san(fen_4field: str, move_san: str) -> str | None:
         return None
 
 
+def _recorded_loss(eval_delta: object) -> int | None:
+    """The normalized loss of a recorded, comparable ``eval_delta``, else None."""
+    if isinstance(eval_delta, bool) or not isinstance(eval_delta, (int, float)):
+        return None
+    return centipawn_loss(eval_delta) if math.isfinite(eval_delta) else None
+
+
+def _add_to_episode(
+    node: NodeEvidence,
+    session_id: object,
+    session_ts: datetime | str | None,
+    *,
+    live: LiveAttempt | None = None,
+    review: ReviewAttempt | None = None,
+) -> None:
+    """Merge one attempt into its session's episode, independent of arrival order."""
+    key = str(session_id)
+    # Built directly, once per attempt: this runs for every recorded move of the history.
+    lives = () if live is None else (live,)
+    reviews = () if review is None else (review,)
+    episode = node.episodes.get(key)
+    if episode is None:
+        at = _parse_ts(session_ts)
+    else:
+        at = episode.at
+        lives = tuple(sorted(episode.live + lives, key=lambda item: item.move_number))
+        reviews = tuple(sorted(episode.reviews + reviews, key=lambda item: item.review_id))
+    node.episodes[key] = PracticeEpisode(key, at, lives, reviews)
+
+
 def _record_node(overlay: EvidenceOverlay, mr: _MoveRow) -> None:
     """Record one user move's evidence at its pre-move position.
 
@@ -1386,6 +1470,18 @@ def _record_node(overlay: EvidenceOverlay, mr: _MoveRow) -> None:
     if ts is not None:
         if node.last_live_at is None or ts > node.last_live_at:
             node.last_live_at = ts
+    _add_to_episode(
+        node,
+        mr.session_id,
+        mr.session_ts,
+        live=LiveAttempt(
+            move_number=mr.move_number,
+            move_san=mr.move_san,
+            loss_cp=_recorded_loss(mr.eval_delta),
+            quality=mr.quality,
+            quality_source=mr.quality_source,
+        ),
+    )
 
 
 def _record_edge(
@@ -2108,6 +2204,32 @@ def _collect_ghost_targets(
             node.is_ghost_target = True
 
 
+# Two different sessions are joined, and they must not be confused. ``gs`` is where the
+# blunder was first made: it scopes the review to a colour, as it always has. ``rs`` is
+# where the review happened: it dates and owns the practice episode.
+#
+# Deliberately NOT gated on SESSION_EVIDENCE_ELIGIBLE_SQL for either one. ``gs`` ended long
+# before the review; a new review row flips the digest regardless. ``rs`` may stay active,
+# be abandoned or fail off-route and never contribute live moves, and its explicit result
+# still counts. If a gate is ever added, it reaches the overlay and the digest together,
+# because both run this statement.
+_REVIEWS_SQL = """
+    SELECT p.fen_raw, br.passed, br.reviewed_at, br.id AS review_id,
+           br.session_id AS review_session_id, br.move_played_san, br.eval_delta_cp,
+           rs.user_id AS review_user_id, rs.player_color AS review_player_color,
+           rs.started_at AS review_session_ts
+    FROM blunder_reviews br
+    JOIN blunders b ON b.id = br.blunder_id
+    JOIN positions p ON p.id = b.position_id
+    LEFT JOIN game_sessions gs ON gs.id = b.source_session_id
+    LEFT JOIN game_sessions rs ON rs.id = br.session_id
+    WHERE b.user_id = :user_id
+      AND (gs.player_color = :player_color
+           OR (b.source_session_id IS NULL AND p.active_color = :player_color))
+      AND (gs.id IS NULL OR gs.session_mode IN ('normal', 'drill'))
+"""
+
+
 def _collect_reviews(
     db: Session,
     user_id: int,
@@ -2115,28 +2237,12 @@ def _collect_reviews(
     graph: OpeningGraph,
     overlay: EvidenceOverlay,
 ) -> None:
-    # Deliberately NOT gated on SESSION_EVIDENCE_ELIGIBLE_SQL: ``gs`` here is
-    # the blunder's ORIGINATING game session, which is long ended by review
-    # time; a new review row flips the digest via ``reviewed_at`` regardless.
-    # If a gate is ever added, apply it to BOTH this query and digest
-    # section 4 together.
     rows = db.execute(
-        text("""
-            SELECT p.fen_raw, br.passed, br.reviewed_at
-            FROM blunder_reviews br
-            JOIN blunders b ON b.id = br.blunder_id
-            JOIN positions p ON p.id = b.position_id
-            LEFT JOIN game_sessions gs ON gs.id = b.source_session_id
-            WHERE b.user_id = :user_id
-              AND (gs.player_color = :player_color
-                   OR (b.source_session_id IS NULL AND p.active_color = :player_color))
-              AND (gs.id IS NULL OR gs.session_mode IN ('normal', 'drill'))
-        """),
-        {"user_id": user_id, "player_color": player_color},
+        text(_REVIEWS_SQL), {"user_id": user_id, "player_color": player_color}
     ).fetchall()
 
-    for fen_raw, passed, reviewed_at in rows:
-        norm = normalize_fen(fen_raw)
+    for row in rows:
+        norm = normalize_fen(row.fen_raw)
         if not graph.has_position(norm) and norm not in overlay.nodes:
             continue
         # Reviews contribute discounted confidence/coverage evidence only; they
@@ -2144,14 +2250,33 @@ def _collect_reviews(
         # untouched here.
         node = _get_or_create_node(overlay.nodes, norm)
         node.review_attempts += 1
-        if passed:
+        if row.passed:
             node.review_passes += 1
         else:
             node.review_fails += 1
-        ts = _parse_ts(reviewed_at)
+        ts = _parse_ts(row.reviewed_at)
         if ts is not None:
             if node.last_review_at is None or ts > node.last_review_at:
                 node.last_review_at = ts
+        # The counters above accept every review of this blunder. An episode claims that
+        # THIS player recalled a move for THIS colour, so it needs the review session to
+        # agree and the position to be the player's to move.
+        if (
+            row.review_user_id == user_id
+            and row.review_player_color == player_color
+            and active_color(norm) == player_color
+        ):
+            _add_to_episode(
+                node,
+                row.review_session_id,
+                row.review_session_ts,
+                review=ReviewAttempt(
+                    review_id=int(row.review_id),
+                    move_san=row.move_played_san,
+                    passed=bool(row.passed),
+                    loss_cp=_recorded_loss(row.eval_delta_cp),
+                ),
+            )
 
 
 def overlay_evidence(
@@ -2397,24 +2522,27 @@ def _per_user_evidence_lines(
     for (fen_raw,) in ghost_rows:
         lines.append("GT|" + str(fen_raw))
 
-    # 4. Blunder reviews (mirrors _collect_reviews).
+    # 4. Blunder reviews: the statement _collect_reviews runs, every column it reads.
     review_rows = db.execute(
-        text("""
-            SELECT p.fen_raw, br.passed, br.reviewed_at
-            FROM blunder_reviews br
-            JOIN blunders b ON b.id = br.blunder_id
-            JOIN positions p ON p.id = b.position_id
-            LEFT JOIN game_sessions gs ON gs.id = b.source_session_id
-            WHERE b.user_id = :user_id
-              AND (gs.player_color = :player_color
-                   OR (b.source_session_id IS NULL AND p.active_color = :player_color))
-              AND (gs.id IS NULL OR gs.session_mode IN ('normal', 'drill'))
-        """),
-        {"user_id": user_id, "player_color": player_color},
+        text(_REVIEWS_SQL), {"user_id": user_id, "player_color": player_color}
     ).fetchall()
-    for fen_raw, passed, reviewed_at in review_rows:
+    for r in review_rows:
         lines.append(
-            "BR|" + "|".join((str(fen_raw), str(bool(passed)), _digest_ts(reviewed_at)))
+            "BR|"
+            + "|".join(
+                (
+                    str(r.fen_raw),
+                    str(bool(r.passed)),
+                    _digest_ts(r.reviewed_at),
+                    str(r.review_id),
+                    str(r.review_session_id),
+                    str(r.move_played_san),
+                    str(r.eval_delta_cp),
+                    str(r.review_user_id),
+                    str(r.review_player_color),
+                    _digest_ts(r.review_session_ts),
+                )
+            )
         )
 
     return lines, candidate_fens, sorted(norm_keys)

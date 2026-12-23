@@ -241,6 +241,8 @@ class _SharedEvidence(dict):
     def _own(self, key, value):
         if key not in self._owned:
             value = replace(value, session_ids=set(value.session_ids))
+            if isinstance(value, oe.NodeEvidence):
+                value.episodes = dict(value.episodes)
             super().__setitem__(key, value)
             self._owned.add(key)
         return value

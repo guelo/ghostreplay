@@ -574,6 +574,8 @@ def test_changing_a_returned_overlay_does_not_reach_the_history(world):
     for fen in list(overlay.nodes):
         overlay.nodes[fen].live_attempts += 100
         overlay.nodes[fen].session_ids.add("intruder")
+        assert overlay.nodes[fen].episodes
+        overlay.nodes[fen].episodes.clear()
     for key in list(overlay.edges):
         overlay.edges.get(key).traversal_count += 100
     assert differing_fields(world.held("white"), world.full("white")) == []
@@ -587,6 +589,7 @@ def test_shared_evidence_copies_once_and_keeps_new_entries():
     copy = shared.get("a")
     assert copy == original and copy is not original
     assert copy.session_ids is not original.session_ids
+    assert copy.episodes is not original.episodes
     assert shared["a"] is copy and shared.setdefault("a") is copy
     assert shared.get("b") is None and shared.get("b", 1) == 1
     added = oe.NodeEvidence(fen="b")

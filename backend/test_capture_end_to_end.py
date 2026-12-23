@@ -67,6 +67,23 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+def _drop_episodes_at_capture(clone: Path) -> None:
+    """Let the clone's capture publish. Artifact schema v4 cannot store the practice
+    episodes real evidence has, so the shipped capture refuses it
+    (test_capture_cohort_pg.py::test_practice_episodes_refuse_the_capture).
+    Remove with g-retain-compare."""
+    script = clone / "backend" / "scripts" / "calibrate_opening_scores_v2.py"
+    source = script.read_text()
+    refusal = "                    _refuse_practice_episodes(overlays.values())\n"
+    assert source.count(refusal) == 1
+    script.write_text(source.replace(
+        refusal,
+        "                    for overlay in overlays.values():\n"
+        "                        for node in overlay.nodes.values():\n"
+        "                            node.episodes.clear()\n",
+    ))
+
+
 @pytest.fixture(scope="module")
 def capture_clone():
     """A throwaway clone of this repo with the working-tree scorer committed onto it."""
@@ -79,6 +96,7 @@ def capture_clone():
             check=True, capture_output=True, timeout=300,
         )
         overlay_worktree(REPO_ROOT, clone)
+        _drop_episodes_at_capture(clone)
         _git(clone, "add", "-A", "--", ".", ":(exclude).beads", ":(exclude).beads.gate.lock")
         # -c: do not depend on (or read) the developer's git identity.
         subprocess.run(

@@ -101,6 +101,7 @@ SCORER_SOURCE_FILES: tuple[str, ...] = (
     "backend/app/opening_history.py",
     "backend/app/opening_history_worker.py",
     "backend/app/opening_quality.py",
+    "backend/app/opening_retention.py",
     "backend/app/opening_rootcalc.py",
     "backend/app/opening_roots.py",
     "backend/app/opening_score_delta.py",
@@ -1570,6 +1571,10 @@ def build_grid_report(
 # v4 (g-edge-session-ids): every edge carries the session tokens that traversed it. A v3
 # artifact never recorded them and is refused with UnsupportedArtifactSchemaError rather
 # than loaded with empty sets, which would read as "no session played this edge".
+#
+# v4 has no field for practice episodes (NodeEvidence.episodes, g-retain-evidence), so an
+# overlay that carries any is refused at capture and freeze, and a node that names them is
+# refused at load: see UnsupportedEpisodeArtifactError. Their codec is g-retain-compare.
 ARTIFACT_SCHEMA_VERSION: int = 4
 # The pinned lower instant used only to bound the offset range and keep offset
 # reconstruction (as_of - timedelta(us)) total. A fixed aware-UTC constant, never a
@@ -1639,6 +1644,14 @@ class FrozenArtifactError(ValueError):
 class UnsupportedArtifactSchemaError(FrozenArtifactError):
     """schema_version selects the decoder; an unsupported version is refused in the
     DECODE/SCHEMA phase BEFORE any integrity comparison."""
+
+
+class UnsupportedEpisodeArtifactError(FrozenArtifactError):
+    """episodes-not-supported: this schema cannot represent practice episodes.
+
+    Dropping them would publish an artifact that scores as if the player had no dated
+    practice, and they cannot be rebuilt from the counts and latest timestamps it does
+    carry. The remedy is a re-capture once the episode codec exists (g-retain-compare)."""
 
 
 class ArtifactSemanticError(FrozenArtifactError):
@@ -1874,6 +1887,16 @@ def _phase_sample_sort_key(oil: int, mp: int | None, ep: int | None) -> tuple:
 # ---- Freeze (capture-side transform; g-p4ih-capture RUNS it) ----
 
 
+def _refuse_practice_episodes(overlays: Iterable[EvidenceOverlay]) -> None:
+    """Fail closed before an overlay's practice episodes would be silently dropped."""
+    if any(node.episodes for overlay in overlays for node in overlay.nodes.values()):
+        raise UnsupportedEpisodeArtifactError(
+            f"episodes-not-supported: artifact schema v{ARTIFACT_SCHEMA_VERSION} cannot "
+            "store practice episodes, and this evidence has them; re-capture is required "
+            "once the episode codec lands (g-retain-compare)"
+        )
+
+
 def freeze_frozen_artifact(
     pairs: Sequence[CapturedPairInput], header: ArtifactHeaderInput
 ) -> bytes:
@@ -1887,6 +1910,7 @@ def freeze_frozen_artifact(
     ``(user_id, player_color)`` or any naive datetime BEFORE encoding.
     """
     _require_aware(header.as_of, "header.as_of")
+    _refuse_practice_episodes(cp.overlay for cp in pairs)
 
     seen: set[tuple[int, str]] = set()
     for cp in pairs:
@@ -2373,6 +2397,11 @@ def _validate_session_tokens(tokens: object, pair_id: str, label: str) -> list[s
 
 
 def _validate_node(node: object, index: int, pair_id: str, player_color: str, upper_us: int, as_of: datetime, seen_fens: set[str], prev_fen: str | None, label: str):
+    if isinstance(node, dict) and "episodes" in node:
+        raise UnsupportedEpisodeArtifactError(
+            f"episodes-not-supported: {label}.nodes[{index}] carries practice episodes, "
+            f"which schema v{ARTIFACT_SCHEMA_VERSION} cannot load; re-capture is required"
+        )
     obj = _require_keys(node, _NODE_KEYS, f"{label}.nodes[{index}]")
     lbl = f"{label}.nodes[{index}]"
     fen = _check_str(obj["fen"], f"{lbl}.fen")
@@ -5108,6 +5137,11 @@ class CaptureSessionMixError(CaptureError):
     """A contributing session cannot be classified exactly as normal or drill."""
 
 
+class CaptureEpisodesUnsupportedError(CaptureError):
+    """episodes-not-supported: the evidence has practice episodes, which the current
+    artifact schema cannot store (see UnsupportedEpisodeArtifactError)."""
+
+
 class CaptureReleaseGuardShapeError(CaptureError):
     """The release-guard query returned other than exactly two {white, black} pairs."""
 
@@ -5910,6 +5944,11 @@ def capture_cohort(
                 fence_pairs = list(dict.fromkeys([*raw_pairs, *guard_pairs]))
                 snap_samples = _collect_pair_samples(db, fence_pairs)
                 overlays = {p: overlay_evidence(db, p[0], p[1], graph) for p in fence_pairs}
+                # A refusal, not a retry: no later attempt could freeze this evidence.
+                try:
+                    _refuse_practice_episodes(overlays.values())
+                except UnsupportedEpisodeArtifactError as exc:
+                    raise CaptureEpisodesUnsupportedError(str(exc)) from exc
                 session_mode_samples = {
                     p: _collect_session_mode_sample(db, overlays[p]) for p in fence_pairs
                 }

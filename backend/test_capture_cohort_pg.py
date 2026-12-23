@@ -140,9 +140,21 @@ def capenv(pg_engine, pg_session_factory, monkeypatch):
     monkeypatch.setattr(cal, "_require_main_worktree", lambda: str(env.common))
     monkeypatch.setattr(cal, "_capture_source_fence", lambda: att)
     monkeypatch.setattr(cal, "COHORT_PROVENANCE_PATH", env.provenance)
+    # Artifact schema v4 cannot store practice episodes, so capture refuses any overlay
+    # that has them (test_practice_episodes_refuse_the_capture). Everything else about
+    # capture is tested on the same evidence without them. Remove with g-retain-compare.
+    env.real_overlay_evidence = cal.overlay_evidence
+    monkeypatch.setattr(cal, "overlay_evidence", _overlay_without_episodes)
     yield env
     import shutil
     shutil.rmtree(out_dir, ignore_errors=True)
+
+
+def _overlay_without_episodes(*args, _real=cal.overlay_evidence, **kwargs):
+    overlay = _real(*args, **kwargs)
+    for node in overlay.nodes.values():
+        node.episodes.clear()
+    return overlay
 
 
 def _stub_validate_ok(monkeypatch):
@@ -790,6 +802,19 @@ def test_self_check_rejects_a_cohort_the_candidate_selector_would_reject(capenv)
         _capture(capenv)
     assert "release-guard" in str(exc.value) or "named_score_map" in str(exc.value)
     # Nothing was published, and no temp survived.
+    assert not capenv.output.exists()
+    assert not capenv.provenance.exists()
+    assert list(capenv.out_dir.glob("*.tmp-*")) == []
+
+
+@pg_required
+def test_practice_episodes_refuse_the_capture(capenv, monkeypatch):
+    """Dropping them would publish an artifact that scores as if nobody had practised."""
+    _seed_scorable_cohort(capenv.session_factory)
+    monkeypatch.setattr(cal, "overlay_evidence", capenv.real_overlay_evidence)
+
+    with pytest.raises(cal.CaptureEpisodesUnsupportedError, match="episodes-not-supported"):
+        _capture(capenv)
     assert not capenv.output.exists()
     assert not capenv.provenance.exists()
     assert list(capenv.out_dir.glob("*.tmp-*")) == []

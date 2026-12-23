@@ -140,6 +140,7 @@ For each node and edge, collect:
 - review fails
 - last review timestamp
 - whether the subtree contains an explicit ghost target
+- practice episodes, at most one per session (nodes only; see Memory Retention)
 
 `session_moves` is the primary mastery source. `blunders` and `blunder_reviews` mainly provide:
 
@@ -859,6 +860,63 @@ C_user(n) = c_n * sum over prepared children e of r_e * C(child_e), otherwise
 ```
 
 Normalize to `0-100` against the same tree shape.
+
+## Memory Retention — landed dormant
+
+`retention_mode = "off"` is the default, so served scores do not decay. The curve below is a
+set of proposals to compare (`g-retain-compare`), not selected values. It is a project
+heuristic with a true half-life, not a fitted FSRS model.
+
+### Practice episodes
+
+Everything one session did at one position is one episode, dated by that session's start. It
+is a success, a lapse, or ungraded:
+
+- a recorded live loss of 50cp or more is a lapse, whatever else happened;
+- a failed review of a move that is not among the live moves is a lapse too. A takeback deletes
+  the failed move but keeps its review, so the replacement must not erase the failure;
+- if every live move has a recorded loss under 50cp, it is a success;
+- otherwise the explicit reviews decide, and all of them must have passed;
+- a live move with quality but no recorded loss is ungraded, never guessed.
+
+A review counts even when its session is unfinished, abandoned or failed off-route. It must
+belong to the player and match the colour, and it never adds mastery evidence.
+
+### Curve
+
+Between episodes, readiness is `R(t) = A * 2 ** (-days / H)`.
+
+- A first success sets `A = 1`, `H = 60`.
+- A later success sets `A = 1`. If at least a day passed since the previous episode, `H` grows
+  by that gap, counting at most `H` days of it, up to 365.
+- A lapse keeps the decayed `R` as `A` and multiplies `H` by 0.75, down to 30. It can never
+  raise readiness.
+
+`"fixed"` keeps `H = 60`. A position with no usable dated history keeps `R = 1`.
+
+### Effect on a reported score
+
+Three sums follow the score's own recursion: same cut, prepared children, weights, mastery `m`
+and readiness credit `g`. `I` is 1 where the position has quality evidence.
+
+```text
+user:      N = m * (own * I * R      + cont * sum(w * N_child))
+           D = m * (own * I          + cont * sum(w * D_child))
+           M = m * (own * I * R / H  + cont * sum(w * M_child))
+opponent:  each is sum(w * g * child)
+
+score = folded_score * N / D
+loss per day = ln(2) * folded_score * M / D
+```
+
+`own` and `cont` are the shares that arm of the score uses: `1` and `gamma` under
+`branch_norm = "sums"`, `1 - lambda` and `lambda` under `"ratio"`. An unprepared position keeps
+only its own share, and `frontier_credit = "neutral"` divides `cont` by the credited mass.
+
+The factor is applied once per reported row, after the coverage fold. Multiplying `R` into every
+`m` instead would decay a deep line once per move. If every contributing position has `R = r`,
+the score is exactly `r` times the undecayed one at any depth. Coverage, Confidence, Games and
+weighted depth do not change.
 
 ## Coverage Model
 

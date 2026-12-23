@@ -491,3 +491,63 @@ def test_real_recompute_persists_l2_across_caller_rollback(
         if verify is not None:
             verify.close()
         db.close()
+
+
+@pg_required
+def test_review_and_live_move_share_one_practice_episode(pg_session_factory):
+    """One session, one episode, although the two halves come from different statements;
+    and every review column the episode reads moves the digest."""
+    from app.opening_graph import get_opening_graph
+
+    db = pg_session_factory()
+    try:
+        source_sid, review_sid = _seed(db, sessions=2, plies=2)
+        fen_raw = chess.STARTING_FEN
+        position_id = db.execute(
+            text(
+                "INSERT INTO positions (user_id, fen_hash, fen_raw, active_color)"
+                " VALUES (:uid, 'episode', :fen, 'white') RETURNING id"
+            ),
+            {"uid": USER_ID, "fen": fen_raw},
+        ).scalar_one()
+        blunder_id = db.execute(
+            text(
+                "INSERT INTO blunders (user_id, position_id, bad_move_san, best_move_san,"
+                " eval_loss_cp, source_session_id)"
+                " VALUES (:uid, :pid, 'f3', 'e4', 200, CAST(:sid AS UUID)) RETURNING id"
+            ),
+            {"uid": USER_ID, "pid": position_id, "sid": source_sid},
+        ).scalar_one()
+        review_id = db.execute(
+            text(
+                "INSERT INTO blunder_reviews (blunder_id, session_id, passed,"
+                " move_played_san, eval_delta_cp, reviewed_at)"
+                " VALUES (:bid, CAST(:sid AS UUID), true, 'e4', 10, now()) RETURNING id"
+            ),
+            {"bid": blunder_id, "sid": review_sid},
+        ).scalar_one()
+        db.commit()
+        opening_evidence.reset_session_evidence_cache()
+
+        overlay = opening_evidence.overlay_evidence(db, USER_ID, COLOR, get_opening_graph())
+        episodes = overlay.nodes[opening_evidence.normalize_fen(fen_raw)].episodes
+        assert set(episodes) == {source_sid, review_sid}
+        joined = episodes[review_sid]
+        assert len(joined.live) == 1
+        assert [(r.review_id, r.passed, r.loss_cp) for r in joined.reviews] == [
+            (review_id, True, 10)
+        ]
+        assert joined.at == datetime(2026, 3, 1, 0, 1, tzinfo=timezone.utc)
+
+        digests = [opening_evidence.raw_evidence_inputs_digest(db, USER_ID, COLOR)]
+        for statement in (
+            "UPDATE blunder_reviews SET eval_delta_cp = 80",
+            "UPDATE blunder_reviews SET move_played_san = 'd4'",
+            f"UPDATE blunder_reviews SET session_id = '{source_sid}'",
+        ):
+            db.execute(text(statement))
+            digests.append(opening_evidence.raw_evidence_inputs_digest(db, USER_ID, COLOR))
+        assert len(set(digests)) == len(digests)
+    finally:
+        db.rollback()
+        db.close()

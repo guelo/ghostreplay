@@ -10,8 +10,14 @@ from typing import Literal, NamedTuple
 
 from app.fen import active_color, normalize_fen
 from app.game_phase import is_middlegame_position
-from app.opening_evidence import EvidenceOverlay, observed_off_book_fens
+from app.opening_evidence import EvidenceOverlay, NodeEvidence, observed_off_book_fens
 from app.opening_graph import OpeningGraph, OpeningGraphNode
+from app.opening_retention import (
+    RetentionParams,
+    reduce_episodes,
+    retention_at,
+    retention_fingerprint_tokens,
+)
 from app.opening_roots import OpeningRoot, OpeningRoots
 from app.opening_transposition_artifact import (
     DensificationError,
@@ -327,6 +333,28 @@ class RootCalcConfig:
     frontier_unprepared_credit: float | None = None
     readiness_ramp: str = "step"
     readiness_ramp_k: float | None = None
+    # Per-position memory decay (g-1u6de; see app.opening_retention for each meaning).
+    # Off by default. Values are validated even while off, but only an active mode reads
+    # or fingerprints them. Applied once per REPORTED row, after the coverage fold.
+    retention_mode: str = "off"
+    retention_initial_half_life_days: float = 60.0
+    retention_min_half_life_days: float = 30.0
+    retention_max_half_life_days: float = 365.0
+    retention_min_spacing_days: float = 1.0
+    retention_spacing_gain: float = 1.0
+    retention_lapse_half_life_multiplier: float = 0.75
+    retention_lapse_readiness_multiplier: float = 1.0
+    retention_outcome_policy: str = "srs_aligned"
+    retention_success_quality: float = 0.63
+
+    @property
+    def retention(self) -> RetentionParams:
+        return RetentionParams(
+            **{
+                item.name: getattr(self, f"retention_{item.name}")
+                for item in fields(RetentionParams)
+            }
+        )
 
     @property
     def branch_lambda(self) -> float:
@@ -479,6 +507,11 @@ class RootCalcConfig:
                 )
             object.__setattr__(self, "report_fold_visit_k", visit_k)
         self._validate_frontier_axes()
+        retention = self.retention  # validates; the values below are canonical floats
+        for item in fields(retention):
+            object.__setattr__(
+                self, f"retention_{item.name}", getattr(retention, item.name)
+            )
 
     def _validate_frontier_axes(self) -> None:
         for name, modes, default, inert_when_ungated in (
@@ -557,6 +590,7 @@ _COMPATIBILITY_FIELD_NAMES = (
     "frontier_unprepared_credit",
     "readiness_ramp",
     "readiness_ramp_k",
+    *(f"retention_{item.name}" for item in fields(RetentionParams)),
 )
 
 
@@ -641,7 +675,11 @@ def root_calc_config_fingerprint(config: RootCalcConfig | None = None) -> str:
         for config_field in fields(config)
         if config_field.name not in _COMPATIBILITY_FIELD_NAMES
     ]
-    payload = "|".join(legacy + _report_fold_fingerprint_tokens(config))
+    payload = "|".join(
+        legacy
+        + _report_fold_fingerprint_tokens(config)
+        + retention_fingerprint_tokens(config.retention)
+    )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -682,7 +720,8 @@ class NodeDebug:
     #   - pre_fold_quality: the 0..100 base actually selected by
     #     keep/drop_user/keep_fallback, BEFORE the coverage fold.
     #   - reported_score: pre_fold_quality * report_fold_multiplier — the final
-    #     opening_score returned for the row.
+    #     opening_score returned for the row — times the row's retention factor when
+    #     retention is on (RootScore.retention).
     #   - report_fold_multiplier: bounded_coverage_fraction ** report_fold_p for an
     #     active, in-scope row, after an epsilon-tolerant bounds check and [0, 1]
     #     clamp; 1.0 for a dormant fold or an out-of-scope row. The fraction is the
@@ -693,6 +732,26 @@ class NodeDebug:
     reported_score: float | None = None
     report_fold_multiplier: float | None = None
     report_self_term_effective: ReportSelfTermEffective | None = None
+    # This position's own memory, separate from its mastery ``p_n``. None unless retention
+    # is on and the position carries evidence. ``retention_missing_history`` marks a
+    # position kept at 1.0 because it has no usable dated practice. Not in the API schema.
+    retention: float | None = None
+    retention_half_life_days: float | None = None
+    retention_missing_history: bool | None = None
+
+
+@dataclass(frozen=True)
+class RetentionReport:
+    """How memory decay changed one reported row. Exists only while retention is on.
+
+    ``opening_score == undecayed_score * factor``. ``decay_rate_points_per_day`` is the
+    MAGNITUDE of the score's time derivative at ``computed_at`` with evidence, graph and
+    config fixed: a non-negative number of points lost per day.
+    """
+
+    undecayed_score: float
+    factor: float
+    decay_rate_points_per_day: float
 
 
 @dataclass(frozen=True)
@@ -720,6 +779,7 @@ class RootScore:
     underexposed_branch: BranchSummary | None
     computed_at: datetime
     debug_nodes: list[NodeDebug]
+    retention: RetentionReport | None = None
 
 
 @dataclass(frozen=True)
@@ -825,6 +885,27 @@ class _FoldNode(NamedTuple):
     settled: tuple[float, float] | None
     # Inclusive ``available`` of the bare book from here on, whatever has been played.
     book_size: float
+
+
+class _LocalRetention(NamedTuple):
+    """One position's own memory. ``half_life_days`` is None without usable history."""
+
+    retention: float
+    half_life_days: float | None
+
+
+class _RetentionMass(NamedTuple):
+    """How much of a node's score rests on evidenced positions, and how much is retained.
+
+    ``evidence`` (D) weighs each evidenced position by what it contributes to the score.
+    ``retained`` (N) is the same sum with each position scaled by its retention, and
+    ``decaying`` (M) further divides each by its half-life. N / D is the row's factor and
+    ln(2) * M / D its relative loss per day.
+    """
+
+    retained: float
+    evidence: float
+    decaying: float
 
 
 def _session_ramp(sessions: int, k: float) -> float:
@@ -967,6 +1048,12 @@ class _SharedCalculator:
         self._metrics: dict[tuple[str, bool], tuple[float, float, float, float]] = {}
         self._credited_denominators: dict[str, float] = {}
         self._subtree_session_counts: dict[str, int] = {}
+        # Memoized for this calculator only, so nothing outlives its overlay, config or
+        # clock. A start position's one-episode-per-game history is replayed once here,
+        # however many requested roots reach it.
+        self._retention_params = config.retention
+        self._retention_masses: dict[str, _RetentionMass] = {}
+        self._retention_reports: dict[str, RetentionReport] = {}
         if config.readiness_ramp == "sessions":
             self._require_node_sessions()
         self.debug_nodes: dict[str, NodeDebug] = {}
@@ -1966,6 +2053,118 @@ class _SharedCalculator:
             ) = result
         return result
 
+    def _local_retention(self, fen: str, node: NodeEvidence) -> _LocalRetention:
+        """Replays the whole history. Only the memoized ``_retention_mass`` calls it."""
+        state = reduce_episodes(
+            node.episodes.values(), self._retention_params, self.now
+        ).state
+        local = (
+            # No usable history: a constant, not a very long half-life.
+            _LocalRetention(1.0, None)
+            if state is None
+            else _LocalRetention(retention_at(state, self.now), state.half_life_days)
+        )
+        if self.debug and (debug := self.debug_nodes.get(fen)) is not None:
+            debug.retention = local.retention
+            debug.retention_half_life_days = local.half_life_days
+            debug.retention_missing_history = state is None
+        return local
+
+    def _evidence_shares(self, fen: str) -> tuple[float, float]:
+        """``(own, continuation)``: how ``_calc`` splits a user position's score between
+        the position itself and ``sum(w * child)``, before multiplying by its mastery.
+
+        Every arm of ``_calc`` that scores a user position must have its counterpart here.
+        ``test_evidence_mass_is_the_natural_score_when_everything_is_evidenced`` checks it.
+        """
+        config = self.config
+        lam = config.branch_lambda
+        if not self._get_weights(fen):
+            if config.frontier_credit == "unprepared_charged" and self._book_continues(
+                fen
+            ):
+                return (1.0 - lam) + lam * config.frontier_unprepared_credit, 0.0
+            return 1.0, 0.0
+        if config.branch_norm == "sums":
+            return 1.0, config.gamma
+        if config.frontier_credit != "neutral":
+            return 1.0 - lam, lam
+        denominator = self._credited_denominator(fen, False)
+        return (1.0 - lam, lam / denominator) if denominator > 0.0 else (1.0, 0.0)
+
+    def _retention_mass(self, fen: str) -> _RetentionMass:
+        """Memoized retained, total and decaying evidence mass at and below ``fen``.
+
+        Walks the natural score's own structure: same cut, prepared children, weights,
+        mastery and readiness credit. Retention scales each position's OWN term only.
+        Scaling every mastery instead would multiply decay again at each move of a line.
+        """
+        cached = self._retention_masses.get(fen)
+        if cached is not None:
+            return cached
+        retained = evidence = decaying = 0.0
+        weights = self._get_weights(fen)
+        if self._is_user_turn(fen):
+            own, continuation = self._evidence_shares(fen)
+            node = self._overlay_nodes.get(fen)
+            # A review alone is not mastery evidence, so it adds no mass.
+            if node is not None and node.quality_count > 0:
+                local = self._local_retention(fen, node)
+                evidence = own
+                retained = own * local.retention
+                if local.half_life_days is not None:
+                    decaying = retained / local.half_life_days
+            for child, weight in weights.items():
+                below = self._retention_mass(child)
+                retained += continuation * weight * below.retained
+                evidence += continuation * weight * below.evidence
+                decaying += continuation * weight * below.decaying
+            mastery = self._mastery(fen)
+            retained *= mastery
+            evidence *= mastery
+            decaying *= mastery
+        else:
+            for child, weight in weights.items():
+                credit = weight * self._branch_credit(
+                    child, self._coverage_fraction(child)
+                )
+                below = self._retention_mass(child)
+                retained += credit * below.retained
+                evidence += credit * below.evidence
+                decaying += credit * below.decaying
+        mass = _RetentionMass(retained, evidence, decaying)
+        self._retention_masses[fen] = mass
+        return mass
+
+    def _retain(
+        self, key: str, undecayed_score: float, self_term: ReportSelfTermEffective
+    ) -> float:
+        """Apply memory decay to one reported row, exactly once."""
+        if self_term == "drop_user":
+            # The row was scored from its children alone, so only they may decay it.
+            children = [
+                (weight, self._retention_mass(child))
+                for child, weight in self._get_weights(key).items()
+            ]
+            mass = _RetentionMass(
+                *(sum(weight * below[i] for weight, below in children) for i in range(3))
+            )
+        else:
+            mass = self._retention_mass(key)
+        factor, rate = 1.0, 0.0
+        if mass.evidence > 0.0:
+            factor = mass.retained / mass.evidence
+            if not (
+                -_REPORT_FOLD_COVERAGE_EPSILON
+                <= factor
+                <= 1.0 + _REPORT_FOLD_COVERAGE_EPSILON
+            ):
+                raise ValueError("retention factor is outside [0, 1]")
+            factor = min(1.0, max(0.0, factor))
+            rate = math.log(2.0) * undecayed_score * (mass.decaying / mass.evidence)
+        self._retention_reports[key] = RetentionReport(undecayed_score, factor, rate)
+        return undecayed_score * factor
+
     def _score_reachable(self, fen: str) -> set[str]:
         if fen not in self._score_reachable_cache:
             reachable: set[str] = set()
@@ -2103,6 +2302,9 @@ class _SharedCalculator:
         folds both turns; scope ``"user"`` folds only user-turn rows. Rows that are out
         of scope, or that run at ``report_fold_p == 0``, take an effective multiplier of
         1.0 and never evaluate the power or validate coverage.
+
+        Memory decay (g-1u6de) multiplies the folded score last, through :meth:`_retain`.
+        It too touches only ``opening_score``, and it is skipped entirely when off.
         """
         key = _normalized(fen)
         score, confidence, coverage, depth = self._calc(key, False)
@@ -2144,6 +2346,9 @@ class _SharedCalculator:
             bounded_coverage = min(1.0, max(0.0, fold_coverage))
             multiplier = bounded_coverage**p
             opening_score *= multiplier
+
+        if self._retention_params.mode != "off":
+            opening_score = self._retain(key, opening_score, self_term_effective)
 
         if self.debug:
             # This FEN is being REPORTED, so back-fill its report-stage observability.
@@ -2289,6 +2494,7 @@ class _SharedCalculator:
             underexposed_branch=None,
             computed_at=self.now,
             debug_nodes=list(self.debug_nodes.values()) if self.debug else [],
+            retention=self._retention_reports.get(key),
         )
 
     def compute_roots(

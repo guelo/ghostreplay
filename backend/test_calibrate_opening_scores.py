@@ -32,7 +32,13 @@ import pytest
 from app.db import DATABASE_URL
 from app.fen import active_color, normalize_fen
 from app.opening_cache import evidence_derivation_fingerprint
-from app.opening_evidence import EdgeEvidence, EvidenceOverlay, NodeEvidence, PhaseSample
+from app.opening_evidence import (
+    EdgeEvidence,
+    EvidenceOverlay,
+    NodeEvidence,
+    PhaseSample,
+    PracticeEpisode,
+)
 from app.opening_graph import OpeningGraph, OpeningGraphNode
 from app.opening_rootcalc import (
     FRONTIER_CREDIT_MODES,
@@ -3471,6 +3477,27 @@ class TestLiveClockSingleSampling:
         assert "Run clock (as_of): " in capsys.readouterr().out
 
 
+class TestPracticeEpisodesAreRefused:
+    """Schema v4 cannot store them, and leaving them out would change later scores."""
+
+    def _inputs_with_an_episode(self):
+        inputs = _fz_inputs()
+        node = next(iter(inputs[-1].overlay.nodes.values()))
+        node.episodes["s"] = PracticeEpisode("s", _FZ_AS_OF)
+        return inputs
+
+    def test_freeze_refuses_an_overlay_with_episodes(self):
+        with pytest.raises(cal.UnsupportedEpisodeArtifactError, match="episodes-not-supported"):
+            _fz_freeze(self._inputs_with_an_episode())
+        _fz_freeze()  # the same cohort without the episode
+
+    def test_load_names_the_problem_instead_of_an_unknown_key(self):
+        def add_episodes(payload):
+            payload["pairs"][0]["nodes"][0]["episodes"] = []
+
+        _fz_reject(add_episodes, "episodes-not-supported", cal.UnsupportedEpisodeArtifactError)
+
+
 class TestScorerSourceDigest:
     def test_exact_manifest_pin(self):
         # The app.* import CLOSURE of both entry points (g-p4ih-producer-bind) + the
@@ -3503,6 +3530,7 @@ class TestScorerSourceDigest:
             "backend/app/opening_history.py",
             "backend/app/opening_history_worker.py",
             "backend/app/opening_quality.py",
+            "backend/app/opening_retention.py",
             "backend/app/opening_rootcalc.py",
             "backend/app/opening_roots.py",
             "backend/app/opening_score_delta.py",

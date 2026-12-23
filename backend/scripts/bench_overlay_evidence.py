@@ -337,7 +337,7 @@ def _node_tuple(n) -> tuple:
         n.fen, n.live_attempts, n.live_passes, n.live_fails,
         n.quality_sum, n.quality_count, tuple(sorted(n.session_ids)),
         n.last_live_at, n.review_attempts, n.review_passes, n.review_fails,
-        n.last_review_at, n.is_ghost_target,
+        n.last_review_at, n.is_ghost_target, tuple(sorted(n.episodes.items())),
     )
 
 
