@@ -460,7 +460,10 @@ there is no cross-tab branch merge protocol.
   origin-scoped `localStorage`; until claimed, account recovery is bound to
   that browser profile and device storage. Claiming updates the same `users`
   row (username, password hash, and anonymous flag), so its ID and all
-  account-owned training data stay in place rather than being migrated. Issued
+  account-owned training data stay in place rather than being migrated. A new
+  visitor's link tag (`utm_source`) is stored on that row at registration as
+  the first-touch acquisition source, independently of PostHog; it is never
+  updated afterwards, and null means unknown. Issued
   access tokens have a seven-day lifetime. When one expires, the browser
   discards it and signs in again with the stored credentials; a separate
   refresh-token flow is intentionally deferred. The exact lifecycle is owned by

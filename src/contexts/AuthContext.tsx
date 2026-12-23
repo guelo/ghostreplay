@@ -13,6 +13,7 @@ import {
   readRequestId,
 } from '../utils/api'
 import { identifyUser, resetAnalytics } from '../analytics/posthog'
+import { getFirstTouchSource, settleFirstTouchSource } from '../utils/firstTouchSource'
 import { AUTH_STORAGE_KEYS } from './authStorage'
 
 const API_BASE_URL = resolveApiEndpointBaseUrl(import.meta.env.VITE_API_URL)
@@ -230,12 +231,17 @@ const apiClaim = async (
  */
 const apiRegister = async (
   username: string,
-  password: string
+  password: string,
+  firstTouchSource: string | null = null,
 ): Promise<AuthResponse> => {
   const result = await requestAuth(`${API_BASE_URL}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({
+      username,
+      password,
+      first_touch_source: firstTouchSource ?? undefined,
+    }),
   })
 
   if (!result.ok) {
@@ -339,9 +345,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const response = await apiRegister(
           newCredentials.username,
-          newCredentials.password
+          newCredentials.password,
+          getFirstTouchSource(),
         )
         storeCredentials(newCredentials)
+        settleFirstTouchSource()
         localStorage.setItem(AUTH_STORAGE_KEYS.token, response.token)
         setState({
           user: {
@@ -375,6 +383,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const response = await apiLogin(username, password)
       storeCredentials({ username, password })
+      settleFirstTouchSource()
       localStorage.setItem(AUTH_STORAGE_KEYS.token, response.token)
       setState({
         user: {
@@ -403,11 +412,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     localStorage.removeItem(AUTH_STORAGE_KEYS.credentials)
     localStorage.removeItem(AUTH_STORAGE_KEYS.token)
-    // Generate new anonymous credentials
+    // Generate new anonymous credentials. A source is pending only when no
+    // account exists yet (the first registration failed); otherwise this is the
+    // same visitor on another account, not a new acquisition.
     const newCredentials = generateCredentials()
-    apiRegister(newCredentials.username, newCredentials.password)
+    apiRegister(
+      newCredentials.username,
+      newCredentials.password,
+      getFirstTouchSource(),
+    )
       .then((response) => {
         storeCredentials(newCredentials)
+        settleFirstTouchSource()
         localStorage.setItem(AUTH_STORAGE_KEYS.token, response.token)
         setState({
           user: {

@@ -1,5 +1,7 @@
+import re
+
 from fastapi import APIRouter, Depends, Header, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -11,9 +13,26 @@ from app.security import create_access_token, decode_access_token, hash_password
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
+_SOURCE_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+
+
 class RegisterRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
     password: str = Field(..., min_length=6)
+    first_touch_source: str | None = None
+
+    @field_validator("first_touch_source", mode="before")
+    @classmethod
+    def _normalize_source(cls, value: object) -> str | None:
+        """Lowercase a link tag; drop anything that is not one.
+
+        The value comes from a public URL, so a mangled link must cost the
+        attribution and never the registration.
+        """
+        if not isinstance(value, str):
+            return None
+        source = value.strip().lower()
+        return source if _SOURCE_PATTERN.fullmatch(source) else None
 
 
 class RegisterResponse(BaseModel):
@@ -50,6 +69,7 @@ def register(
         username=request.username,
         password_hash=password_hash,
         is_anonymous=True,
+        first_touch_source=request.first_touch_source,
     )
 
     try:

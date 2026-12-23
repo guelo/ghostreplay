@@ -3,6 +3,7 @@ import { render, screen, waitFor, act, cleanup } from '@testing-library/react'
 import { renderHook } from '@testing-library/react'
 import { AuthProvider } from './AuthContext'
 import { useAuth } from './useAuth'
+import { captureFirstTouchSource } from '../utils/firstTouchSource'
 import { identifyUser, resetAnalytics } from '../analytics/posthog'
 
 // Mock the analytics module so identity transitions are observable and never
@@ -102,6 +103,136 @@ describe('AuthContext', () => {
       expect(screen.getByTestId('is-anonymous')).toHaveTextContent('true')
       expect(mockLocalStorage['ghost_replay_credentials']).toBeDefined()
       expect(mockLocalStorage['ghost_replay_token_v2']).toBe('mock-jwt-token')
+    })
+  })
+
+  describe('first-touch source', () => {
+    const registerBodies = () =>
+      mockFetch.mock.calls
+        .filter(([url]) => String(url).includes('/api/auth/register'))
+        .map(([, init]) => JSON.parse(init.body as string))
+
+    const boot = async () => {
+      captureFirstTouchSource()
+      const view = renderHook(() => useAuth(), { wrapper: AuthProvider })
+      await waitFor(() => expect(view.result.current.isLoading).toBe(false))
+      return view
+    }
+
+    const registerSucceeds = () =>
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve(mockAuthResponse),
+      })
+
+    afterEach(() => window.history.replaceState(null, '', '/'))
+
+    it('sends the landing link source once, not for the account made on logout', async () => {
+      window.history.replaceState(null, '', '/?utm_source=club')
+      registerSucceeds()
+
+      const { result } = await boot()
+      act(() => result.current.logout())
+      await waitFor(() => expect(registerBodies()).toHaveLength(2))
+
+      expect(registerBodies()[0].first_touch_source).toBe('club')
+      expect(registerBodies()[1]).not.toHaveProperty('first_touch_source')
+    })
+
+    it('sends no source for an untracked visit', async () => {
+      registerSucceeds()
+      await boot()
+      expect(registerBodies()).toHaveLength(1)
+      expect(registerBodies()[0]).not.toHaveProperty('first_touch_source')
+    })
+
+    it('keeps the first source when registration fails and a later link differs', async () => {
+      window.history.replaceState(null, '', '/?utm_source=club')
+      mockFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      const first = await boot()
+      first.unmount()
+
+      window.history.replaceState(null, '', '/?utm_source=creator')
+      registerSucceeds()
+      await boot()
+
+      expect(registerBodies()[1].first_touch_source).toBe('club')
+    })
+
+    it('does not credit a link to the account that replaces a logged-out one', async () => {
+      registerSucceeds()
+      const first = await boot()
+      mockFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      act(() => first.result.current.logout())
+      await waitFor(() => expect(first.result.current.user).toBeNull())
+      first.unmount()
+
+      window.history.replaceState(null, '', '/?utm_source=club')
+      await boot()
+
+      expect(registerBodies()).toHaveLength(3)
+      expect(registerBodies()[2]).not.toHaveProperty('first_touch_source')
+    })
+
+    it('sends a pending source when logout creates the first account', async () => {
+      window.history.replaceState(null, '', '/?utm_source=club')
+      mockFetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      const { result } = await boot()
+
+      registerSucceeds()
+      act(() => result.current.logout())
+      await waitFor(() => expect(result.current.user).not.toBeNull())
+      act(() => result.current.logout())
+      await waitFor(() => expect(registerBodies()).toHaveLength(3))
+
+      expect(registerBodies()[1].first_touch_source).toBe('club')
+      expect(registerBodies()[2]).not.toHaveProperty('first_touch_source')
+    })
+
+    it('does not credit a link to a returning player whose credentials were rejected', async () => {
+      mockLocalStorage['ghost_replay_credentials'] = JSON.stringify({
+        username: 'ghost_invalid',
+        password: 'invalid-password-12345678',
+      })
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 401,
+          json: () => Promise.resolve({ detail: 'Invalid credentials' }),
+        })
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      const first = await boot()
+      first.unmount()
+
+      window.history.replaceState(null, '', '/?utm_source=club')
+      registerSucceeds()
+      await boot()
+
+      expect(registerBodies()).toHaveLength(2)
+      expect(registerBodies()[1]).not.toHaveProperty('first_touch_source')
+    })
+
+    it('ignores a link opened by a browser that already has an identity', async () => {
+      window.history.replaceState(null, '', '/?utm_source=club')
+      mockLocalStorage['ghost_replay_credentials'] = JSON.stringify({
+        username: 'ghost_invalid',
+        password: 'invalid-password-12345678',
+      })
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 401,
+          json: () => Promise.resolve({ detail: 'Invalid credentials' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve(mockAuthResponse),
+        })
+
+      await boot()
+
+      expect(registerBodies()).toHaveLength(1)
+      expect(registerBodies()[0]).not.toHaveProperty('first_touch_source')
     })
   })
 

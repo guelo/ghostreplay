@@ -81,6 +81,8 @@ class User(Base):
     username: Mapped[str | None] = mapped_column(String(50))
     password_hash: Mapped[str | None] = mapped_column(String(255))
     is_anonymous: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # Written once, at registration. NULL means unknown, not "direct".
+    first_touch_source: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[DateTime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[DateTime] = mapped_column(
         DateTime(timezone=True),

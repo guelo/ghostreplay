@@ -114,6 +114,7 @@ def _create_test_schema(conn) -> None:
             username VARCHAR(50) UNIQUE,
             password_hash VARCHAR(255),
             is_anonymous BOOLEAN NOT NULL DEFAULT 1,
+            first_touch_source VARCHAR(64),
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
         )

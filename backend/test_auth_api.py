@@ -3,6 +3,8 @@ Tests for POST /api/auth/register endpoint.
 
 Run with: pytest test_auth_api.py -v
 """
+import pytest
+
 from app.models import User
 from app.security import decode_access_token
 
@@ -210,6 +212,58 @@ def test_register_special_chars_username(client):
 
     assert response.status_code == 201
     assert response.json()["username"] == "user@test.com"
+
+
+# --- First-touch acquisition source ---
+
+
+def _register_with_source(client, username, source):
+    return client.post(
+        "/api/auth/register",
+        json={"username": username, "password": "password123", "first_touch_source": source},
+    )
+
+
+def _stored_source(db_session, username):
+    return db_session.query(User.first_touch_source).filter(User.username == username).scalar()
+
+
+def test_register_stores_first_touch_source(client, db_session):
+    assert _register_with_source(client, "tracked", " Oakland-Club ").status_code == 201
+    assert _stored_source(db_session, "tracked") == "oakland-club"
+
+
+def test_register_without_source_stores_null(client, db_session):
+    _register_anonymous(client)
+    assert _stored_source(db_session, "anon_temp") is None
+
+
+@pytest.mark.parametrize("source", ["", "   ", "a b", "<script>", "x" * 65, 7, ["club"], None])
+def test_unusable_source_is_dropped_without_failing_registration(client, db_session, source):
+    assert _register_with_source(client, "mangled", source).status_code == 201
+    assert _stored_source(db_session, "mangled") is None
+
+
+def test_later_register_does_not_overwrite_source(client, db_session):
+    assert _register_with_source(client, "firsttouch", "club").status_code == 201
+    assert _register_with_source(client, "firsttouch", "creator").status_code == 409
+    assert _stored_source(db_session, "firsttouch") == "club"
+
+
+def test_claim_keeps_first_touch_source(client, db_session):
+    reg = _register_with_source(client, "unclaimed", "club").json()
+    response = client.post(
+        "/api/auth/claim",
+        # A source sent here is ignored: only registration records one.
+        json={
+            "new_username": "claimedplayer",
+            "new_password": "newpass123",
+            "first_touch_source": "creator",
+        },
+        headers={"Authorization": f"Bearer {reg['token']}"},
+    )
+    assert response.status_code == 200
+    assert _stored_source(db_session, "claimedplayer") == "club"
 
 
 # --- POST /api/auth/claim ---

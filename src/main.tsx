@@ -12,11 +12,13 @@ import { GameAnalysisCoordinatorProvider } from './contexts/GameAnalysisCoordina
 import DebugOverlay from './components/DebugOverlay.tsx'
 import { installConsoleCapture } from './utils/debugLog.ts'
 import { initAnalytics, posthog } from './analytics/posthog.ts'
+import { captureFirstTouchSource } from './utils/firstTouchSource.ts'
 
 installConsoleCapture()
 // Initialize the PostHog singleton before render so autocapture/pageviews are
 // active from the first paint and the provider receives an initialized client.
 initAnalytics()
+captureFirstTouchSource()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
