@@ -536,7 +536,8 @@ Two consequences:
 The readiness gate is a minor term here: `branch_cov` is in `[0, 1]`, so
 `coverage_fold="off"` is the **ceiling** of any gate-smoothing design and recovers under
 a fifth of the effect (`sign_test_opening_score.py mix --coverage-fold off`). What is
-left is a semantics decision about leaf credit, owned by `g-ratio-frontier-drag`.
+left is a semantics question about leaf credit, decided in `g-ratio-frontier-drag`; see the
+decision below.
 
 The claim above — **unprepared self-lines do not drag the score down** — still holds
 under both modes, since unprepared children stay out of the weight set entirely. The
@@ -581,9 +582,9 @@ no falling step into -0.250 with 15 of 15 falling, and with one prepared move it
 **No candidate meets the contract "a strong drill never lowers a row".** All figures in
 this section are points on synthetic fixtures, with `branch_share` at its default and the
 ramp at `k = 1.96`. They come from the named mode of `sign_test_opening_score.py`, with
-three exceptions: the credit applied twice and the damped mix were measured with throwaway
-subclasses of the calculator, and stop counts other than 8 vary the schedule of a `phase`
-shape. The main limits are pinned at the end of `test_opening_rootcalc.py`.
+these exceptions: the credit applied twice, the damped mix and partial credit were measured
+with throwaway subclasses of the calculator, and stop counts other than 8 vary the schedule
+of a `phase` shape. The main limits are pinned at the end of `test_opening_rootcalc.py`.
 
 | | second move at a position: total over 15 correct drills (`phase`) | new reply, 384 row steps per sibling: falls / worst (`sweep`) |
 | --- | --- | --- |
@@ -712,15 +713,67 @@ row, `"charge"`:
 The same weights feed confidence and `weighted_depth`, which is served, so it would not
 have been a score-only change. No axis was landed.
 
-##### Not built: partial credit
+##### Rejected: partial credit
 
 `den = (1 - alpha) + alpha * sum_e w_e * credited_e` runs from `"charge"` (`alpha = 0`) to
-`"neutral"` (`alpha = 1`), damping the share shift. It is unmeasured, so nothing shows that
-some `alpha` avoids both the drag and the defects above. `phase`, `sweep`, `breadth` and
-`flip` can measure it without new instruments.
+`"neutral"` (`alpha = 1`), damping the share shift. **No `alpha` avoids both the drag and the
+sudden drops**: the drops start near `alpha` 0.35, and the second move keeps losing on some
+correct drills until about 0.84. Ramp off, same shapes as above:
 
-The choice, including keeping `"charge"` and accepting the drag, is
-`g-ratio-frontier-drag`.
+| `alpha` | second move, 15 correct drills | `sweep`, deep sibling: falls / worst | breadth beside a second move, 3 / 24 drills | `flip`, position: worst |
+| --- | --- | --- | --- | --- |
+| 0 (`charge`) | -4.065, all 15 fall | 0 | +0.192 / +2.841 | -2.835 |
+| 0.25 | -3.056, all 15 fall | 0 | -0.114 / +1.759 | -2.835 |
+| 0.5 | -1.838, all 15 fall | 7 / -1.560 | -0.430 / +0.520 | -2.835 |
+| 0.75 | -0.349, all 15 fall | 7 / -4.914 | -0.755 / -0.911 | -2.835 |
+| 0.9 | +0.708, none fall | 7 / -7.658 | -0.955 / -1.882 | -2.835 |
+| 1 (`neutral`) | +1.599, none fall | 7 / -9.641 | -1.217 / -1.855 | +3.993 |
+
+Below `alpha = 1` it does not touch the `flip` fall either, because a position with nothing
+met is still charged in full. The ramp does not open a gap between the two limits. No axis
+was landed.
+
+##### Decision: `unprepared_charged` at credit 0.0
+
+Decided 2026-12-22 in `g-ratio-frontier-drag`. A position whose book continues and that has
+no prepared move earns no continuation credit, the same as a prepared move whose replies are
+all unmet. **The drag of a second move is accepted as a known limit**, so "a strong drill
+never lowers a row" has one written exception: drilling a further move at a position that
+already has a prepared one. `g-sm-v2-7-release` turns it on; until then the default stays
+`"charge"`.
+
+Credit 0.0 was chosen over 0.5 because 0.5 fixes `flip` only at the inherited
+`branch_share`, and the release sweeps it. `flip`, the position holding the attempt, ramp
+off: smallest change, and how many of 216 grid points fall.
+
+| `branch_share` | `charge` | credit 0.5 | credit 0.0 |
+| --- | --- | --- | --- |
+| 0.444 (inherited) | -2.835 / 60 | +1.697 / 0 | +6.229 / 0 |
+| 0.583 | -7.224 / 155 | -1.276 / 27 | +4.672 / 0 |
+| 0.667 | -9.858 / 185 | -3.060 / 71 | +3.737 / 0 |
+| 0.75 | -12.491 / 215 | -4.844 / 134 | +2.803 / 0 |
+| 0.8 | -14.072 / 216 | -5.915 / 176 | +2.242 / 0 |
+
+The starting row does not fall at 0.0 either, and the ramp at `k = 1.96` adds no fall. With
+`p` the mastery before and after the attempt that admits the move, the change is
+`(1 - lambda) * (p_after - p_before) + lambda * (p_after * r - p_before * u)`. At `u = 0` the
+only negative term is gone, so the row cannot fall if the attempt does not lower mastery.
+
+Credit 0.0 also orders a first visit by quality. Score with nothing below the move met, at
+the inherited `branch_share`:
+
+| first attempt | `charge` | credit 0.5 | credit 0.0 |
+| --- | --- | --- | --- |
+| pass, quality 1.0 | 15.355 | 15.355 | 15.355 |
+| fail, quality 0.70 | 20.392 | 15.861 | 11.329 |
+| pass, quality 0.638 | 10.533 | 10.533 | 10.533 |
+| fail, quality 0.632 | 18.821 | 14.639 | 10.456 |
+
+What it costs, compared with 0.5: lower scores at positions without a prepared move, and a
+largest one-attempt change of +12.763 instead of +9.264. That maximum needs lines below the
+move, or its sibling replies, to be drilled already; otherwise the change is +6.229 to
++6.858. The second-move drag and `breadth` are identical at both credits. `sweep` has no
+falls at either, though its step sizes differ.
 
 #### Status
 
@@ -736,12 +789,16 @@ The opponent guard grades arms 3 and 4 on a third shape, a position with two pre
 `"neutral"` inflates that score (+4.865), or the ungraded
 `deep_guard_unprepared_tail_opp_score` (+10.241); read the operands.
 `unprepared_guard_opp_score` is the row that sees `"unprepared_charged"`. It is reported and
-never graded, like the deep guard's unprepared tail, because both measure the charge
-`g-ratio-frontier-drag` is to decide.
+never graded, like the deep guard's unprepared tail, because both measure a charge that
+`g-ratio-frontier-drag` has since chosen on purpose. At credit 0.0 its drop against the
+reference grows with `branch_share`: 2.21 / 12.07 / 18.20 / 24.48 / 28.32 at 0.444 / 0.583 /
+0.667 / 0.75 / 0.8, against 0.00 / 8.26 / 13.22 / 18.17 / 21.15 under `"charge"`. The ramp
+makes it larger. Weigh that when picking `branch_share`.
 
-The mix guard also fires on arm 3 at `branch_share` 0.75 and 0.8. Both failures depend on
-that same decision, and on how much evidence the replies carry. Drop against the reference,
-limit 12:
+The mix guard also fires on arm 3 at `branch_share` 0.75 and 0.8. The chosen
+`"unprepared_charged"` does not change that, because this scenario scores the same under it
+as under `"charge"`; only `"neutral"` would have. The failures also depend on how much
+evidence the replies carry. Drop against the reference, limit 12:
 
 | two unmet book replies | 0.75 | 0.8 |
 | --- | --- | --- |
