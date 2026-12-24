@@ -639,7 +639,9 @@ def test_a_full_rollback_restores_raw_history_alongside_later_writes(
 
         report = sweep(
             engine, user_ids=[user_id],
-            limits=FoldLimits(transaction_deadline=30.0, user_cooldown=0.0),
+            limits=FoldLimits(transaction_deadline=30.0, user_cooldown=0.0,
+                              statement_timeout_ms=30_000,
+                              idle_in_transaction_ms=30_000),
         )
         assert report.rows_deleted == 6
         assert _raw_rows(engine) == set()
@@ -757,7 +759,9 @@ def test_the_downgrade_refuses_while_rows_are_deleted_and_after_the_window(
         _pg_history(engine, user_id=user_id, tmp_path=tmp_path)
         assert fold_user_batch(
             engine, user_id=user_id,
-            limits=FoldLimits(transaction_deadline=30.0),
+            limits=FoldLimits(transaction_deadline=30.0,
+                              statement_timeout_ms=30_000,
+                              idle_in_transaction_ms=30_000),
         ).rows_deleted > 0
 
         with pytest.raises(RuntimeError, match="unrestored SRS fold batches"):

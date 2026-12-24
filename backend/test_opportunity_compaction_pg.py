@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -64,7 +65,11 @@ pytestmark = pg_required
 
 USER_ID = 7701
 FEN = "8/8/8/8/8/8/8/K6k w - - 0 1"
-PATIENT = FoldLimits(transaction_deadline=30.0, user_cooldown=0.0)
+# For folds that must succeed. The statement and idle budgets are widened along
+# with the deadline: at their production 100 ms, one stall on a loaded machine
+# cancels the statement or terminates the connection.
+PATIENT = FoldLimits(transaction_deadline=30.0, user_cooldown=0.0,
+                     statement_timeout_ms=30_000, idle_in_transaction_ms=30_000)
 
 
 @pytest.fixture(autouse=True)
@@ -286,7 +291,8 @@ def test_pg_a_cancelled_statement_rolls_back_and_frees_its_locks(
     with patch("app.opportunity_fold._latest_reviews", side_effect=slow_query):
         result = fold_user_batch(
             pg_engine, user_id=USER_ID,
-            limits=FoldLimits(transaction_deadline=30.0, statement_timeout_ms=150),
+            limits=FoldLimits(transaction_deadline=30.0, statement_timeout_ms=150,
+                              idle_in_transaction_ms=30_000),
         )
 
     assert result.outcome is FoldOutcome.DEADLINE_EXCEEDED
@@ -317,6 +323,7 @@ def test_pg_a_stalled_client_is_terminated_and_its_locks_are_released(
             fold_user_batch(
                 pg_engine, user_id=USER_ID,
                 limits=FoldLimits(transaction_deadline=30.0,
+                                  statement_timeout_ms=30_000,
                                   idle_in_transaction_ms=100),
             )
 
@@ -447,7 +454,7 @@ def test_pg_restoring_one_batch_leaves_the_generator_for_the_batches_behind_it(
     with pg_session_factory() as db:
         original = sorted(row_id for (row_id,) in db.query(BlunderOpportunityEvent.id))
 
-    small = FoldLimits(transaction_deadline=30.0, user_cooldown=0.0, max_pairs=3)
+    small = replace(PATIENT, max_pairs=3)
     assert fold_user_batch(pg_engine, user_id=USER_ID, limits=small).rows_deleted == 3
     assert fold_user_batch(pg_engine, user_id=USER_ID, limits=small).rows_deleted == 3
     assert _remaining(pg_session_factory) == 0
