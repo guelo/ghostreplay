@@ -136,7 +136,7 @@ function scoreChangeKey(revealIdentity: string, cardKey: string) {
 
 /**
  * Compact vertical stack of opening cards (broadest -> deepest), shared by the
- * /history analysis footer and the live game chess-panel. Each entry is a
+ * /history and /game analysis footers and the live game chess-panel. Each entry is a
  * compact `OpeningTreeNodeCard` (family mode) that expands in place to the
  * expanded variant — the same card /openings uses, minus the mini board. When
  * `onSelectRoot` is provided, tapping a card ALSO selects that opening's root on

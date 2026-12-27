@@ -1,8 +1,8 @@
-import { StrictMode, forwardRef, useImperativeHandle } from 'react';
+import { StrictMode, forwardRef, useEffect, useImperativeHandle } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import GameAnalysisPage from './GameAnalysisPage';
 
 // jsdom doesn't have matchMedia — stub it for useTouchOnly
@@ -25,9 +25,14 @@ beforeAll(() => {
 // Mock the API module — re-export ApiError so the component can instanceof-check it
 import { ApiError } from '../utils/api';
 const mockFetchAnalysis = vi.fn();
+const mockFetchSessionOpenings = vi.fn();
 vi.mock('../utils/api', async () => {
   const actual = await vi.importActual('../utils/api');
-  return { ...actual, fetchAnalysis: (...args: unknown[]) => mockFetchAnalysis(...args) };
+  return {
+    ...actual,
+    fetchAnalysis: (...args: unknown[]) => mockFetchAnalysis(...args),
+    fetchSessionOpenings: (...args: unknown[]) => mockFetchSessionOpenings(...args),
+  };
 });
 
 // Mock AnalysisBoard to avoid pulling in chess rendering. Render the footer so
@@ -35,6 +40,8 @@ vi.mock('../utils/api', async () => {
 // page ref's jumpToMove (board cycling) is observable — this is the guard for the
 // onJumpToMove/ref wiring the page needs for header/cell cycling to move the board.
 const mockJumpToMove = vi.fn();
+// The board's main-line cursor callback, captured so a test can drive it explicitly.
+const displayedIndexChange: { current?: (index: number | null) => void } = {};
 vi.mock('../components/AnalysisBoard', () => ({
   default: forwardRef(
     (
@@ -43,15 +50,20 @@ vi.mock('../components/AnalysisBoard', () => ({
         initialMoveIndex,
         sessionId,
         footer,
+        onDisplayedMainlineIndexChange,
       }: {
         boardOrientation: string;
         initialMoveIndex?: number;
         sessionId?: string;
         footer?: React.ReactNode;
+        onDisplayedMainlineIndexChange?: (index: number | null) => void;
       },
       ref: React.Ref<{ jumpToMove: (index: number) => void }>,
     ) => {
       useImperativeHandle(ref, () => ({ jumpToMove: mockJumpToMove }), []);
+      useEffect(() => {
+        displayedIndexChange.current = onDisplayedMainlineIndexChange;
+      }, [onDisplayedMainlineIndexChange]);
       return (
         <div
           data-testid="analysis-board"
@@ -144,6 +156,12 @@ const ANALYSIS_RESPONSE = {
 describe('GameAnalysisPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFetchSessionOpenings.mockResolvedValue({
+      player_color: 'black',
+      lineage: [],
+      start_ply: 1,
+      score_status: 'ready',
+    });
   });
 
   it('redirects to /play when no id param is present', () => {
@@ -278,6 +296,156 @@ describe('GameAnalysisPage', () => {
 
     // Board should NOT render
     expect(screen.queryByTestId('analysis-board')).not.toBeInTheDocument();
+  });
+
+  describe('opening cards', () => {
+    const KINGS_PAWN_KEY = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -';
+    const lineageItem = (openingKey: string, openingName: string, moves: string[]) => ({
+      opening_key: openingKey,
+      opening_name: openingName,
+      opening_family: openingName,
+      eco: 'C20',
+      depth: 0,
+      score: 60,
+      confidence: 0.5,
+      coverage: 0.5,
+      sample_size: 5,
+      game_count: 2,
+      path: [],
+      moves,
+    });
+    const openings = (...lineage: ReturnType<typeof lineageItem>[]) => ({
+      player_color: 'black',
+      lineage,
+      start_ply: 1,
+      score_status: 'ready',
+    });
+
+    beforeEach(() => {
+      mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
+      mockFetchSessionOpenings.mockResolvedValue(
+        openings(
+          lineageItem(KINGS_PAWN_KEY, "King's Pawn Game", ['e4']),
+          lineageItem('k-open', 'Open Game', ['e4', 'e5']),
+        ),
+      );
+    });
+
+    it("shows the game's openings and jumps the board to a selected one", async () => {
+      const user = userEvent.setup();
+      renderPage('/game?id=abc-123');
+
+      await user.click(await screen.findByRole('button', { name: /Select Open Game/ }));
+
+      expect(mockFetchSessionOpenings).toHaveBeenCalledWith('abc-123', expect.anything());
+      expect(mockJumpToMove).toHaveBeenLastCalledWith(1);
+    });
+
+    it('expands the card matching the displayed board position', async () => {
+      renderPage('/game?id=abc-123');
+      await screen.findByText('Open Game');
+
+      act(() => displayedIndexChange.current?.(0));
+      expect(
+        screen.getByRole('button', { name: "Collapse King's Pawn Game details" }),
+      ).toBeInTheDocument();
+
+      act(() => displayedIndexChange.current?.(1));
+      expect(
+        screen.getByRole('button', { name: 'Collapse Open Game details' }),
+      ).toBeInTheDocument();
+
+      act(() => displayedIndexChange.current?.(null));
+      expect(
+        screen.queryByRole('button', { name: /^Collapse .* details$/ }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("starts a drill from a card as the game's player color", async () => {
+      const user = userEvent.setup();
+      function PlayProbe() {
+        return <pre data-testid="play-state">{JSON.stringify(useLocation().state)}</pre>;
+      }
+      render(
+        <MemoryRouter initialEntries={['/game?id=abc-123']}>
+          <Routes>
+            <Route path="/game" element={<GameAnalysisPage />} />
+            <Route path="/play" element={<PlayProbe />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+
+      await user.click(
+        await screen.findByRole('button', { name: /Select King's Pawn Game/ }),
+      );
+      await user.click(screen.getByRole('button', { name: 'Start Drill' }));
+
+      const state = JSON.parse(screen.getByTestId('play-state').textContent ?? 'null');
+      expect(state.drillSetup).toMatchObject({
+        playerColor: 'black',
+        selection: { opening: { opening_key: KINGS_PAWN_KEY }, line: ['e2e4'] },
+      });
+    });
+
+    it('does not fetch openings while the analysis has no moves', async () => {
+      mockFetchAnalysis.mockResolvedValue({ ...ANALYSIS_RESPONSE, moves: [] });
+      renderPage('/game?id=abc-123');
+
+      await screen.findByTestId('analysis-board');
+      expect(mockFetchSessionOpenings).not.toHaveBeenCalled();
+    });
+
+    it('keeps the review usable when openings fail to load', async () => {
+      mockFetchSessionOpenings.mockRejectedValue(new Error('boom'));
+      renderPage('/game?id=abc-123');
+
+      await screen.findByTestId('analysis-board');
+      await waitFor(() => expect(mockFetchSessionOpenings).toHaveBeenCalled());
+      expect(screen.queryByRole('region', { name: 'Openings played' })).not.toBeInTheDocument();
+      expect(screen.getByTestId('analysis-board')).toBeInTheDocument();
+    });
+
+    it('swaps cards and drops the board cursor when the game id changes', async () => {
+      const user = userEvent.setup();
+      function NavHarness() {
+        const navigate = useNavigate();
+        return (
+          <>
+            <button onClick={() => navigate('/game?id=s2')}>go-s2</button>
+            <GameAnalysisPage />
+          </>
+        );
+      }
+      mockFetchAnalysis.mockImplementation(async (id: string) => ({
+        ...ANALYSIS_RESPONSE,
+        session_id: id,
+      }));
+      // Both crossings sit at index 1, so a leaked cursor would expand the second card.
+      mockFetchSessionOpenings.mockImplementation(async (id: string) =>
+        openings(
+          id === 's1'
+            ? lineageItem('k-open', 'Open Game', ['e4', 'e5'])
+            : lineageItem('k-french', 'French Defense', ['e4', 'e6']),
+        ),
+      );
+
+      render(
+        <MemoryRouter initialEntries={['/game?id=s1']}>
+          <NavHarness />
+        </MemoryRouter>,
+      );
+      await screen.findByText('Open Game');
+      act(() => displayedIndexChange.current?.(1));
+
+      await user.click(screen.getByRole('button', { name: 'go-s2' }));
+
+      expect(await screen.findByText('French Defense')).toBeInTheDocument();
+      expect(screen.queryByText('Open Game')).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /^Collapse .* details$/ }),
+      ).not.toBeInTheDocument();
+      expect(mockFetchSessionOpenings.mock.calls.map(([id]) => id)).toEqual(['s1', 's2']);
+    });
   });
 
   // The four poll outcomes must stay distinct: still-processing (active), incomplete

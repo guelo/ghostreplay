@@ -1,17 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Navigate, useSearchParams } from "react-router-dom";
-import { ApiError, fetchAnalysis, type SessionAnalysis } from "../utils/api";
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import {
+  ApiError,
+  fetchAnalysis,
+  type OpeningLineageItem,
+  type SessionAnalysis,
+} from "../utils/api";
 import { projectExactBest } from "../utils/projectExactBest";
 import AnalysisBoard, { type AnalysisBoardRef } from "../components/AnalysisBoard";
 import GameReviewStats from "../components/GameReviewStats";
+import GameOpeningLineage from "../components/GameOpeningLineage";
 import AppNav from "../components/AppNav";
 import { useGameReviewStats } from "../hooks/useGameReviewStats";
+import { useSessionOpenings } from "../hooks/useSessionOpenings";
+import { lineageDrillSelection } from "../openings/lineageDrill";
+import type { DrillSetupNavigation } from "../openings/drillSelection";
 import "./HistoryPage.css";
 
 const POLL_INTERVAL_MS = 2000;
 const POLL_MAX_ATTEMPTS = 60;
 
 function GameAnalysisPage() {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const id = searchParams.get("id");
 
@@ -22,6 +32,12 @@ function GameAnalysisPage() {
   // Terminal outcome of polling: the payload never completed ('incomplete'), or a poll
   // failed for good after a payload was already in hand ('stale'). Null while polling.
   const [pollOutcome, setPollOutcome] = useState<null | 'incomplete' | 'stale'>(null);
+  // Read-only projection of the board's displayed main-line move index, held here
+  // because the opening cards are a sibling of the board. Written only by the board's
+  // callback and the per-game reset. `null` = variation / no game loaded.
+  const [displayedMainlineIndex, setDisplayedMainlineIndex] = useState<number | null>(
+    null,
+  );
   const hasPayloadRef = useRef(false);
   const pollCountRef = useRef(0);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -43,6 +59,7 @@ function GameAnalysisPage() {
     setLoading(true);
     setError(null);
     setAnalysis(null);
+    setDisplayedMainlineIndex(null);
     /* eslint-enable react-hooks/set-state-in-effect */
 
     const getInitialAnalysisRequest = () => {
@@ -148,7 +165,47 @@ function GameAnalysisPage() {
     [analysis],
   );
 
+  // Fetch openings only once moves exist, and again as the move set grows. Keyed off
+  // the loaded payload's session rather than the URL id: for one render after the id
+  // changes, `analysis` still belongs to the previous game.
+  const analysisMoveCount = analysis?.moves.length ?? 0;
+  const {
+    lineage: openingLineage,
+    startPly: openingStartPly,
+    scoreStatus: openingScoreStatus,
+  } = useSessionOpenings(
+    analysis && playerColor && analysisMoveCount > 0 ? analysis.session_id : null,
+    { refetchKey: analysisMoveCount },
+  );
+
   const boardRef = useRef<AnalysisBoardRef>(null);
+
+  const handleSelectRoot = useCallback(
+    (item: OpeningLineageItem) => {
+      // `item.moves` runs up to and including the crossing move, so its last index is
+      // that move's index in `analysis.moves`.
+      const idx = item.moves.length - 1;
+      if (idx >= 0 && idx < analysisMoveCount) {
+        boardRef.current?.jumpToMove(idx);
+      }
+    },
+    [analysisMoveCount],
+  );
+
+  const handleStartDrill = useCallback(
+    (item: OpeningLineageItem, line: string[]) => {
+      if (!playerColor) return;
+      navigate("/play", {
+        state: {
+          drillSetup: {
+            selection: lineageDrillSelection(item, line),
+            playerColor,
+          } satisfies DrillSetupNavigation,
+        },
+      });
+    },
+    [navigate, playerColor],
+  );
 
   const { sideStats, highlightedMoves, handleStatHover, handleStatClick, handleGraphMoveClick, pinnedStat, activeStat } =
     useGameReviewStats({
@@ -213,17 +270,29 @@ function GameAnalysisPage() {
                   positionAnalysis={analysis.position_analysis}
                   highlightedMoves={highlightedMoves}
                   onGraphMoveClick={handleGraphMoveClick}
+                  onDisplayedMainlineIndexChange={setDisplayedMainlineIndex}
                   footer={
-                    <GameReviewStats
-                      sideStats={sideStats}
-                      activeStat={activeStat}
-                      pinnedStat={pinnedStat}
-                      totalMoves={analysis.moves.length}
-                      accuracy={analysis.summary.accuracy}
-                      accuracyPending={processing}
-                      onStatHover={handleStatHover}
-                      onStatClick={handleStatClick}
-                    />
+                    <>
+                      <GameReviewStats
+                        sideStats={sideStats}
+                        activeStat={activeStat}
+                        pinnedStat={pinnedStat}
+                        totalMoves={analysis.moves.length}
+                        accuracy={analysis.summary.accuracy}
+                        accuracyPending={processing}
+                        onStatHover={handleStatHover}
+                        onStatClick={handleStatClick}
+                      />
+                      <GameOpeningLineage
+                        playerColor={playerColor}
+                        lineage={openingLineage}
+                        startPly={openingStartPly}
+                        scoreStatus={openingScoreStatus}
+                        activeMoveIndex={displayedMainlineIndex}
+                        onSelectRoot={handleSelectRoot}
+                        onStartDrill={handleStartDrill}
+                      />
+                    </>
                   }
                 />
               </div>
