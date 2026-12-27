@@ -1623,8 +1623,7 @@ def test_a_read_path_that_enqueues_fails_the_cell():
     # at import (opening_score_scheduler.py:1085) picks the patch up through
     # ordinary attribute lookup — which is exactly why the rule is what it is.
     singleton = get_scheduler()
-    stack, requests = qual.scheduler_isolation()
-    with stack:
+    with qual.scheduler_isolation() as requests:
         assert requests == []
         singleton.request_recompute(
             123, "black", source=OpeningScoreTrigger.CACHED_SCORE_READER_WARM
@@ -1636,6 +1635,54 @@ def test_a_read_path_that_enqueues_fails_the_cell():
         for name in ("refresh_now", "run_due", "flush_pending", "start"):
             with pytest.raises(qual.QualificationRefusal, match="scheduler dispatch"):
                 getattr(singleton, name)()
+
+
+def test_scheduler_isolation_cannot_leak_its_patches(monkeypatch):
+    # The helper once patched at the CALL, while only the later `with` unwound.
+    # The first raise to land between the two failed 74 unrelated scheduler
+    # tests, each of which passed in isolation.
+    from app.opening_score_scheduler import OpeningScoreScheduler
+
+    names = ("request_recompute", "refresh_now", "run_due", "flush_pending", "start")
+    # Registered so teardown restores them even if the helper leaks.
+    for name in names:
+        monkeypatch.setattr(
+            OpeningScoreScheduler, name, vars(OpeningScoreScheduler)[name]
+        )
+    monkeypatch.setenv("POSTHOG_DISABLED", "")
+    monkeypatch.delenv("POSTHOG_DISABLED")
+
+    def state():
+        return (
+            [vars(OpeningScoreScheduler)[name] for name in names],
+            os.environ.get("POSTHOG_DISABLED"),
+        )
+
+    before = state()
+
+    # a raise between acquisition and body
+    with pytest.raises(RuntimeError, match="in the gap"):
+        isolation = qual.scheduler_isolation()
+        assert state() == before, "acquiring the helper must patch nothing"
+        raise RuntimeError("in the gap")
+    assert state() == before
+
+    # a raise in the body
+    with pytest.raises(RuntimeError, match="in the body"):
+        with isolation:
+            during = state()
+            raise RuntimeError("in the body")
+    assert all(a is not b for a, b in zip(during[0], before[0], strict=True))
+    assert during[1] == "true"
+    assert state() == before
+
+    # a raise part-way through entering, after some patches are already applied
+    monkeypatch.delattr(OpeningScoreScheduler, "start")
+    entering = [vars(OpeningScoreScheduler)[name] for name in names[:-1]]
+    with pytest.raises(AttributeError, match="start"):
+        with qual.scheduler_isolation():
+            pytest.fail("the body must not run")
+    assert [vars(OpeningScoreScheduler)[name] for name in names[:-1]] == entering
 
 
 def test_a_straggler_read_fails_rather_than_shrinking_the_measured_ratio():
@@ -3232,6 +3279,34 @@ def test_cell_reports_carry_cutoff_spacing_rather_than_session_timestamps():
     assert "2026-07-14" not in json.dumps(sanitised, default=str)
 
 
+@pytest.mark.parametrize("enqueues", [False, True])
+def test_a_memory_child_that_enqueues_is_refused(monkeypatch, tmp_path, enqueues):
+    from app.opening_score_scheduler import OpeningScoreTrigger, get_scheduler
+
+    monkeypatch.setattr(qual, "bootstrap_database_url", lambda: "url")
+    monkeypatch.setattr(qual, "assert_resolved_engine", lambda url: None)
+    monkeypatch.setattr(qual, "engine_for", lambda url: mock.Mock())
+    monkeypatch.setattr(qual, "session_factory_for", lambda engine: object())
+    monkeypatch.setattr(
+        qual,
+        "load_capture",
+        lambda path: {"candidates": [object()] * 2, "logical_rows": 1, "copies": 1},
+    )
+
+    def publish(*args):
+        if enqueues:
+            get_scheduler().request_recompute(
+                123, "black", source=OpeningScoreTrigger.CACHED_SCORE_READER_WARM
+            )
+
+    monkeypatch.setattr(qual, "publish", publish)
+    if enqueues:
+        with pytest.raises(qual.QualificationRefusal, match="enqueued a recompute"):
+            qual.memory_child(tmp_path / "slice.pickle", "A", "black")
+    else:
+        assert qual.memory_child(tmp_path / "slice.pickle", "A", "black")["layout"] == "A"
+
+
 def test_a_memory_child_refuses_anything_but_a_two_candidate_slice(monkeypatch, tmp_path):
     # load_capture(tail=2) unpickles everything first, so the RSS high-water was
     # the capture library in both layouts — identically, measuring nothing. The
@@ -3451,7 +3526,7 @@ def _drive_paired_cell(monkeypatch, *, cell="C1", publications=20,
     monkeypatch.setattr("app.opening_cache.get_opening_roots", lambda: object())
     monkeypatch.setattr("app.opening_densify.routing_view", lambda graph: object())
     monkeypatch.setattr(
-        qual, "scheduler_isolation", lambda: (contextlib.ExitStack(), [])
+        qual, "scheduler_isolation", lambda: contextlib.nullcontext([])
     )
     monkeypatch.setattr(qual, "read_counters", lambda eng, created: object())
     monkeypatch.setattr(qual, "assert_no_foreign_activity", lambda eng: None)
@@ -4588,14 +4663,7 @@ def test_a_plateau_cell_too_short_to_read_five_windows_refuses():
     # The statistic reads the LAST FIVE windows, so fewer than five is not a
     # smaller sample — it is no statistic at all.
     #
-    # AND THE REFUSAL LEAVES NO GLOBAL STATE BEHIND. `scheduler_isolation`
-    # enters its class patches EAGERLY, at the call, while only `with stack:`
-    # unwinds them, so a raise between the two leaves `OpeningScoreScheduler`
-    # patched for the rest of the process. Nothing in this cell raised there
-    # before, so the hazard had never fired: the first refusal added to it
-    # failed 74 unrelated scheduler tests that happened to run afterwards, and
-    # every one of them passed in isolation. The validation therefore runs
-    # BEFORE any global state is acquired.
+    # And the refusal leaves the scheduler class unpatched.
     from app.opening_score_scheduler import OpeningScoreScheduler
 
     before = OpeningScoreScheduler.request_recompute

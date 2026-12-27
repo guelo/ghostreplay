@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import json
 import os
@@ -1472,6 +1473,7 @@ def logical_rows(payload) -> int:
 # --------------------------------------------------------------------------
 
 
+@contextmanager
 def scheduler_isolation():
     """Stub the scheduler AT CLASS LEVEL and record what a timed path requested.
 
@@ -1483,8 +1485,11 @@ def scheduler_isolation():
     lookup, which is why the rule is what it is. Requests are RECORDED rather
     than refused, because the optional route smoke run expects exactly one
     ``TREE_READER_WARM`` per call; the cells assert the list is empty.
+
+    Yields that list, which stays readable after the block. Nothing is patched
+    until the ``with`` is ENTERED, so no caller can hold the patches without
+    also holding their unwinding.
     """
-    from contextlib import ExitStack
     from unittest.mock import patch
 
     from app.opening_score_scheduler import OpeningScoreScheduler
@@ -1505,12 +1510,12 @@ def scheduler_isolation():
             "a timed path attempted a scheduler dispatch; reads must not enqueue"
         )
 
-    stack = ExitStack()
-    stack.enter_context(patch.object(OpeningScoreScheduler, "request_recompute", _record))
-    for name in ("refresh_now", "run_due", "flush_pending", "start"):
-        stack.enter_context(patch.object(OpeningScoreScheduler, name, _refuse))
-    stack.enter_context(patch.dict(os.environ, {"POSTHOG_DISABLED": "true"}))
-    return stack, requests
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(OpeningScoreScheduler, "request_recompute", _record))
+        for name in ("refresh_now", "run_due", "flush_pending", "start"):
+            stack.enter_context(patch.object(OpeningScoreScheduler, name, _refuse))
+        stack.enter_context(patch.dict(os.environ, {"POSTHOG_DISABLED": "true"}))
+        yield requests
 
 
 def publish(session_factory, owner: int, color: str, candidate, storage_format):
@@ -2052,27 +2057,26 @@ def run_paired_cell(
     records: dict[str, list] = {"A": [], "B50": []}
     blocks: dict[str, list] = {"A": [], "B50": []}
     windows: list[dict] = []
-    stack, scheduler_requests = scheduler_isolation()
-    result = {} if partial is None else partial
-    result.update(
-        {
-            "cell": cell,
-            "records": records,
-            "blocks": blocks,
-            "paired_blocks": {
-                "reference": [],
-                "selected": [],
-                "discarded": [],
-                "complete_paired_blocks": 0,
-                "pairing": "not reached: the cell did not finish its blocks",
-            },
-            "vacuum_windows": windows,
-            "scheduler_requests": scheduler_requests,
-            "reads_per_publication": {"composite_d": d_reads, "composite_t": t_reads},
-            "complete": False,
-        }
-    )
-    with stack:
+    with scheduler_isolation() as scheduler_requests:
+        result = {} if partial is None else partial
+        result.update(
+            {
+                "cell": cell,
+                "records": records,
+                "blocks": blocks,
+                "paired_blocks": {
+                    "reference": [],
+                    "selected": [],
+                    "discarded": [],
+                    "complete_paired_blocks": 0,
+                    "pairing": "not reached: the cell did not finish its blocks",
+                },
+                "vacuum_windows": windows,
+                "scheduler_requests": scheduler_requests,
+                "reads_per_publication": {"composite_d": d_reads, "composite_t": t_reads},
+                "complete": False,
+            }
+        )
         for block_index in range(0, len(indices), 10):
             step_indices = indices[block_index : block_index + 10]
             order = ("A", "B50") if (block_index // 10) % 2 == 0 else ("B50", "A")
@@ -2309,12 +2313,6 @@ def run_plateau_cell(
 
     formats = {"A": StorageFormat.LEGACY, "B50": StorageFormat.CURRENT}
     windows: dict[str, list] = {"A": [], "B50": []}
-    # BEFORE ``scheduler_isolation``, and that ordering is load-bearing: it
-    # enters its patches EAGERLY, at the call, while only ``with stack:``
-    # unwinds them. Anything that raises in between leaves the scheduler class
-    # patched for the rest of the process — in-process callers (the §2.6 tests)
-    # then see every later dispatch refused by a cell that already failed.
-    # Nothing used to raise there, so the hazard had never fired.
     # One window per ten publications, as the approved spike cell does it.
     window_count = len(indices) // PUBLICATIONS_PER_PLATEAU_WINDOW
     if window_count < MINIMUM_PLATEAU_WINDOWS:
@@ -2323,13 +2321,12 @@ def run_plateau_cell(
             f"{window_count} windows; the growth statistic reads the LAST FIVE, "
             f"so it needs at least {MINIMUM_PLATEAU_WINDOWS}"
         )
-    stack, scheduler_requests = scheduler_isolation()
     result = {} if partial is None else partial
     result.update(
         {"cell": "C5", "windows": windows, "window_count": window_count,
          "complete": False}
     )
-    with stack:
+    with scheduler_isolation() as scheduler_requests:
         for layout, storage_format in formats.items():
             owner = OWNER_BY_LAYOUT[layout]
             for window in range(window_count):
@@ -2703,9 +2700,8 @@ def run_network_cell(
     measured: dict[str, dict] = {}
     trace = Trace(engine)
     rows_seen = RowCounter(engine)
-    stack, scheduler_requests = scheduler_isolation()
     try:
-        with stack:
+        with scheduler_isolation() as scheduler_requests:
             for layout, storage_format in formats.items():
                 owner = OWNER_BY_LAYOUT[layout]
                 publish(session_factory, owner, color, candidates[0], storage_format)
@@ -2873,8 +2869,7 @@ def memory_child(capture_path: Path, layout: str, color: str) -> dict:
         raise QualificationRefusal(
             f"a memory child takes a two-candidate slice, not {len(candidates)}"
         )
-    stack, _requests = scheduler_isolation()
-    with stack:
+    with scheduler_isolation() as scheduler_requests:
         publish(session_factory, owner, color, candidates[0], storage_format)
         publish(session_factory, owner, color, candidates[1], storage_format)
         untraced_rss = rss_bytes()
@@ -2887,6 +2882,8 @@ def memory_child(capture_path: Path, layout: str, color: str) -> dict:
             tracemalloc.stop()
         traced_rss = rss_bytes()
     engine.dispose()
+    if scheduler_requests:
+        raise QualificationRefusal("memory child enqueued a recompute")
     return {
         "layout": layout,
         "logical_rows": sliced["logical_rows"],

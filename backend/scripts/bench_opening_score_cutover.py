@@ -110,8 +110,7 @@ def memory_sample(args, manifest, url):
             raise ValueError("memory samples require the pre-sliced two-candidate capture")
         factory = q.session_factory_for(engine)
         fmt = {"A": StorageFormat.LEGACY, "B50": StorageFormat.CURRENT}[args.layout]
-        stack, requests = q.scheduler_isolation()
-        with stack:
+        with q.scheduler_isolation() as requests:
             for candidate in candidates:
                 q.publish(factory, q.OWNER_BY_LAYOUT[args.layout], capture["color"], candidate, fmt)
             rss = rss_bytes()
