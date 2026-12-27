@@ -42,6 +42,15 @@ def _alembic_config() -> Config:
     return cfg
 
 
+def test_alembic_ini_finds_migrations_from_any_working_directory(tmp_path, monkeypatch):
+    """The ini alone must locate the scripts; ``pg_engine`` sets no override."""
+    monkeypatch.chdir(tmp_path)
+    script = ScriptDirectory.from_config(Config(str(_BACKEND_DIR / "alembic.ini")))
+
+    assert pathlib.Path(script.dir).resolve() == _BACKEND_DIR / "alembic"
+    assert script.get_heads()
+
+
 def test_sqlite_full_chain_matches_model_schema_and_downgrades(tmp_path, monkeypatch):
     """Migrations and ``Base.metadata`` must describe the same tables and columns.
 

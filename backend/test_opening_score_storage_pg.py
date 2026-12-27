@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 from threading import Event
 import time
 
@@ -112,7 +113,7 @@ def test_pg_conversion_retirement_and_downgrade_guard(pg_migration_db, monkeypat
     finally:
         maint.dispose()
     monkeypatch.setenv("DATABASE_URL", pg_migration_db)
-    cfg = Config("alembic.ini")
+    cfg = Config(str(Path(__file__).resolve().parent / "alembic.ini"))
     command.upgrade(cfg, "20260919_03")
     engine = create_engine(pg_migration_db)
     try:
