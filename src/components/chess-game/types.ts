@@ -21,9 +21,3 @@ export type CopyPositionNotice = {
   kind: "success" | "error";
   nonce: number;
 };
-
-export type OpenHistoryOptions = {
-  select: "latest";
-  source: "post_game_view_analysis";
-  sessionId?: string;
-};

@@ -1,7 +1,7 @@
 /**
  * GameAnalysisCoordinator — singleton that owns the gameplay Stockfish worker
  * and all long-lived analysis/upload state. Survives route navigation so that
- * in-flight analysis is never lost when the user navigates from /game to /history.
+ * in-flight analysis is never lost when the user navigates from /play to /game.
  */
 
 import type {

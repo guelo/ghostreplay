@@ -671,10 +671,7 @@ describe("ChessGame characterization safeguards", () => {
   });
 
   const startGameAsWhite = async (
-    onOpenHistory?: (options: {
-      select: "latest";
-      source: "post_game_view_analysis";
-    }) => void,
+    onViewAnalysis?: (sessionId: string | null) => void,
   ) => {
     startGameMock.mockResolvedValueOnce({
       session_id: "session-characterization",
@@ -682,7 +679,7 @@ describe("ChessGame characterization safeguards", () => {
       player_color: "white",
     });
 
-    render(<ChessGame onOpenHistory={onOpenHistory} />);
+    render(<ChessGame onViewAnalysis={onViewAnalysis} />);
 
     fireEvent.click(screen.getByRole("button", { name: /new game/i }));
     fireEvent.click(screen.getByRole("button", { name: /play white/i }));
@@ -2964,9 +2961,9 @@ describe("ChessGame characterization safeguards", () => {
     ).toBeInTheDocument();
   });
 
-  it("routes post-game View Analysis action to history callback", async () => {
-    const onOpenHistory = vi.fn();
-    await startGameAsWhite(onOpenHistory);
+  it("opens the finished game from the post-game View Analysis action", async () => {
+    const onViewAnalysis = vi.fn();
+    await startGameAsWhite(onViewAnalysis);
 
     fireEvent.click(screen.getByRole("button", { name: /resign/i }));
     await waitFor(() => {
@@ -2982,19 +2979,14 @@ describe("ChessGame characterization safeguards", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /view analysis/i }));
 
-    expect(onOpenHistory).toHaveBeenCalledWith(
-      expect.objectContaining({
-        select: "latest",
-        source: "post_game_view_analysis",
-      }),
-    );
+    expect(onViewAnalysis).toHaveBeenCalledWith("session-characterization");
   });
 
   // g-e01b: the post-game History button was removed as redundant with View
-  // Analysis — both routed to the latest game's history entry.
+  // Analysis — both opened the just-finished game.
   it("does not offer a post-game History action", async () => {
-    const onOpenHistory = vi.fn();
-    await startGameAsWhite(onOpenHistory);
+    const onViewAnalysis = vi.fn();
+    await startGameAsWhite(onViewAnalysis);
 
     fireEvent.click(screen.getByRole("button", { name: /resign/i }));
     await waitFor(() => {
@@ -3011,6 +3003,26 @@ describe("ChessGame characterization safeguards", () => {
     expect(
       screen.queryByRole("button", { name: /^history$/i }),
     ).not.toBeInTheDocument();
+  });
+
+  // An abandoned drill is hidden server-side, so its /analysis is a 404: the
+  // banner must not offer a link to it (g-mtd3h).
+  it("does not offer View Analysis after resigning an active drill", async () => {
+    await serveRootReachingRouteMove();
+
+    fireEvent.click(screen.getByRole("button", { name: /^abandon$/i }));
+    fireEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: /^resign$/i,
+      }),
+    );
+
+    expect(await screen.findByText("Drill abandoned.")).toBeInTheDocument();
+    expect(useGameStore.getState().drillState).toBe("abandoned");
+    expect(
+      screen.queryByRole("button", { name: /view analysis/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /new drill/i })).toBeInTheDocument();
   });
 
   // ---- Instant "Again" + gear settings on drill end (g-osni) -------------

@@ -85,7 +85,6 @@ import {
 import { sampleDrillEloBin } from "./chess-game/elo";
 import type {
   CopyPositionNotice,
-  OpenHistoryOptions,
   ResolvedReview,
 } from "./chess-game/types";
 import BoardStage from "./chess-game/ui/BoardStage";
@@ -112,7 +111,7 @@ import AnalysisEffects from "./chess-game/AnalysisEffects";
 import "./chess-game/ChessGame.css";
 
 type ChessGameProps = {
-  onOpenHistory?: (options: OpenHistoryOptions) => void;
+  onViewAnalysis?: (sessionId: string | null) => void;
 };
 
 const isSquare = (value: string): value is Square => /^[a-h][1-8]$/.test(value);
@@ -178,7 +177,7 @@ const isReviewedDrillReturnValid = (
   return true;
 };
 
-const ChessGame = ({ onOpenHistory }: ChessGameProps = {}) => {
+const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   // Reconstruct Chess from store state so it stays in sync after remounts.
   // liveFen is authoritative; moveHistory is replayed only when consistent
   // (to preserve PGN). Falls back to liveFen if history diverges.
@@ -1291,7 +1290,7 @@ const ChessGame = ({ onOpenHistory }: ChessGameProps = {}) => {
     clearMoveHighlights,
     resetOpponentPresentation,
     resetEngine,
-    onOpenHistory,
+    onViewAnalysis,
     setEngineMessage,
     setIsStartingGame,
     setStartError,

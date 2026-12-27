@@ -191,7 +191,7 @@ describe("PostGameBanner", () => {
     expect(onAnotherDrillSettings).toHaveBeenCalledTimes(1);
   });
 
-  it("gates generic New Drill without gating View Analysis or New Game", () => {
+  it("gates an abandoned drill's New Drill without gating New Game, and offers no analysis", () => {
     const props = makeProps();
     const onNewDrill = vi.fn();
     const onAnotherDrillSettings = vi.fn();
@@ -199,6 +199,7 @@ describe("PostGameBanner", () => {
       <PostGameBanner
         {...props}
         drillOpeningKey="some-opening"
+        drillState="abandoned"
         onNewDrill={onNewDrill}
         onAnotherDrillSettings={onAnotherDrillSettings}
         drillAgainPending
@@ -209,13 +210,14 @@ describe("PostGameBanner", () => {
       name: "Updating score before another drill",
     });
     expect(waiting).not.toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: /view analysis/i }),
+    ).not.toBeInTheDocument();
     fireEvent.click(waiting, { detail: 1 });
-    fireEvent.click(screen.getByRole("button", { name: /view analysis/i }));
     fireEvent.click(screen.getByRole("button", { name: /new game/i }));
     fireEvent.click(screen.getByRole("button", { name: /change drill settings/i }));
 
     expect(onNewDrill).toHaveBeenCalledTimes(1);
-    expect(props.onViewAnalysis).toHaveBeenCalledTimes(1);
     expect(props.onShowStartOverlay).toHaveBeenCalledTimes(1);
     expect(onAnotherDrillSettings).toHaveBeenCalledTimes(1);
   });

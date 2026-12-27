@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   ApiError,
   fetchHistory,
@@ -8,7 +8,6 @@ import {
   type SessionAnalysis,
   type OpeningLineageItem,
 } from "../utils/api";
-import type { OpenHistoryOptions } from "../components/chess-game/types";
 import AnalysisBoard, { type AnalysisBoardRef } from "../components/AnalysisBoard";
 import GameSelector from "../components/GameSelector";
 import GameReviewStats from "../components/GameReviewStats";
@@ -18,6 +17,7 @@ import { useGameReviewStats } from "../hooks/useGameReviewStats";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useSessionOpenings } from "../hooks/useSessionOpenings";
 import { projectExactBest } from "../utils/projectExactBest";
+import { isSessionAnalysisProcessing } from "../utils/sessionAnalysisStatus";
 import { captureEvent } from "../analytics/posthog";
 import { lineageDrillSelection } from "../openings/lineageDrill";
 import type { DrillSetupNavigation } from "../openings/drillSelection";
@@ -26,26 +26,8 @@ import "./HistoryPage.css";
 const POLL_INTERVAL_MS = 2000;
 const POLL_MAX_ATTEMPTS = 60;
 
-/**
- * `is_complete` is the persisted move-row count contract. A final_full upload can
- * contain every expected row while one tail engine evaluation is still settling;
- * the guarded accuracy calculation correctly returns null until the sparse repair
- * replaces that row. Keep the existing bounded poll alive for that second phase.
- */
-const hasUnresolvedExpectedEvaluation = (data: SessionAnalysis): boolean => {
-  const expected = data.expected_total_moves;
-  if (expected == null || expected <= 0 || data.moves.length < expected) {
-    return false;
-  }
-  return data.moves
-    .slice(0, expected)
-    .some((move) => move.eval_cp == null && move.eval_mate == null);
-};
-
 function HistoryPage() {
-  const location = useLocation();
   const navigate = useNavigate();
-  const navState = location.state as OpenHistoryOptions | null;
   const isNarrow = useMediaQuery("(max-width: 720px)");
 
   const [games, setGames] = useState<HistoryGame[]>([]);
@@ -80,13 +62,9 @@ function HistoryPage() {
         if (cancelled) return;
         setGames(data);
         if (data.length > 0) {
-          const targetId =
-            navState?.sessionId && data.some((g) => g.session_id === navState.sessionId)
-              ? navState.sessionId
-              : data[0].session_id;
           setAnalysisLoading(true);
           setAnalysis(null);
-          setSelectedId(targetId);
+          setSelectedId(data[0].session_id);
         } else {
           setSelectedId(null);
           setAnalysis(null);
@@ -103,7 +81,6 @@ function HistoryPage() {
     return () => {
       cancelled = true;
     };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -112,12 +89,14 @@ function HistoryPage() {
     let cancelled = false;
     pollCountRef.current = 0;
     hasPayloadRef.current = false;
+    /* eslint-disable react-hooks/set-state-in-effect */
     // Drop the previous game's board cursor so its index can never select a card
     // in the incoming game's lineage before the new board reports its own.
     setDisplayedMainlineIndex(null);
     setPollOutcome(null);
     setAnalysisProcessing(false);
     setAnalysisError(null);
+    /* eslint-enable react-hooks/set-state-in-effect */
 
     const doFetch = () => {
       const fetchPromise = fetchAnalysis(selectedId);
@@ -130,10 +109,7 @@ function HistoryPage() {
           // the pane on "Loading analysis..." forever with a payload in hand.
           setAnalysisLoading(false);
 
-          const stillProcessing =
-            !data.is_complete ||
-            (data.summary.accuracy == null &&
-              hasUnresolvedExpectedEvaluation(data));
+          const stillProcessing = isSessionAnalysisProcessing(data);
 
           if (stillProcessing && pollCountRef.current < POLL_MAX_ATTEMPTS) {
             setAnalysisProcessing(true);

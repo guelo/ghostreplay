@@ -25,7 +25,7 @@ import type {
 import type { GameResult } from "../components/chess-game/domain/status";
 import { playEndGameAudio } from "../components/chess-game/endGameAudio";
 import { sampleEloBin } from "../components/chess-game/elo";
-import type { BoardOrientation, OpenHistoryOptions, ResolvedReview } from "../components/chess-game/types";
+import type { BoardOrientation, ResolvedReview } from "../components/chess-game/types";
 import { useGameStore } from "../stores/useGameStore";
 import {
   abortOpeningDeltaPolls,
@@ -137,7 +137,7 @@ type UseChessGameLifecycleArgs = {
   clearMoveHighlights: () => void;
   resetOpponentPresentation: () => void;
   resetEngine: () => void;
-  onOpenHistory?: (options: OpenHistoryOptions) => void;
+  onViewAnalysis?: (sessionId: string | null) => void;
   setEngineMessage: Dispatch<SetStateAction<string | null>>;
   setIsStartingGame: Dispatch<SetStateAction<boolean>>;
   setStartError: Dispatch<SetStateAction<string | null>>;
@@ -183,7 +183,7 @@ export const useChessGameLifecycle = ({
   clearMoveHighlights,
   resetOpponentPresentation,
   resetEngine,
-  onOpenHistory,
+  onViewAnalysis,
   setEngineMessage,
   setIsStartingGame,
   setStartError,
@@ -1510,9 +1510,8 @@ export const useChessGameLifecycle = ({
 
   const handleViewAnalysis = useCallback(() => {
     setShowPostGamePrompt(false);
-    const sid = useGameStore.getState().sessionId ?? undefined;
-    onOpenHistory?.({ select: "latest", source: "post_game_view_analysis", sessionId: sid });
-  }, [onOpenHistory, setShowPostGamePrompt]);
+    onViewAnalysis?.(useGameStore.getState().sessionId);
+  }, [onViewAnalysis, setShowPostGamePrompt]);
 
   return {
     handleGameEnd,

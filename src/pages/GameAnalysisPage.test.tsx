@@ -501,6 +501,37 @@ describe('GameAnalysisPage', () => {
       expect(screen.queryByText(/showing the last loaded result/)).not.toBeInTheDocument();
     });
 
+    it('keeps polling a complete move grid until its missing evaluation is repaired', async () => {
+      // A just-finished game lands here with every row saved but a late engine
+      // evaluation still in flight: is_complete is true, accuracy is not ready.
+      const unresolved = {
+        ...ANALYSIS_RESPONSE,
+        moves: ANALYSIS_RESPONSE.moves.map((move, index) =>
+          index === 1 ? { ...move, eval_cp: null } : move,
+        ),
+        summary: { ...ANALYSIS_RESPONSE.summary, accuracy: null },
+      };
+      mockFetchAnalysis
+        .mockResolvedValueOnce(unresolved)
+        .mockResolvedValue(ANALYSIS_RESPONSE);
+
+      renderPage('/game?id=abc-123');
+      await settle();
+
+      expect(screen.getByText(/Analysis still processing/)).toBeInTheDocument();
+      expect(accuracyCell()).toHaveTextContent('computing');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+      });
+
+      expect(accuracyCell()).toHaveTextContent('91%');
+      expect(screen.queryByText(/Analysis still processing/)).not.toBeInTheDocument();
+
+      await exhaustPolls();
+      expect(mockFetchAnalysis).toHaveBeenCalledTimes(2);
+    });
+
     it('stays in the loading state through the retry window, claiming nothing about a payload it never got', async () => {
       mockFetchAnalysis.mockRejectedValue(new Error('Network error'));
 

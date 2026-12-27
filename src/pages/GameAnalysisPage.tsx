@@ -7,6 +7,7 @@ import {
   type SessionAnalysis,
 } from "../utils/api";
 import { projectExactBest } from "../utils/projectExactBest";
+import { isSessionAnalysisProcessing } from "../utils/sessionAnalysisStatus";
 import AnalysisBoard, { type AnalysisBoardRef } from "../components/AnalysisBoard";
 import GameReviewStats from "../components/GameReviewStats";
 import GameOpeningLineage from "../components/GameOpeningLineage";
@@ -94,13 +95,15 @@ function GameAnalysisPage() {
           // isInitial guard a successful retry would never clear `loading`.
           setLoading(false);
 
-          if (!data.is_complete && pollCountRef.current < POLL_MAX_ATTEMPTS) {
+          const stillProcessing = isSessionAnalysisProcessing(data);
+
+          if (stillProcessing && pollCountRef.current < POLL_MAX_ATTEMPTS) {
             setProcessing(true);
             pollCountRef.current++;
             pollTimerRef.current = setTimeout(() => {
               if (!cancelled) doFetch(false);
             }, POLL_INTERVAL_MS);
-          } else if (data.is_complete) {
+          } else if (!stillProcessing) {
             setProcessing(false);
           } else {
             // Out of attempts on a payload that never completed. Nothing server-side

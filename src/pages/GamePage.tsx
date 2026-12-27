@@ -11,7 +11,9 @@ function GamePage() {
       <AppNav />
 
       <ChessGame
-        onOpenHistory={(opts) => navigate("/history", { state: opts })}
+        onViewAnalysis={(sessionId) =>
+          navigate(sessionId ? `/game?id=${sessionId}` : "/history")
+        }
       />
     </main>
   );

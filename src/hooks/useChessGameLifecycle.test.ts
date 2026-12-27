@@ -143,7 +143,7 @@ const setup = ({
   const clearMoveHighlights = vi.fn();
   const resetOpponentPresentation = vi.fn();
   const resetEngine = vi.fn();
-  const onOpenHistory = vi.fn();
+  const onViewAnalysis = vi.fn();
   const setEngineMessage = vi.fn();
   const setIsStartingGame = vi.fn();
   const setStartError = vi.fn();
@@ -176,7 +176,7 @@ const setup = ({
       clearMoveHighlights,
       resetOpponentPresentation,
       resetEngine,
-      onOpenHistory,
+      onViewAnalysis,
       setEngineMessage,
       setIsStartingGame,
       setStartError,
@@ -205,7 +205,7 @@ const setup = ({
   return {
     result,
     resetOpponentPresentation,
-    onOpenHistory,
+    onViewAnalysis,
     setIsRevertPending,
     setRevertError,
     setShowRevertWarning,
@@ -750,22 +750,18 @@ describe("useChessGameLifecycle", () => {
     expect(store.liveFen).toBe(new Chess().fen());
   });
 
-  it("routes view-analysis action through history callback and hides prompt", async () => {
-    const { result, onOpenHistory, setShowPostGamePrompt } = setup();
+  it("passes the finished session to the view-analysis callback and hides prompt", async () => {
+    const { result, onViewAnalysis, setShowPostGamePrompt } = setup();
 
     await waitFor(() => expect(fetchCurrentRatingMock).toHaveBeenCalledTimes(1));
 
+    useGameStore.setState({ sessionId: "session-finished" });
     act(() => {
       result.current.handleViewAnalysis();
     });
 
     expect(setShowPostGamePrompt).toHaveBeenCalledWith(false);
-    expect(onOpenHistory).toHaveBeenCalledWith(
-      expect.objectContaining({
-        select: "latest",
-        source: "post_game_view_analysis",
-      }),
-    );
+    expect(onViewAnalysis).toHaveBeenCalledWith("session-finished");
   });
 
   it("shows start overlay, resets side to random, and seeds difficulty without mutating the store", async () => {

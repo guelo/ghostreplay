@@ -144,12 +144,10 @@ const PostGameBanner = ({
   }
 
   if (showPostGamePrompt && gameResult) {
-    // Drills get NO stat stack (g-frlfp). This is defence-in-depth, not a live
-    // discriminator: every reachable drill terminal shape already returned above
-    // (natural end) or renders DrillStopActions instead, and the one state that
-    // would land here — a CONVERTED drill — has been unreachable since g-a406
-    // removed the "Continue as normal game" action. Deliberately not carved out
-    // on drillState !== "converted": that state is being deleted (g-rm-drill-convert).
+    // A drill that was resigned mid-line lands here with drillState "abandoned";
+    // natural ends ("failed") returned above. Drills get NO stat stack (g-frlfp)
+    // and no View Analysis: the server hides these sessions, so their analysis
+    // page is a 404 (g-mtd3h).
     const showStats = !drillOpeningKey;
 
     const eloDelta = ratingChange
@@ -258,13 +256,15 @@ const PostGameBanner = ({
           </div>
         )}
         <div className="chess-post-game-actions">
-          <button
-            className="chess-button primary"
-            type="button"
-            onClick={onViewAnalysis}
-          >
-            View Analysis
-          </button>
+          {!drillOpeningKey && (
+            <button
+              className="chess-button primary"
+              type="button"
+              onClick={onViewAnalysis}
+            >
+              View Analysis
+            </button>
+          )}
           <button
             className="chess-button"
             type="button"
