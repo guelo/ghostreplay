@@ -1,14 +1,26 @@
-"""Attach reproducible paired-block uncertainty and review gates to a rerun."""
+"""Attach reproducible paired-block uncertainty and review gates to a rerun.
+
+Also accepts an already reviewed report, and then refuses to change its budgets.
+"""
 
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 from pathlib import Path
 import random
+import sys
 
 from scripts.bench_opening_score_storage import p95, write_report
+from scripts.opening_score_budget_seal import (
+    ROOT,
+    TIMELINE_FIELDS,
+    describe,
+    require_same_timeline,
+    source_drift,
+)
 from scripts.remeasure_opening_score_budgets import MIB, rounded_headroom
 
 
@@ -197,29 +209,31 @@ def main(argv=None):
     ):
         raise ValueError("original artifact does not match rerun provenance")
     original = json.loads(args.original.read_text())
-    timeline_fields = [
-        "actual_sizes",
-        "start",
-        "end",
-        "events",
-        "periods",
-        "provenance",
-        "quantized_control",
-        "seed",
-    ]
-    for field in timeline_fields:
-        if report["timeline"][field] != original["timeline"][field]:
-            raise ValueError(f"deterministic timeline changed: {field}")
-    report["deterministic_timeline_fields_match"] = timeline_fields
-    root = Path(__file__).resolve().parents[2]
-    for path, digest in report["source_sha256"].items():
-        if hashlib.sha256((root / path).read_bytes()).hexdigest() != digest:
-            raise ValueError(f"measured source changed: {path}")
-    report["raw_rerun_sha256"] = hashlib.sha256(args.input.read_bytes()).hexdigest()
-    report["source_sha256"][str(Path(__file__).resolve().relative_to(root))] = (
-        hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    )
-    add_fixed_wal_profile(report)
+    require_same_timeline(report["timeline"], original["timeline"])
+    report["deterministic_timeline_fields_match"] = list(TIMELINE_FIELDS)
+    # The measurements are already taken, so drift is provenance, not a refusal.
+    drift = source_drift(report["source_sha256"])
+    report["source_drift_at_summary"] = drift
+    if drift:
+        print(
+            "Sources changed since this report was recorded. Its measurements are "
+            f"unaffected; new ones may not be comparable:\n{describe(drift)}",
+            file=sys.stderr,
+        )
+    input_digest = hashlib.sha256(args.input.read_bytes()).hexdigest()
+    if "review_analysis" in report:
+        # Keep the reviewed report's own provenance, and its approved ceilings.
+        report["reviewed_input_sha256"] = input_digest
+        recorded_budgets = copy.deepcopy(report["proposed_release_budgets"])
+        add_fixed_wal_profile(report)
+        if report["proposed_release_budgets"] != recorded_budgets:
+            raise ValueError("summarizing again would change the reviewed budgets")
+    else:
+        report["raw_rerun_sha256"] = input_digest
+        report["source_sha256"][str(Path(__file__).resolve().relative_to(ROOT))] = (
+            hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        )
+        add_fixed_wal_profile(report)
     report["review_analysis"] = review_analysis(report)
     write_report(args.output, report)
     print(json.dumps(report["review_analysis"], indent=2))

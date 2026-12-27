@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import platform
 import statistics
+import sys
 import time
 import uuid
 
@@ -33,6 +34,13 @@ from scripts.bench_opening_score_storage import (
     snapshot,
     wal_between,
     write_report,
+)
+from scripts.opening_score_budget_seal import (
+    describe,
+    repo_path,
+    require_measured_sources,
+    require_same_timeline,
+    source_drift,
 )
 from scripts.opening_score_storage_workload import (
     MODELS,
@@ -339,15 +347,25 @@ def main(argv=None):
     args = parser.parse_args(argv)
     original = json.loads(args.original.read_text())
     root = Path(__file__).resolve().parents[2]
-    # Preserve the previous measurement and prohibit silent writer/scorer drift.
-    for path, expected in original["source_sha256"].items():
-        if hashlib.sha256((root / path).read_bytes()).hexdigest() != expected:
-            raise ValueError(f"sealed source changed: {path}")
+    # New numbers are budgeted beside the original's, so the measured code must match.
+    drift = source_drift(original["source_sha256"])
+    require_measured_sources(drift)
+    if drift:
+        print(
+            f"Sources changed since the original:\n{describe(drift)}",
+            file=sys.stderr,
+            flush=True,
+        )
     url = guard_url(os.environ.get(DATABASE_ENV))
     admin = engine_for(url)
     run_id = uuid.uuid4().hex[:10]
     evidence = None
-    sources = dict(original["source_sha256"])
+    # Pin what this run executes; drift above keeps the original's digests.
+    sources = {
+        path: hashlib.sha256((root / path).read_bytes()).hexdigest()
+        for path in map(repo_path, original["source_sha256"])
+        if (root / path).exists()
+    }
     sources[str(Path(__file__).resolve().relative_to(root))] = hashlib.sha256(
         Path(__file__).read_bytes()
     ).hexdigest()
@@ -356,6 +374,7 @@ def main(argv=None):
         "backend/app/models.py",
         "backend/app/opening_aggregate.py",
         "backend/app/opening_graph.py",
+        "backend/app/opening_score_storage.py",
     ]:
         if (root / path).exists():
             sources[path] = hashlib.sha256((root / path).read_bytes()).hexdigest()
@@ -365,6 +384,7 @@ def main(argv=None):
         "run_id": run_id,
         "original_sha256": hashlib.sha256(args.original.read_bytes()).hexdigest(),
         "source_sha256": sources,
+        "source_drift_from_original": drift,
         "environment": {
             "postgresql": guard_database(admin),
             "platform": platform.platform(),
@@ -391,10 +411,10 @@ def main(argv=None):
             evidence, sessions=64, repetitions=20
         )
         timeline = summarize_timeline(candidates, buckets, events)
-        assert (
-            timeline["periods"]["steady"] == original["timeline"]["periods"]["steady"]
+        # Every deterministic field, before measuring: the summary requires them all.
+        require_same_timeline(
+            json.loads(json.dumps(timeline)), original["timeline"], drift
         )
-        assert timeline["actual_sizes"] == original["timeline"]["actual_sizes"]
         report["timeline"] = timeline
         sequence = [
             scale(c, original["persistence_fixture"]["copies"])

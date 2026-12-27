@@ -539,12 +539,10 @@ TIMELINE_FIELDS = (
 def tie_back_validity(regenerated: dict, approved: dict) -> dict:
     """Comparability comes from the REGENERATED TIMELINE, not the source digests.
 
-    The recorded sha256 seal is already broken — six of twelve digests drifted
-    when the writer and reader commits landed — so ``summarize`` and
-    ``remeasure`` would now raise ``measured source changed`` against the
-    approved report. A difference here is RECORDED, not hidden and not fatal: the
-    tie-back becomes a DOCUMENTED-DIFFERENCE comparison and stays a regression
-    signal only. It never was an acceptance gate.
+    The recorded sha256 digests drift whenever the writer, readers or scorer
+    change, so they cannot decide this. A difference here is RECORDED, not
+    hidden and not fatal: the tie-back becomes a DOCUMENTED-DIFFERENCE comparison
+    and stays a regression signal only. It never was an acceptance gate.
     """
     differing = [
         field
@@ -1924,10 +1922,9 @@ def decision_record(report: dict) -> str:
         "",
         "## Upstream seal drift",
         "",
-        "Six of the twelve source digests recorded in the approved budget "
-        "report have drifted, so `summarize_opening_score_budgets` and "
-        "`remeasure_opening_score_budgets` would now raise `measured source "
-        "changed` against it. Comparability for the SF tie-back therefore rests "
+        "Source digests recorded in the approved budget report have drifted. "
+        "`summarize_opening_score_budgets` lists which ones and what each "
+        "affects. Comparability for the SF tie-back therefore rests "
         "on the regenerated timeline's deterministic fields, and the tie-back is "
         "a regression signal only — it never was an acceptance gate.",
         "",

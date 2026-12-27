@@ -213,9 +213,10 @@ limits. Production-shape qualification and ceiling review remain separate gates.
 ## Budget revision after selection review
 
 `remeasure_opening_score_budgets.py` uses the sealed adapters and workload,
-verifies the original seven source hashes, and writes a separate artifact. It
-does not repeat selection or tune losing layouts. On a new isolated cluster
-configured above (the recorded rerun used database `gr_score_spike_budgets`):
+checks the original seven source hashes (see
+[What the source digests are for](#what-the-source-digests-are-for)), and writes
+a separate artifact. It does not repeat selection or tune losing layouts. On a
+new isolated cluster configured above (the recorded rerun used database `gr_score_spike_budgets`):
 
 ```bash
 cd backend
@@ -234,9 +235,9 @@ TMPDIR=/private/tmp pytest -q -W error \
   test_opening_score_storage_budgets_release.py
 ```
 
-The script reconstructs the same deterministic timeline, checks sizes and actual
-reason accounting against the original, then alternates A/B50 in ten-publication
-blocks (AB, BA, AB, BA). Both run 100 fixed-membership publications with matched
+The script reconstructs the same deterministic timeline, requires every
+deterministic field to equal the original's, then alternates A/B50 in
+ten-publication blocks (AB, BA, AB, BA). Both run 100 fixed-membership publications with matched
 checkpoint/vacuum schedules. This exposes drift instead of measuring the entire
 A reference in one later time window. All raw timings remain, including outliers;
 publication wall time, client CPU time and host load are recorded. Client CPU
@@ -266,9 +267,9 @@ The summary command attaches a deterministic 4,000-resample paired-block
 percentile interval for each p95 ratio. A relative latency gate passes only
 when the upper 95% interval endpoint is at most 1.1; it fails when the lower
 endpoint exceeds 1.1 and is otherwise inconclusive. This describes the local
-sample, not production uncertainty. It also verifies the original artifact,
-all measured sources and all deterministic timeline fields (excluding elapsed
-scorer time and process RSS), and evaluates the proposed absolute ceilings.
+sample, not production uncertainty. It also verifies the original artifact and
+all deterministic timeline fields (excluding elapsed scorer time and process
+RSS), records any source drift, and evaluates the proposed absolute ceilings.
 
 A second pair of fresh schemas replays the 20 representative publications with
 a checkpoint before **every publication**, and the same ten-publication ordinary
@@ -296,6 +297,29 @@ larger growing-membership allowance. The applicable profile governs both
 per-state checks and the count-weighted combined-WAL envelope.
 Changes in workload size, checkpoint frequency or maintenance cadence require
 matched measurements rather than direct comparison with a per-100 constant.
+
+### What the source digests are for
+
+`source_sha256` records which sources produced a report. The effect of a later
+change depends on the command (`opening_score_budget_seal.py` holds each
+source's role and reason):
+
+- `summarize_opening_score_budgets` takes no measurements, so it never refuses
+  because of drift. It prints the changed sources and stores them under
+  `source_drift_at_summary`. It also accepts the approved 2026-09-19 report as
+  `--input`: it keeps that report's provenance and refuses if the budgets would
+  change.
+- `remeasure_opening_score_budgets` compares new measurements with recorded
+  ones. It refuses, before connecting to the database, when a source that runs
+  inside the measured window changed, and names each one with the reason.
+  Sources that only build the fixture do not refuse by digest. The regenerated
+  timeline decides, and it is checked before the first measurement.
+
+As of 2026-12-27 `remeasure` refuses the 2026-09-19 selection report:
+layout A's writer and batch table have changed since. To repeat that
+measurement, use a checkout whose files match the recorded digests. To measure
+the current code, run a new selection benchmark and pass its report as
+`--original`.
 
 The cache is deferred for baseline simplicity/performance and its approximately
 30 MiB entries. Its measured recursive deep-size overhead is method-dependent;
@@ -740,11 +764,9 @@ production-applicable ceiling, which is C2's and keeps the census value. Pool
 identity includes the settings digest, so nothing is pooled across the deviation
 in either direction.
 
-The upstream seal has drifted: six of the twelve source digests recorded in the
-approved budget report no longer match, so `summarize_opening_score_budgets` and
-`remeasure_opening_score_budgets` would raise `measured source changed` against
-it. Comparability for the SF tie-back therefore rests on the regenerated
-timeline's deterministic fields. The tie-back was never an acceptance gate.
+Source digests recorded in the approved budget report have drifted
+([what that affects](#what-the-source-digests-are-for)). Comparability for the SF
+tie-back therefore rests on the regenerated timeline's deterministic fields. The tie-back was never an acceptance gate.
 
 ### Plateau, and what layout A actually does
 
