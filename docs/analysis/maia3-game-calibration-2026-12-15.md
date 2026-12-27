@@ -3,6 +3,9 @@
 Offline pilot for `g-maia3-game-calib`, 2026-12-15. No change to the deployed
 curve, live settings, matchmaking or ratings.
 
+The human comparison here covers 1800 only. For blunders at every level see
+[the all-level report](bot-strength-all-levels-2026-12-27.md).
+
 **Keep the curve for now.** Use Lichess rapid as the working reference for
 untimed training, with blitz reported separately for continuity. The main
 finding is that lower temperatures made 1800 stronger against the deployed bot.
