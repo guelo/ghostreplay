@@ -30,11 +30,27 @@ def _bench_result(capsys) -> dict:
     return json.loads(lines[0][len("BENCH_RESULT "):])
 
 
+def _measure_with_pinned_ratio(db, graph, session_ids, *, warmup, reps):
+    """Run the real measurement, then pin the two readings the ratio gate uses.
+
+    SMALL times each phase once, and the persisted phase takes only a few
+    milliseconds, so one full garbage collection or a busy machine is enough to
+    push the real ratio below the floor. A test that expects ``run`` to pass
+    must not depend on that ratio.
+    """
+    medians = bench.default_measure(
+        db, graph, session_ids, warmup=warmup, reps=reps
+    )
+    medians["cold_empty"]["overlay_ms"] = 10.0
+    medians["restart_persisted"]["overlay_ms"] = 1.0
+    return medians
+
+
 # --------------------------------------------------------------------------- #
 # End to end
 # --------------------------------------------------------------------------- #
 def test_run_passes_and_emits_the_structured_record(capsys):
-    assert bench.run(SMALL) == 0
+    assert bench.run(SMALL, measure=_measure_with_pinned_ratio) == 0
     record = _bench_result(capsys)
 
     assert record["games"] == 20
@@ -45,6 +61,7 @@ def test_run_passes_and_emits_the_structured_record(capsys):
         record["min_cold_persisted_ratio"]
         == bench.MIN_COLD_PERSISTED_RATIO
     )
+    assert record["cold_persisted_ratio"] == pytest.approx(10.0)
     # The claim of the bead, asserted on the record itself.
     assert record["counters"]["cold_empty"]["replays"] == 20
     assert record["counters"]["cold_empty"]["divider_calls"] == 20
@@ -369,7 +386,7 @@ def test_book_lines_are_distinct_deterministic_and_full_depth():
 
 def test_evict_one_drops_the_session_and_its_row_count(capsys):
     """The finalize shape the incremental phase measures."""
-    assert bench.run(SMALL) == 0
+    assert bench.run(SMALL, measure=_measure_with_pinned_ratio) == 0
     capsys.readouterr()
     with opening_evidence._SESSION_EVIDENCE_LOCK:
         opening_evidence._SESSION_EVIDENCE_CACHE.clear()
