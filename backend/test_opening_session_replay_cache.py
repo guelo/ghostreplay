@@ -179,6 +179,7 @@ def test_payload_round_trip_is_strict_and_storage_only(timestamp, canonical_time
         eval_delta=12,
         eval_cp=None,
         best_move_eval_cp=34,
+        best_move_uci="d2d4",
         session_ts=timestamp,
     )
     original = opening_evidence._CachedSession(
@@ -199,6 +200,7 @@ def test_payload_round_trip_is_strict_and_storage_only(timestamp, canonical_time
     assert decoded.moves[0].session_id == "hydrated-session"
     assert decoded.moves[0].session_ts == canonical_timestamp
     assert decoded.moves[0].eval_cp is None
+    assert decoded.moves[0].best_move_uci == "d2d4"
     assert decoded.phase_sample == original.phase_sample
 
     excluded = opening_evidence._CachedSession(
@@ -224,6 +226,8 @@ def test_payload_round_trip_is_strict_and_storage_only(timestamp, canonical_time
         lambda value: value.__setitem__("excluded", 1),
         lambda value: value.__setitem__("phase_sample", None),
         lambda value: value.__setitem__("session_ts", "not-a-time"),
+        lambda value: value["moves"][0].pop("best_move_uci"),
+        lambda value: value["moves"][0].__setitem__("best_move_uci", 1),
     ],
 )
 def test_payload_decoder_fails_closed_on_shape_type_and_invariant_errors(mutation):
@@ -242,6 +246,7 @@ def test_payload_decoder_fails_closed_on_shape_type_and_invariant_errors(mutatio
                 eval_delta=None,
                 eval_cp=None,
                 best_move_eval_cp=None,
+                best_move_uci=None,
                 session_ts=timestamp,
             ),
         ),

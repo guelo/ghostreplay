@@ -1728,10 +1728,11 @@ def test_active_only_user_baseline_is_empty_no_evidence(db_session):
     )
     assert source == "empty_no_evidence"
     assert json.loads(json_str) == {
-        "schema_version": 2,
+        "schema_version": 3,
         "model_version": oc.SCORE_MODEL_VERSION,
         "root_calc_config_fingerprint": root_calc_config_fingerprint(),
         "routing_edge_fingerprint": EMPTY_DENSIFIED_EDGES.fingerprint,
+        "evidence_derivation_fingerprint": oc.evidence_derivation_fingerprint(),
         "scores": {},
     }
 
@@ -1761,8 +1762,8 @@ def test_manual_blunder_counts_as_evidence_regardless_of_session_status(db_sessi
 
 
 def test_pre_bump_batch_recomputes_once_then_serves_fast_path(db_session):
-    # A batch stamped under the PREVIOUS OPENING_EVIDENCE_INPUTS_VERSION (raw-v7,
-    # the state g-drill-line-truncate bumped away from) is stale WITHOUT any
+    # A batch stamped under the PREVIOUS OPENING_EVIDENCE_INPUTS_VERSION (raw-v8,
+    # the state g-best-move-quality bumped away from) is stale WITHOUT any
     # raw-row mutation, and
     # mismatches exactly once (self-healing recompute); the next unchanged trigger
     # serves the rebuilt batch without recomputing OR rebuilding the overlay. Since
@@ -1772,10 +1773,10 @@ def test_pre_bump_batch_recomputes_once_then_serves_fast_path(db_session):
 
     first = _rebuilt_batch(db_session, 123, "black", reason="cache_miss")
     assert first is not None
-    assert "raw-v8" in first.registry_fingerprint
+    assert "raw-v9" in first.registry_fingerprint
     # Seed the pre-bump stamp. No raw row is touched.
     _live_batch(db_session, first).registry_fingerprint = (
-        first.registry_fingerprint.replace("raw-v8", "raw-v7")
+        first.registry_fingerprint.replace("raw-v9", "raw-v8")
     )
     db_session.commit()
 
@@ -1784,7 +1785,7 @@ def test_pre_bump_batch_recomputes_once_then_serves_fast_path(db_session):
     assert second is not None
     assert second.id != first.id  # exactly one recompute
     assert spy.call_count == 1
-    assert "raw-v8" in second.registry_fingerprint  # stamped at the new version
+    assert "raw-v9" in second.registry_fingerprint  # stamped at the new version
 
     # A second unchanged read serves that same batch through the fast path — no
     # recompute, and no overlay build at all.

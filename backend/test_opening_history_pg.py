@@ -120,6 +120,7 @@ def test_pg_key_moves_with_every_column_the_replay_reads(world):
         "eval_delta": "eval_delta = 11",
         "eval_cp": "eval_cp = 0",
         "best_move_eval_cp": "best_move_eval_cp = 0",
+        "best_move_uci": "best_move_uci = 'a2a3'",
     }
     assert set(edits) == set(oe._SESSION_DIGEST_COLUMNS)
     original = _keys(world, "white")[0][sid]

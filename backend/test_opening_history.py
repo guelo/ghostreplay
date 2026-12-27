@@ -210,6 +210,16 @@ def _evaluation_changed(w: HistoryWorld):
     return ("white",)
 
 
+def _best_move_identified(w: HistoryWorld):
+    """Naming the played move as best lifts it to full quality; the evals stay unequal."""
+    w.edit_moves(
+        w.games["white"][1],
+        "eval_cp = 0, best_move_eval_cp = 60, best_move_uci = 'e2e4'",
+        "move_number = 1 AND color = 'white'",
+    )
+    return ("white",)
+
+
 def _evaluations_removed(w: HistoryWorld):
     w.edit_moves(
         w.games["white"][1], "eval_delta = NULL, eval_cp = NULL, best_move_eval_cp = NULL"
@@ -340,6 +350,7 @@ EDITS = {
     for edit in (
         _new_game,
         _evaluation_changed,
+        _best_move_identified,
         _evaluations_removed,
         _middle_move_deleted,
         _last_move_deleted,
@@ -382,7 +393,9 @@ def random_walk(world: HistoryWorld, *, steps: int, seed: int) -> int:
     """Random edits to random games, checking parity after each. Returns how many changed
     the evidence."""
     rng = random.Random(seed)
-    evals = "eval_delta = :a, eval_cp = :b, best_move_eval_cp = :c"
+    evals = (
+        "eval_delta = :a, eval_cp = :b, best_move_eval_cp = :c, best_move_uci = :u"
+    )
 
     def any_game() -> str:
         return rng.choice(world.games[rng.choice(COLORS)])
@@ -400,6 +413,7 @@ def random_walk(world: HistoryWorld, *, steps: int, seed: int) -> int:
             a=maybe(rng.randint(-50, 1500)),
             b=maybe(rng.randint(-400, 400)),
             c=maybe(rng.randint(-400, 400)),
+            u=rng.choice((None, "e2e4", "e7e5", "g1f3")),
         ),
         lambda: world.edit_game(any_game(), "status = 'active'"),
         lambda: world.run("UPDATE game_sessions SET status = 'ended'"),

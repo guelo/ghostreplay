@@ -88,8 +88,9 @@ def _seed(db, *, sessions: int = 3, plies: int = 12) -> list[str]:
                 text(
                     "INSERT INTO session_moves (session_id, move_number, color,"
                     " move_san, fen_before, fen_after, eval_delta, eval_cp,"
-                    " best_move_eval_cp, segment)"
-                    " VALUES (:sid, :mn, :c, :ms, :fb, :fa, :ed, :ec, :bc, 'normal')"
+                    " best_move_eval_cp, best_move_uci, segment)"
+                    " VALUES (:sid, :mn, :c, :ms, :fb, :fa, :ed, :ec, :bc, :bu,"
+                    " 'normal')"
                 ),
                 {
                     "sid": sid,
@@ -101,6 +102,7 @@ def _seed(db, *, sessions: int = 3, plies: int = 12) -> list[str]:
                     "ed": -25 if ply % 2 else 40,
                     "ec": -70 if has_primary else None,
                     "bc": 55 if has_primary else None,
+                    "bu": uci if has_primary else None,
                 },
             )
     db.commit()

@@ -189,6 +189,24 @@ class TestMoveQualityPrecedence:
     def test_no_signal(self):
         assert move_quality(eval_cp=None, best_move_eval_cp=None, eval_delta=None) == (None, None)
 
+    @pytest.mark.parametrize(
+        "evidence,source",
+        [
+            ({"eval_cp": -50, "best_move_eval_cp": 40}, SOURCE_SESSION_EVAL),
+            ({"cache_mover_evals": (40, -50)}, SOURCE_ANALYSIS_CACHE),
+            ({"eval_delta": 90}, SOURCE_EVAL_DELTA),
+        ],
+    )
+    def test_exact_best_is_full_quality_without_changing_source(self, evidence, source):
+        signals = {"eval_cp": None, "best_move_eval_cp": None, "eval_delta": None, **evidence}
+        assert move_quality(**signals)[0] < 1.0
+        assert move_quality(**signals, exact_best=True) == (1.0, source)
+
+    def test_exact_best_does_not_create_evidence(self):
+        assert move_quality(
+            eval_cp=None, best_move_eval_cp=None, eval_delta=None, exact_best=True
+        ) == (None, None)
+
     def test_primary_requires_both_evals(self):
         # Missing best eval → not primary; falls back to eval_delta.
         q, source = move_quality(eval_cp=-50, best_move_eval_cp=None, eval_delta=80)

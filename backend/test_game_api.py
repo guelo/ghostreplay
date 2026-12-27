@@ -2306,10 +2306,11 @@ def test_game_start_does_not_run_digest_on_request_path(client, auth_headers, db
     assert session.baseline_watermark_epoch is not None
     assert session.baseline_watermark_fingerprint is not None
     assert json.loads(session.opening_score_baseline) == {
-        "schema_version": 2,
+        "schema_version": 3,
         "model_version": oc.SCORE_MODEL_VERSION,
         "root_calc_config_fingerprint": oc.root_calc_config_fingerprint(),
         "routing_edge_fingerprint": EMPTY_DENSIFIED_EDGES.fingerprint,
+        "evidence_derivation_fingerprint": oc.evidence_derivation_fingerprint(),
         "scores": {"opening-x": 41.0},
     }
 
@@ -2341,10 +2342,11 @@ def test_game_start_accepts_later_batch_when_watermark_still_matches(
     assert session.baseline_watermark_epoch is not None
     assert session.baseline_watermark_fingerprint is not None
     assert json.loads(session.opening_score_baseline) == {
-        "schema_version": 2,
+        "schema_version": 3,
         "model_version": oc.SCORE_MODEL_VERSION,
         "root_calc_config_fingerprint": oc.root_calc_config_fingerprint(),
         "routing_edge_fingerprint": EMPTY_DENSIFIED_EDGES.fingerprint,
+        "evidence_derivation_fingerprint": oc.evidence_derivation_fingerprint(),
         "scores": {"opening-x": 41.0},
     }
 

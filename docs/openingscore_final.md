@@ -352,6 +352,11 @@ Quality is resolved from the best available evidence in a fixed
 3. `eval_delta` — deterministic centipawn-delta fallback when neither is
    available.
 
+A move is **exact-best** when its replay-proven UCI equals the best-move UCI
+recorded by the source being used. Its quality is `1.0` even if that source's
+`best` and `played` evals disagree, which happens when they come from separate
+searches. A `best` label or a zero delta alone is not enough.
+
 `QUALITY_VERSION`, `TAU_WC`, and `TAU_CP` are part of the score fingerprint, so a
 curve change invalidates cached snapshots.
 
@@ -1420,12 +1425,16 @@ The model bump moves the cache registry fingerprint, forcing exactly one
 recompute per `(user, color)` before the new batch becomes the fast path. Newly
 captured session baselines carry
 `{schema_version, model_version, root_calc_config_fingerprint,
-routing_edge_fingerprint, scores}`. Legacy, malformed, non-sm-v2-7,
-non-current-config, or routing-incompatible baselines cannot be
+routing_edge_fingerprint, evidence_derivation_fingerprint, scores}`
+(baseline schema 3). Legacy, malformed, non-sm-v2-7, non-current-config,
+routing-incompatible, or evidence-incompatible baselines cannot be
 subtracted from current scores; their after-scores may render, but
 before/delta/new claims are suppressed. The model version protects scorer
 changes outside `RootCalcConfig`; the config fingerprint separately protects
-config-only retunes that legitimately keep the same model version.
+config-only retunes that legitimately keep the same model version. The evidence
+fingerprint protects changes to how raw rows become evidence (for example an
+`OPENING_EVIDENCE_INPUTS_VERSION` bump), so a session that straddles such a deploy
+shows its new score without a delta instead of reporting the re-score as play.
 
 ### Grade thresholds — **frozen pending post-release recalibration**
 

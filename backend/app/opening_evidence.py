@@ -111,10 +111,14 @@ PASS_THRESHOLD = 50  # eval_delta < this → pass (legacy binary signal, SRS/deb
 # rows no reconcile boundary ever covered. Replay-cache/raw identities fold both
 # game_sessions proof inputs (PGN + marker), and natural drill endings now
 # reconcile missing rows before becoming eligible.
-# This one-time bump is explicitly NOT a substitute for hashing the association set
+# raw-v9 (g-best-move-quality): a user move whose replay-proven UCI equals the best
+# move named by its quality source scores full quality even when that source's
+# best/played evals disagree. ``session_moves.best_move_uci`` becomes a consumed
+# column, so it joins both digests and the replay payload.
+# A version bump is explicitly NOT a substitute for hashing the association set
 # in ``_shared_evidence_lines`` below: a version bump cannot invalidate anything
 # that changes AFTER it lands, and associations keep mutating.
-OPENING_EVIDENCE_INPUTS_VERSION = "raw-v8"
+OPENING_EVIDENCE_INPUTS_VERSION = "raw-v9"
 
 # Cheap-freshness-signal contract version (g-jact). Bump whenever the CHEAP
 # signal's semantics change — the shared-scope definition captured on a batch,
@@ -422,7 +426,7 @@ class _CachedMove:
     """A frozen opening-interval premove — the RAW replay product for one ply.
 
     Carries only what a fresh mutable ``_MoveRow`` needs to be rebuilt on
-    copy-out, plus the raw ``eval_cp``/``best_move_eval_cp`` the copy-out
+    copy-out, plus the raw ``eval_cp``/``best_move_eval_cp``/``best_move_uci`` the copy-out
     consults to recompute quality and decide the analysis_cache fallback. It
     deliberately has NO ``quality``/``quality_source`` so the cached value can
     never be poisoned by ``_apply_cache_fallbacks`` (which mutates only the
@@ -460,6 +464,8 @@ class _CachedMove:
     eval_delta: int | None
     eval_cp: int | None
     best_move_eval_cp: int | None
+    # The session analysis's best move, compared with ``uci`` for exact-best quality.
+    best_move_uci: str | None
     session_ts: datetime | str | None
 
 
@@ -481,7 +487,7 @@ class _CachedSession:
 # Serialization changes have their own guard: changing the replay semantics uses
 # OPENING_EVIDENCE_INPUTS_VERSION, while changing only this JSON envelope bumps
 # this version and leaves score/cache freshness versions untouched.
-SESSION_REPLAY_PAYLOAD_VERSION = 1
+SESSION_REPLAY_PAYLOAD_VERSION = 2
 _SESSION_REPLAY_READ_CHUNK_SIZE = 500  # below SQLite's conservative bind limit
 
 _SESSION_PAYLOAD_KEYS = {
@@ -503,6 +509,7 @@ _MOVE_PAYLOAD_KEYS = {
     "eval_delta",
     "eval_cp",
     "best_move_eval_cp",
+    "best_move_uci",
 }
 
 
@@ -538,6 +545,10 @@ def _require_str(value, label: str, *, nonempty: bool = False) -> str:
     if nonempty and not value:
         raise ValueError(f"{label} must not be empty")
     return value
+
+
+def _require_nullable_str(value, label: str) -> str | None:
+    return None if value is None else _require_str(value, label)
 
 
 def _reject_duplicate_json_keys(pairs):
@@ -576,6 +587,7 @@ def _encode_cached_session(value: _CachedSession, session_ts) -> str:
                 "eval_delta": move.eval_delta,
                 "eval_cp": move.eval_cp,
                 "best_move_eval_cp": move.best_move_eval_cp,
+                "best_move_uci": move.best_move_uci,
             }
             for move in value.moves
         ],
@@ -684,6 +696,9 @@ def _decode_cached_session(
                 best_move_eval_cp=_require_nullable_int(
                     move_raw["best_move_eval_cp"], f"{label}.best_move_eval_cp"
                 ),
+                best_move_uci=_require_nullable_str(
+                    move_raw["best_move_uci"], f"{label}.best_move_uci"
+                ),
                 session_ts=session_ts,
             )
         )
@@ -770,6 +785,7 @@ def _sm_line(r) -> str:
             str(r.eval_delta),
             str(r.eval_cp),
             str(r.best_move_eval_cp),
+            str(r.best_move_uci),
             _digest_ts(r.session_ts),
         )
     )
@@ -827,7 +843,10 @@ def _sp_line(
 #     the digest cannot depend on database collation;
 #   - the separators are safe because no consumed field can contain them: ints,
 #     'white'/'black', the FEN charset and the SAN charset admit no '|', '~' or
-#     newline. (``_sm_line`` already relies on the same property.)
+#     newline. (``_sm_line`` already relies on the same property.) best_move_uci is
+#     unvalidated client text, but it is the LAST field and at most 5 characters, so
+#     it cannot imitate a field or row boundary; a literal '~' reads as NULL, which
+#     scores the same because neither can equal a played UCI.
 #
 # THE DB-SIDE FOLD. The aggregate concatenates every consumed field of every row,
 # so returning it verbatim would put the whole evidence payload — two FENs per
@@ -870,6 +889,7 @@ _SESSION_DIGEST_COLUMNS = (
     "eval_delta",
     "eval_cp",
     "best_move_eval_cp",
+    "best_move_uci",
 )
 
 _SESSION_DIGEST_BODY_SQL = f" || '{_DIGEST_FIELD_SEP}' || ".join(
@@ -962,7 +982,7 @@ def _probe_sql(dialect: str) -> str:
 _SESSION_ROWS_SQL = f"""
     SELECT sm.id, sm.session_id, sm.move_number, sm.color,
            sm.fen_before, sm.fen_after, sm.move_san,
-           sm.eval_delta, sm.eval_cp, sm.best_move_eval_cp,
+           sm.eval_delta, sm.eval_cp, sm.best_move_eval_cp, sm.best_move_uci,
            gs.started_at AS session_ts
            , gs.pgn AS session_pgn
            , CAST(gs.terminal_line_reconciled AS INTEGER)
@@ -1499,6 +1519,7 @@ def _derive_session(srows) -> _CachedSession:
                 eval_delta=r.eval_delta,
                 eval_cp=r.eval_cp,
                 best_move_eval_cp=r.best_move_eval_cp,
+                best_move_uci=r.best_move_uci,
                 session_ts=r.session_ts,
             )
         )
@@ -1678,6 +1699,7 @@ def _fresh_move_row(cm: _CachedMove) -> _MoveRow:
         # the capped value. The _MoveRow below keeps the raw eval_delta (its binary
         # PASS_THRESHOLD read is cap-independent).
         eval_delta=centipawn_loss(cm.eval_delta),
+        exact_best=cm.best_move_uci == cm.uci,
     )
     return _MoveRow(
         session_id=cm.session_id,
@@ -1900,6 +1922,7 @@ def _apply_cache_fallbacks(
             # is effectively dead — cache_mover_evals takes precedence in move_quality.
             eval_delta=centipawn_loss(mr.eval_delta),
             cache_mover_evals=mover_evals,
+            exact_best=coherent.best_move_uci == uci,
         )
         mr.quality = quality
         mr.quality_source = source
@@ -2024,6 +2047,7 @@ def add_active_prefix_evidence(
             eval_cp=row.eval_cp,
             best_move_eval_cp=row.best_move_eval_cp,
             eval_delta=centipawn_loss(row.eval_delta),
+            exact_best=row.best_move_uci == uci,
         )
         move_row = _MoveRow(
             session_id=str(row.session_id),
@@ -2306,6 +2330,7 @@ def _per_user_evidence_lines(
             SELECT sm.session_id, sm.move_number, sm.color,
                    sm.fen_before, sm.fen_after, sm.move_san,
                    sm.eval_delta, sm.eval_cp, sm.best_move_eval_cp,
+                   sm.best_move_uci,
                    gs.started_at AS session_ts
             FROM session_moves sm
             JOIN game_sessions gs ON gs.id = sm.session_id

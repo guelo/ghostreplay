@@ -37,6 +37,7 @@ def _rows(*sans: str):
                 eval_delta=0,
                 eval_cp=0,
                 best_move_eval_cp=0,
+                best_move_uci=None,
                 session_ts="2026-08-14 12:00:00",
                 session_pgn="1. e4 e5 *",
                 terminal_line_reconciled=True,

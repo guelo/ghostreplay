@@ -27,6 +27,14 @@ Quality source precedence (see ``g-opening-score-v2`` design §2-§3):
 3. ``EVAL_DELTA`` — a deterministic exponential fallback over the unsigned
    centipawn loss, for historical rows that have neither evaluation pair.
 
+Exact-best moves (g-best-move-quality): playing the best move loses nothing by
+definition, so when the caller has verified that the played UCI IS the best move
+named by the source being scored, the quality is exactly ``1`` whatever the two
+evals say. They can disagree because a canonical position best and a canonical
+played-move eval may come from separate searches. Identity never creates evidence
+or changes which source is used, and a ``best`` label or a zero delta is not
+identity.
+
 ``TAU_WC`` / ``TAU_CP`` and :data:`QUALITY_VERSION` are configuration and must
 participate in the score-input fingerprint owned by ``g-score-cache-api``.
 """
@@ -180,6 +188,7 @@ def move_quality(
     best_move_eval_cp: int | None,
     eval_delta: int | None,
     cache_mover_evals: tuple[float, float] | None = None,
+    exact_best: bool = False,
     tau_wc: float = TAU_WC,
     tau_cp: float = TAU_CP,
 ) -> tuple[float | None, str | None]:
@@ -188,18 +197,26 @@ def move_quality(
     Returns ``(quality, source)``; ``(None, None)`` when no usable signal exists.
     ``cache_mover_evals`` is the already-flipped ``(best, played)`` pair from
     :func:`cache_row_to_mover_evals`, or ``None`` when no cache row matched.
+    ``exact_best`` asserts that the played UCI equals the best-move UCI recorded by
+    the same source as the evals passed here; pass a verified comparison, never a
+    classification label.
     """
     if eval_cp is not None and best_move_eval_cp is not None:
-        return (
-            quality_from_win_chance_loss(best_move_eval_cp, eval_cp, tau_wc),
-            SOURCE_SESSION_EVAL,
+        quality = (
+            1.0
+            if exact_best
+            else quality_from_win_chance_loss(best_move_eval_cp, eval_cp, tau_wc)
         )
+        return quality, SOURCE_SESSION_EVAL
     if cache_mover_evals is not None:
         best_mover, played_mover = cache_mover_evals
-        return (
-            quality_from_win_chance_loss(best_mover, played_mover, tau_wc),
-            SOURCE_ANALYSIS_CACHE,
+        quality = (
+            1.0
+            if exact_best
+            else quality_from_win_chance_loss(best_mover, played_mover, tau_wc)
         )
+        return quality, SOURCE_ANALYSIS_CACHE
     if eval_delta is not None:
-        return quality_from_eval_delta(eval_delta, tau_cp), SOURCE_EVAL_DELTA
+        quality = 1.0 if exact_best else quality_from_eval_delta(eval_delta, tau_cp)
+        return quality, SOURCE_EVAL_DELTA
     return None, None

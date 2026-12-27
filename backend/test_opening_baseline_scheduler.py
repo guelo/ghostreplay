@@ -50,6 +50,7 @@ from app.opening_cache import (
     SCORE_MODEL_VERSION,
     bump_evidence_seq,
     capture_freshness_snapshot,
+    evidence_derivation_fingerprint,
     opening_score_inputs_fingerprint,
 )
 from app.opening_graph import get_opening_graph
@@ -76,10 +77,11 @@ T_AFTER = datetime(2026, 6, 20, tzinfo=timezone.utc)
 
 def _baseline_envelope(scores):
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "model_version": SCORE_MODEL_VERSION,
         "root_calc_config_fingerprint": root_calc_config_fingerprint(),
         "routing_edge_fingerprint": EMPTY_DENSIFIED_EDGES.fingerprint,
+        "evidence_derivation_fingerprint": evidence_derivation_fingerprint(),
         "scores": scores,
     }
 

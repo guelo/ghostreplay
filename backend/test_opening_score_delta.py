@@ -42,6 +42,7 @@ from app.opening_cache import (
     capture_freshness_snapshot,
     current_cache_epoch,
     current_evidence_seq,
+    evidence_derivation_fingerprint,
     opening_score_inputs_fingerprint,
 )
 from app.opening_evidence import shared_scope_snapshot
@@ -65,6 +66,7 @@ from app.opening_score_delta import (
     _current_scoped_delta,
     active_prefix_snapshot,
     _parse_compatible_baseline,
+    _serialize_baseline,
     compute_opening_score_delta,
     enqueue_opening_boundary_delta,
     is_scoped_delta_request_current,
@@ -150,6 +152,7 @@ def _baseline_envelope(
     model_version: str = SCORE_MODEL_VERSION,
     config_fingerprint: str | None = None,
     routing_edge_fingerprint: str | None = None,
+    evidence_fingerprint: str | None = None,
 ) -> dict[str, object]:
     return {
         "schema_version": OPENING_BASELINE_SCHEMA_VERSION,
@@ -164,6 +167,11 @@ def _baseline_envelope(
             if routing_edge_fingerprint is None
             else routing_edge_fingerprint
         ),
+        "evidence_derivation_fingerprint": (
+            evidence_derivation_fingerprint()
+            if evidence_fingerprint is None
+            else evidence_fingerprint
+        ),
         "scores": scores,
     }
 
@@ -174,6 +182,7 @@ def _baseline_json(
     model_version: str = SCORE_MODEL_VERSION,
     config_fingerprint: str | None = None,
     routing_edge_fingerprint: str | None = None,
+    evidence_fingerprint: str | None = None,
 ) -> str:
     return json.dumps(
         _baseline_envelope(
@@ -181,6 +190,7 @@ def _baseline_json(
             model_version=model_version,
             config_fingerprint=config_fingerprint,
             routing_edge_fingerprint=routing_edge_fingerprint,
+            evidence_fingerprint=evidence_fingerprint,
         )
     )
 
@@ -209,7 +219,7 @@ def test_baseline_parser_accepts_same_model_envelopes(scores):
         ),
         json.dumps(
             {
-                "schema_version": 3,
+                "schema_version": OPENING_BASELINE_SCHEMA_VERSION + 1,
                 "model_version": SCORE_MODEL_VERSION,
                 "root_calc_config_fingerprint": root_calc_config_fingerprint(),
                 "scores": {},
@@ -255,6 +265,24 @@ def test_baseline_parser_suppresses_same_model_different_routing_edges():
         {"a": 42.0}, routing_edge_fingerprint="0" * 64
     )
     assert _parse_compatible_baseline(payload) is None
+
+
+def test_baseline_parser_suppresses_schema_without_evidence_fingerprint():
+    envelope = _baseline_envelope({"a": 42.0})
+    del envelope["evidence_derivation_fingerprint"]
+    assert _parse_compatible_baseline(json.dumps(envelope)) is None
+    # The exact shape stored before the evidence fingerprint existed.
+    envelope["schema_version"] = 2
+    assert _parse_compatible_baseline(json.dumps(envelope)) is None
+
+
+def test_baseline_captured_under_older_evidence_rules_is_suppressed():
+    """A session straddling an evidence-version deploy must not diff a re-score."""
+    with patch("app.opening_cache.OPENING_EVIDENCE_INPUTS_VERSION", "raw-old"):
+        payload = _serialize_baseline({"a": 42.0})
+        assert _parse_compatible_baseline(payload) == {"a": 42.0}
+    assert _parse_compatible_baseline(payload) is None
+    assert _parse_compatible_baseline(_serialize_baseline({"a": 42.0})) == {"a": 42.0}
 
 
 def _fens_after(sans: list[str]) -> list[str]:
@@ -1351,6 +1379,17 @@ def test_active_boundary_prefix_token_ignores_later_rows_and_rejects_prefix_edit
         assert after_prefix_edit.reconciliation_token != first.reconciliation_token
         assert prove.call_count == 2
         assert divider.call_count == 2
+
+        # Best-move identity alone decides exact-best quality, so a late
+        # correction to it must invalidate the live score too.
+        prefix_row.best_move_uci = "a2a3"
+        db_session.commit()
+        after_best_move_edit = active_prefix_snapshot(db_session, session)
+        assert after_best_move_edit is not None
+        assert (
+            after_best_move_edit.reconciliation_token
+            != after_prefix_edit.reconciliation_token
+        )
 
 
 def test_boundary_recovery_reenqueue_is_token_throttled(db_session):

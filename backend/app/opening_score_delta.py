@@ -68,6 +68,7 @@ from app.opening_cache import (
     _is_batch_fresh,
     current_cache_epoch,
     current_evidence_seq,
+    evidence_derivation_fingerprint,
     has_opening_evidence,
     list_cached_opening_scores,
     opening_score_inputs_fingerprint,
@@ -108,7 +109,7 @@ from app.session_contracts import ply_after_expr
 
 logger = logging.getLogger(__name__)
 
-OPENING_BASELINE_SCHEMA_VERSION = 2
+OPENING_BASELINE_SCHEMA_VERSION = 3
 OPENING_BOUNDARY_PUBLICATION_ENV = "OPENING_BOUNDARY_PUBLICATION_ENABLED"
 
 
@@ -177,7 +178,7 @@ class BaselineWatermarkMismatch(str, Enum):
 def _serialize_baseline(
     scores: dict[str, float], *, registry_fingerprint: str | None = None
 ) -> str:
-    """Serialize a baseline with the score model/config compatibility boundary."""
+    """Serialize a baseline with its score and evidence compatibility boundary."""
     graph = get_opening_graph()
     routing_snapshot = load_strict_densified_edges(graph)
     routing_edge_fingerprint = routing_snapshot.fingerprint
@@ -199,6 +200,7 @@ def _serialize_baseline(
             "model_version": SCORE_MODEL_VERSION,
             "root_calc_config_fingerprint": root_calc_config_fingerprint(),
             "routing_edge_fingerprint": routing_edge_fingerprint,
+            "evidence_derivation_fingerprint": evidence_derivation_fingerprint(),
             "scores": scores,
         }
     )
@@ -236,9 +238,11 @@ def _is_evidence_backed_empty_baseline(
 def _parse_compatible_baseline(payload: str | None) -> dict[str, float] | None:
     """Return same-model scores, or None when deltas must be suppressed.
 
-    Legacy bare maps and every malformed, unknown-version, cross-model, or
-    cross-config envelope fail closed. The current after-score may still render;
-    only the before/new/delta claims are suppressed.
+    Legacy bare maps and every malformed, unknown-version, cross-model,
+    cross-config, or cross-evidence-derivation envelope fail closed: a before-score
+    derived under other evidence rules would report the re-score as play. The
+    current after-score may still render; only the before/new/delta claims are
+    suppressed.
     """
     if payload is None:
         return None
@@ -257,6 +261,8 @@ def _parse_compatible_baseline(payload: str | None) -> dict[str, float] | None:
         != root_calc_config_fingerprint()
         or parsed.get("routing_edge_fingerprint")
         != load_strict_densified_edges(get_opening_graph()).fingerprint
+        or parsed.get("evidence_derivation_fingerprint")
+        != evidence_derivation_fingerprint()
     ):
         return None
     scores = parsed.get("scores")
@@ -504,6 +510,7 @@ def _active_prefix_digest(
                 row.eval_delta,
                 row.eval_cp,
                 row.best_move_eval_cp,
+                row.best_move_uci,
             ]
             for row in rows
         ],

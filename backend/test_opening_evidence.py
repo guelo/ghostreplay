@@ -173,15 +173,19 @@ def _insert_move(
     eval_delta: int | None = None,
     eval_cp: int | None = None,
     best_move_eval_cp: int | None = None,
+    best_move_uci: str | None = None,
+    classification: str | None = None,
 ) -> None:
     db.execute(text("""
         INSERT INTO session_moves (session_id, move_number, color, move_san, fen_before, fen_after,
-                                   eval_delta, eval_cp, best_move_eval_cp)
-        VALUES (:sid, :mn, :c, :ms, :fb, :fa, :ed, :ec, :bc)
+                                   eval_delta, eval_cp, best_move_eval_cp, best_move_uci,
+                                   classification)
+        VALUES (:sid, :mn, :c, :ms, :fb, :fa, :ed, :ec, :bc, :bu, :cl)
     """), {
         "sid": session_id, "mn": move_number, "c": color,
         "ms": move_san, "fb": fen_before, "fa": fen_after, "ed": eval_delta,
-        "ec": eval_cp, "bc": best_move_eval_cp,
+        "ec": eval_cp, "bc": best_move_eval_cp, "bu": best_move_uci,
+        "cl": classification,
     })
     db.commit()
 
@@ -881,9 +885,11 @@ class TestSessionEligibilityParity:
         # OPENING_EVIDENCE grant), which of those a given user may read (submitter
         # scoping), and which PAIRS upgrade (the coherent-tuple requirement) —
         # raw-v7, then g-drill-line-truncate added the terminal complete-line
-        # evidence proof and its PGN cache input — raw-v8. Pre-change batches
+        # evidence proof and its PGN cache input — raw-v8, then
+        # g-best-move-quality scored verified exact-best moves at full quality —
+        # raw-v9. Pre-change batches
         # must self-heal via a version mismatch, not serve as fresh.
-        assert OPENING_EVIDENCE_INPUTS_VERSION == "raw-v8"
+        assert OPENING_EVIDENCE_INPUTS_VERSION == "raw-v9"
 
     def test_in_progress_session_affects_neither_digest_nor_overlay(
         self, db_session, branching_graph
@@ -1276,6 +1282,118 @@ class TestAnalysisCacheFallback:
         node = ov.nodes[FEN_ROOT]
         assert node.quality_sum == pytest.approx(quality_from_eval_delta(40))
         assert ov.source_counts[SOURCE_EVAL_DELTA] == 1
+
+
+class TestExactBestQuality:
+    """Playing the best move named by the quality source is full quality even when
+    that source's best/played evals disagree (g-best-move-quality)."""
+
+    def test_uploaded_best_move_with_mismatched_evals(
+        self, client, auth_headers, create_game_session, db_session, branching_graph
+    ):
+        """The incident shape, through real ingestion: best / delta 0 / unequal evals."""
+        from app.opening_quality import SOURCE_SESSION_EVAL
+
+        sid = create_game_session(user_id=1, player_color="white")
+        response = client.post(
+            f"/api/session/{sid}/moves",
+            json={"moves": [{
+                "move_number": 1, "color": "white", "move_san": "e4",
+                "fen_before": RAW_ROOT, "fen_after": RAW_E4,
+                "move_uci": "e2e4", "best_move_uci": "e2e4", "best_move_san": "e4",
+                "eval_cp": 10, "best_move_eval_cp": 60, "eval_delta": 0,
+                "classification": "best",
+            }]},
+            headers=auth_headers(user_id=1),
+        )
+        assert response.status_code == 200
+        db_session.execute(
+            text("UPDATE game_sessions SET status='ended', ended_at='2026-01-01 11:00:00'")
+        )
+        db_session.commit()
+
+        cold = overlay_evidence(db_session, 1, "white", branching_graph)
+        db_session.commit()
+        reset_session_evidence_cache()
+        hydrated = overlay_evidence(db_session, 1, "white", branching_graph)
+        assert hydrated.replay_cache_stats.l2_hits == 1
+        for ov in (cold, hydrated):
+            assert ov.nodes[FEN_ROOT].quality_sum == 1.0
+            assert ov.edges[(FEN_ROOT, FEN_E4)].quality_sum == 1.0
+            assert ov.source_counts[SOURCE_SESSION_EVAL] == 1
+
+        # The stored evaluations are evidence; scoring must not rewrite them.
+        assert db_session.execute(
+            text("SELECT eval_cp, best_move_eval_cp FROM session_moves")
+        ).one() == (10, 60)
+
+    @pytest.mark.parametrize("best_move_uci", [None, "d2d4"])
+    def test_best_label_without_matching_identity_stays_continuous(
+        self, db_session, branching_graph, best_move_uci
+    ):
+        from app.opening_quality import quality_from_win_chance_loss
+
+        _insert_user(db_session)
+        sid = _insert_session(db_session)
+        _insert_move(
+            db_session, sid, 1, "white", "e4", RAW_ROOT, RAW_E4,
+            eval_delta=0, eval_cp=10, best_move_eval_cp=60,
+            best_move_uci=best_move_uci, classification="best",
+        )
+
+        ov = overlay_evidence(db_session, 1, "white", branching_graph)
+        assert ov.nodes[FEN_ROOT].quality_sum == pytest.approx(
+            quality_from_win_chance_loss(60, 10)
+        )
+
+    def test_canonical_cache_pair_from_separate_searches(
+        self, db_session, branching_graph
+    ):
+        """Two canonical rows may name the same best move with different evals."""
+        from app.opening_quality import SOURCE_ANALYSIS_CACHE
+
+        _insert_user(db_session)
+        sid = _insert_session(db_session)
+        _insert_move(db_session, sid, 1, "white", "e4", RAW_ROOT, RAW_E4, eval_delta=0)
+        _insert_position_analysis(
+            db_session, RAW_ROOT,
+            best_move_uci="e2e4", best_line_uci="e2e4 e7e5", best_eval=60,
+        )
+        _insert_canonical_cache(
+            db_session, RAW_ROOT, "e2e4", "e4", played_eval=10, best_eval=10,
+            best_move_uci="e2e4", best_line_uci="e2e4 e7e5", classification="best",
+        )
+
+        ov = overlay_evidence(db_session, 1, "white", branching_graph)
+        assert ov.nodes[FEN_ROOT].quality_sum == 1.0
+        assert ov.source_counts[SOURCE_ANALYSIS_CACHE] == 1
+
+    def test_active_prefix(self, db_session, branching_graph):
+        from app.models import SessionMove
+        from app.opening_quality import quality_from_win_chance_loss
+
+        _insert_user(db_session)
+        sid = _insert_session(db_session, status="active", ended_at=None)
+        _insert_move(
+            db_session, sid, 1, "white", "e4", RAW_ROOT, RAW_E4,
+            eval_delta=0, eval_cp=10, best_move_eval_cp=60, best_move_uci="e2e4",
+        )
+        _insert_move(db_session, sid, 1, "black", "e5", RAW_E4, RAW_E4E5)
+        _insert_move(
+            db_session, sid, 2, "white", "Nf3", RAW_E4E5, RAW_E4E5NF3,
+            eval_delta=50, eval_cp=10, best_move_eval_cp=60, best_move_uci="d2d4",
+        )
+        rows = db_session.query(SessionMove).order_by(SessionMove.id).all()
+
+        ov = overlay_evidence(db_session, 1, "white", branching_graph)
+        assert opening_evidence.add_active_prefix_evidence(
+            db_session, 1, "white", branching_graph, ov, rows,
+            through_ply=3, session_ts="2026-01-01 10:00:00",
+        )
+        assert ov.nodes[FEN_ROOT].quality_sum == 1.0
+        assert ov.nodes[FEN_E4E5].quality_sum == pytest.approx(
+            quality_from_win_chance_loss(60, 10)
+        )
 
 
 class TestCacheFallbackTrust:
@@ -2370,6 +2488,7 @@ class TestCachedUciParity:
                     eval_delta=10,
                     eval_cp=None,
                     best_move_eval_cp=None,
+                    best_move_uci=None,
                     session_ts="2026-01-01 10:00:00",
                 )
             )
@@ -2413,6 +2532,7 @@ _COLUMN_MUTATIONS = [
     ("eval_delta", "eval_delta = 999"),
     ("eval_cp", "eval_cp = 42"),
     ("best_move_eval_cp", "best_move_eval_cp = 77"),
+    ("best_move_uci", "best_move_uci = 'e2e4'"),
 ]
 
 
