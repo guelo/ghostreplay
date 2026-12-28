@@ -16,7 +16,7 @@ import pytest
 
 import app.opening_score_explain as explain
 from app.fen import active_color, normalize_fen
-from app.models import OpeningScoreBatch, SessionMove
+from app.models import AnalysisCache, OpeningScoreBatch, SessionMove
 from app.opening_cache import (
     SCORE_MODEL_VERSION,
     bump_evidence_seq,
@@ -413,12 +413,11 @@ def _status(response) -> str:
     return response.json()["status"]
 
 
-def test_another_snapshot_or_model_is_changed(ask, db_session, no_scoring):
+def test_another_snapshot_is_changed(ask, db_session, no_scoring):
     _play(db_session, SPANISH)
     old = recompute_opening_scores(db_session, USER, "white").computed_at
     fen = _fen("e4")
 
-    assert _status(ask(fen, model_version="sm-v0")) == "changed"
     earlier = (old - timedelta(seconds=1)).isoformat()
     assert _status(ask(fen, batch_computed_at=earlier)) == "changed"
 
@@ -452,13 +451,46 @@ def test_a_position_without_evidence_has_no_explanation(ask, db_session, no_scor
     assert _status(ask(_fen("e4", "e6"))) == "no_evidence"
 
 
-def test_other_scoring_inputs_are_unavailable(ask, db_session, no_scoring):
+@pytest.fixture
+def rebuilds():
+    with patch("app.opening_score_scheduler.request_recompute") as request:
+        yield request
+
+
+def test_other_scoring_inputs_ask_for_a_rebuild(ask, db_session, no_scoring, rebuilds):
     _play(db_session, SPANISH)
     batch = recompute_opening_scores(db_session, USER, "white")
     db_session.get(OpeningScoreBatch, batch.id).registry_fingerprint = "older"
     db_session.commit()
 
-    assert _status(ask(_fen("e4"))) == "unavailable"
+    assert _status(ask(_fen("e4"))) == "rebuilding"
+    assert _status(ask(_fen("e4"), model_version="sm-v0")) == "rebuilding"
+    rebuilds.assert_called_with(USER, "white", source="tree_reader_warm")
+
+
+def test_shared_analysis_that_changed_asks_for_a_rebuild(
+    ask, db_session, no_scoring, rebuilds
+):
+    """Another player's game can add analysis of a position this score depends on."""
+    _play(db_session, SPANISH)
+    recompute_opening_scores(db_session, USER, "white")
+    board = chess.Board()
+    before = board.fen()
+    board.push_san("e4")
+    db_session.add(
+        AnalysisCache(
+            fen_before=before,
+            move_uci="e2e4",
+            move_san="e4",
+            played_eval=20,
+            best_eval=30,
+            eval_delta=10,
+        )
+    )
+    db_session.commit()
+
+    assert _status(ask(_fen("e4"))) == "rebuilding"
+    rebuilds.assert_called_once()
 
 
 def test_a_score_that_is_not_reproduced_is_unavailable(ask, db_session, monkeypatch):

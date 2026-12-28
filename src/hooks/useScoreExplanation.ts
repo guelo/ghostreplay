@@ -6,8 +6,14 @@ import {
   type ScoreExplanation,
 } from "../utils/api";
 
+const REBUILD_POLL_MS = 3000;
+/** About a minute, far longer than a rebuild normally takes. */
+const REBUILD_MAX_POLLS = 20;
+
 export type ScoreExplanationState =
   | { phase: "loading" }
+  /** Newer scores are being built. */
+  | { phase: "waiting" }
   | { phase: "error" }
   | { phase: "loaded"; explanation: ScoreExplanation };
 
@@ -65,10 +71,24 @@ export function useScoreExplanation(
       inFlight.current = null;
       setResult({ requestKey, state });
     };
-    getScoreExplanation(
-      { playerColor, fen, modelVersion, batchComputedAt },
-      { signal: controller.signal },
-    ).then(
+    const ask = async (): Promise<ScoreExplanation> => {
+      for (let poll = 0; ; poll += 1) {
+        const explanation = await getScoreExplanation(
+          { playerColor, fen, modelVersion, batchComputedAt },
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted || explanation.status !== "rebuilding") {
+          return explanation;
+        }
+        if (poll === REBUILD_MAX_POLLS) {
+          return { ...explanation, status: "unavailable" };
+        }
+        setResult({ requestKey, state: { phase: "waiting" } });
+        await new Promise((resolve) => setTimeout(resolve, REBUILD_POLL_MS));
+        controller.signal.throwIfAborted();
+      }
+    };
+    ask().then(
       (explanation) => {
         if (controller.signal.aborted) return;
         settle({ phase: "loaded", explanation });

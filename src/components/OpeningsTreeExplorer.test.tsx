@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "../test/utils";
 import type { UseOpeningsTreeResult } from "../hooks/useOpeningsTree";
 import type {
@@ -533,6 +533,56 @@ describe("Why this score?", () => {
       newerSnapshot,
     );
     expect(mocks.checkScores).toHaveBeenCalledTimes(1);
+  });
+
+  describe("while the shown scores are being rebuilt", () => {
+    const rebuilding = { status: "rebuilding", turn: null, fading: null };
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("asks again until the new scores are published, then refreshes the card", async () => {
+      mocks.getScoreExplanation
+        .mockResolvedValueOnce(rebuilding)
+        .mockResolvedValueOnce(rebuilding)
+        .mockResolvedValueOnce({ ...rebuilding, status: "changed" });
+      render(explorer());
+      fireEvent.click(toggle());
+      await advance(0);
+      expect(screen.getByText(/newer scores are on the way/i)).toBeVisible();
+      expect(mocks.checkScores).not.toHaveBeenCalled();
+
+      await advance(6000);
+      expect(mocks.getScoreExplanation).toHaveBeenCalledTimes(3);
+      expect(mocks.checkScores).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/newer scores are on the way/i)).toBeVisible();
+    });
+
+    it("gives up after a while", async () => {
+      mocks.getScoreExplanation.mockResolvedValue(rebuilding);
+      render(explorer());
+      fireEvent.click(toggle());
+      await advance(300_000);
+      expect(screen.getByText(/aren’t available/)).toBeVisible();
+      expect(mocks.getScoreExplanation).toHaveBeenCalledTimes(21);
+    });
+
+    it("stops asking once the card is gone", async () => {
+      mocks.getScoreExplanation.mockResolvedValue(rebuilding);
+      const { unmount } = render(explorer());
+      fireEvent.click(toggle());
+      await advance(0);
+      unmount();
+      await advance(60_000);
+      expect(mocks.getScoreExplanation).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("keeps the answer, or the running request, when closed and reopened", async () => {

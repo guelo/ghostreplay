@@ -2790,9 +2790,10 @@ export interface PlayerTurnFacts {
 }
 
 export interface ScoreExplanation {
-  /** `changed`: newer scores exist or are being built. `unavailable`: these are the
-   *  latest scores, but the server could not reproduce this one. */
-  status: "ok" | "changed" | "unavailable" | "no_evidence"
+  /** `changed`: newer scores exist or a new game is being scored. `rebuilding`: these
+   *  are the latest scores, but they are out of date and a rebuild is requested; ask
+   *  again. `unavailable`: the server could not reproduce this score. */
+  status: "ok" | "changed" | "rebuilding" | "unavailable" | "no_evidence"
   /** Set exactly when `status` is `ok`. */
   turn: OpponentTurnFacts | PlayerTurnFacts | null
   /** What time away did to the score; null while scores do not fade. */

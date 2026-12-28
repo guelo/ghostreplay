@@ -98,9 +98,10 @@ test("explains the selected score on request and keeps the narrow column usable"
 
   await toggle.click();
   const facts = card.locator(".opening-score-explanation__panel li");
-  await expect(facts.first()).toBeVisible();
-  // A rebuild that still lands now is explained again, but no snapshot is asked twice.
-  expect(new Set(requests).size).toBe(requests.length);
+  // Games in other tests can change shared analysis these scores use. The panel then
+  // waits for a rebuild before it explains them.
+  const rebuilt = { timeout: 45_000 };
+  await expect(facts.first()).toBeVisible(rebuilt);
 
   expect(await columnWidth()).toBe(closedWidth);
   expect(
@@ -116,13 +117,13 @@ test("explains the selected score on request and keeps the narrow column usable"
   await page.waitForURL(/[?&]move=/);
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await toggle.click();
-  await expect(facts.first()).toBeVisible();
+  await expect(facts.first()).toBeVisible(rebuilt);
 
   const drill = card.getByRole("button", { name: /drill/i });
   await drill.scrollIntoViewIfNeeded();
   await expect(drill).toBeInViewport();
   await page.screenshot({ path: testInfo.outputPath("move-narrow.png") });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await expect(facts.first()).toBeVisible();
+  await expect(facts.first()).toBeVisible(rebuilt);
   await page.screenshot({ path: testInfo.outputPath("move-wide.png") });
 });

@@ -46,6 +46,9 @@ function OpeningScoreExplanation({
     setOpen(!open);
   };
 
+  const newerScores = (
+    <p>Newer scores are on the way. This updates when they arrive.</p>
+  );
   const body = () => {
     if (node.score === null) {
       return (
@@ -70,12 +73,12 @@ function OpeningScoreExplanation({
         </>
       );
     }
-    if (state.phase !== "loaded") return <p>Looking through your games…</p>;
+    if (state.phase === "loading") return <p>Looking through your games…</p>;
+    if (state.phase === "waiting") return newerScores;
     switch (state.explanation.status) {
       case "changed":
-        return (
-          <p>Newer scores are on the way. This updates when they arrive.</p>
-        );
+      case "rebuilding":
+        return newerScores;
       case "unavailable":
         return <p>Details aren’t available for this score right now.</p>;
       case "no_evidence":

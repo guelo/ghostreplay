@@ -56,9 +56,11 @@ from app.opening_transposition_artifact import (
 
 logger = logging.getLogger(__name__)
 
-# "changed": newer scores exist or are being built, so refresh the card.
-# "unavailable": this score is the latest one but could not be reproduced.
-ExplanationStatus = Literal["ok", "changed", "unavailable", "no_evidence"]
+# "changed": newer scores exist or a new game is being scored, so refresh the card.
+# "rebuilding": the score is the latest, but something else it depends on changed, such as
+# the analysis all players share or the scoring rules. A rebuild is requested; ask again.
+# "unavailable": the score is current but could not be reproduced.
+ExplanationStatus = Literal["ok", "changed", "rebuilding", "unavailable", "no_evidence"]
 MoveQuality = Literal["good", "mixed", "poor"]
 RevisitLevel = Literal["low", "partial", "high"]
 Fading = Literal["unchanged", "reduced"]
@@ -219,17 +221,23 @@ def explain_position_score(
         )
         return result
 
+    def outdated(problem: Literal["changed", "rebuilding"]) -> ScoreExplanation:
+        if problem == "rebuilding":
+            # Imported when called, as the other readers do, so tests can replace it.
+            from app.opening_score_scheduler import request_recompute
+
+            request_recompute(user_id, player_color, source="tree_reader_warm")
+        return finish(ScoreExplanation(problem))
+
     batch = latest_batch_view(db, user_id, player_color)
-    if (
-        batch is None
-        or model_version != SCORE_MODEL_VERSION
-        or _as_utc(batch.computed_at) != _as_utc(batch_computed_at)
-    ):
-        return finish(ScoreExplanation("changed"))
+    if batch is None or _as_utc(batch.computed_at) != _as_utc(batch_computed_at):
+        return outdated("changed")
+    if model_version != SCORE_MODEL_VERSION:
+        return outdated("rebuilding")
     try:
         row = lookup_position_scores_for_batch(db, batch.handle, [fen]).get(fen)
     except RetiredScoreHandle:
-        return finish(ScoreExplanation("changed"))
+        return outdated("changed")
     if row is None or not row.has_evidence:
         return finish(ScoreExplanation("no_evidence"))
     try:
@@ -239,10 +247,10 @@ def explain_position_score(
     if batch.registry_fingerprint != opening_score_inputs_fingerprint(
         graph, roots, routing
     ):
-        return finish(ScoreExplanation("unavailable"))
+        return outdated("rebuilding")
     problem = _evidence_problem(db, batch)
     if problem is not None:
-        return finish(ScoreExplanation(problem))
+        return outdated(problem)
 
     # Do not hold a pooled connection while waiting.
     db.rollback()
@@ -261,7 +269,7 @@ def explain_position_score(
         # Nor during the CPU-heavy part.
         db.rollback()
         if problem is not None:
-            return finish(ScoreExplanation(problem))
+            return outdated(problem)
         calculator = _SharedCalculator(
             player_color,
             graph,
@@ -303,7 +311,7 @@ def _as_utc(value: datetime) -> datetime:
 
 def _evidence_problem(
     db: Session, batch: BatchView
-) -> Literal["changed", "unavailable"] | None:
+) -> Literal["changed", "rebuilding"] | None:
     """Why the evidence in the database is not the evidence of ``batch``, if it is not."""
     latest = latest_batch_view(db, batch.user_id, batch.player_color)
     if latest is None or latest.id != batch.id or latest.generation != batch.generation:
@@ -312,7 +320,7 @@ def _evidence_problem(
         db, batch.user_id, batch.player_color
     ):
         return "changed"  # a new game is saved and its rebuild is on the way
-    return None if _cheap_evidence_fresh(db, batch) else "unavailable"
+    return None if _cheap_evidence_fresh(db, batch) else "rebuilding"
 
 
 def _reproduces(
