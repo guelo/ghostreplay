@@ -1,5 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./fixtures/auth";
+import { startNewGameAsWhite } from "./fixtures/game";
 import { waitForMoveCountAtLeast as waitForCount } from "./fixtures/moves";
 
 // Geometry checks for the /play 2-column layout (max-width:1099px, ≥660px).
@@ -27,20 +28,6 @@ const playMove = async (
 ): Promise<void> => {
   await boardSquare(page, from).click();
   await boardSquare(page, to).click();
-};
-
-const startNewGameAsWhite = async (page: Page): Promise<void> => {
-  await expect(page.locator(".chessboard-board-area")).toBeVisible();
-  // A fresh /game load opens the setup overlay by itself, on top of the "New
-  // game" banner, so wait for it rather than falling back to the banner.
-  const playWhiteButton = page.getByRole("button", { name: /play white/i });
-  await expect(playWhiteButton).toBeVisible();
-  await playWhiteButton.click();
-
-  await expect(page.locator(".game-status-badge--live")).toBeVisible({
-    timeout: 15_000,
-  });
-  await expect(page.locator(".chessboard-board-area")).toBeVisible();
 };
 
 const graphHeight = async (page: Page): Promise<number> => {

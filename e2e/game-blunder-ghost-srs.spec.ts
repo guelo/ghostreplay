@@ -1,6 +1,7 @@
 import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import { apiURL as apiBaseURL } from "./env";
 import { test } from "./fixtures/auth";
+import { startNewGameAsWhite } from "./fixtures/game";
 import { waitForMoveCountAtLeast as waitForCount } from "./fixtures/moves";
 
 type BlunderListItem = {
@@ -72,23 +73,6 @@ const waitForBlunderState = async (
   }
 
   throw new Error("Timed out waiting for expected blunder state");
-};
-
-const startNewGameAsWhite = async (page: Page): Promise<void> => {
-  // Every caller has just loaded /game, where the setup overlay opens by itself.
-  // It mounts together with the "New game" banner and covers it, so wait for the
-  // overlay however long the page takes; the banner is never the way in.
-  const playWhiteButton = page.getByRole("button", { name: /play white/i });
-  await expect(playWhiteButton).toBeVisible({ timeout: 30_000 });
-  // Selecting a side in the StartPanel starts the game directly (no secondary
-  // submit); the "Play" toggle tab tears down with the overlay as the game begins.
-  await playWhiteButton.click();
-
-  // The Resign button only renders for an active game — use it as the signal
-  // that the session started and the overlay closed.
-  await expect(page.getByRole("button", { name: "Resign" })).toBeVisible({
-    timeout: 15_000,
-  });
 };
 
 const playToSeededReviewPosition = async (page: Page): Promise<void> => {
