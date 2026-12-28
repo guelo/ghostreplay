@@ -45,13 +45,9 @@ const dragMove = async (
 
 const startNewGameAsWhite = async (page: Page): Promise<void> => {
   await expect(page.locator(".chessboard-board-area")).toBeVisible();
+  // A fresh /game load opens the setup overlay by itself, on top of the "New
+  // game" banner, so wait for it rather than falling back to the banner.
   const playWhiteButton = page.getByRole("button", { name: /play white/i });
-  if (!(await playWhiteButton.isVisible())) {
-    await page
-      .locator(".game-end-banner")
-      .getByRole("button", { name: /new game/i })
-      .click();
-  }
   await expect(playWhiteButton).toBeVisible();
   await playWhiteButton.click();
 

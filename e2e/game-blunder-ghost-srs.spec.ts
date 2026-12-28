@@ -75,19 +75,11 @@ const waitForBlunderState = async (
 };
 
 const startNewGameAsWhite = async (page: Page): Promise<void> => {
-  // The setup overlay auto-opens on a fresh /game load (sessionId === null), but
-  // after a game ends only the "New game" banner is shown and must be clicked to
-  // reopen the overlay. Wait for the overlay; open it via the banner if absent.
+  // Every caller has just loaded /game, where the setup overlay opens by itself.
+  // It mounts together with the "New game" banner and covers it, so wait for the
+  // overlay however long the page takes; the banner is never the way in.
   const playWhiteButton = page.getByRole("button", { name: /play white/i });
-  try {
-    await playWhiteButton.waitFor({ state: "visible", timeout: 3_000 });
-  } catch {
-    await page
-      .locator(".game-end-banner")
-      .getByRole("button", { name: /new game/i })
-      .click();
-    await playWhiteButton.waitFor({ state: "visible", timeout: 10_000 });
-  }
+  await expect(playWhiteButton).toBeVisible({ timeout: 30_000 });
   // Selecting a side in the StartPanel starts the game directly (no secondary
   // submit); the "Play" toggle tab tears down with the overlay as the game begins.
   await playWhiteButton.click();
