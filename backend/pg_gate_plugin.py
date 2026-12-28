@@ -605,6 +605,7 @@ REQUIRED_PG_GATE_TESTS = frozenset({
     "test_opening_history_pg.py::test_pg_second_build_waits_for_a_load_in_progress",
     # The weekly scorecard's read-only production transaction (g-cohort-scorecard).
     "test_cohort_scorecard.py::test_pg_cli_reports_from_one_read_only_snapshot",
+    "test_rating_by_bot_period.py::test_pg_cli_reads_in_one_read_only_transaction",
     # The shared-schema pytest lease (g-pytest-tmp-collide). Two complete pytest
     # subprocesses target one disposable database concurrently; the second records a
     # failed pg_try_advisory_lock while the first owns a committed sentinel row, and
