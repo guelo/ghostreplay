@@ -1343,8 +1343,28 @@ row (*Decision* above), and so does a new reply met past the end of the book (*K
 above). A player's-turn row can score further above its strongest child than
 under sm-v2-6: synthetic User-14 has 1.e4 at 48.4 against the Caro-Kann at 26.7, from 46.9
 against 34.4. The real check fails as well. `select-candidates` therefore returns
-`no_ship`, and the release rests on the recorded decision to override it. The gap is tracked
-in `g-user-parent-gap`.
+`no_ship`, and the release rests on the recorded decision to override it.
+
+**Why the parent gap stays.** Decided 2026-12-27 in `g-user-parent-gap`. A player's-turn row
+keeps `1 - lambda` (0.556) of its own-move quality whatever happens below it, while its best
+move is an opponent-turn row held down by the readiness gate. sm-v2-6 has the gap too: on
+the frozen cohort it is about as common there. Three report-stage rules were measured, none
+of which moves a child row or adds a fall in `sweep` or `flip`. The caps need a position with
+no prepared move held to the same margin (0 or 5); without that, the strict cap lowers 76 of
+the 648 `flip` rows. "Italian" is the starting row after one Italian line drilled perfectly
+ten times, shipped book:
+
+| rule on player's-turn rows | User-14 1.e4 (Caro 26.7) | Italian |
+| --- | --- | --- |
+| served | 48.4 | 20.6 |
+| own-move share cut to 0.25 | 32.3 | 9.6 |
+| capped at best move + 5 | 31.7 | 6.9 |
+| capped at best move | 26.7 | 1.9 |
+
+The Italian row's best move scores 1.9, so any rule that keeps a row within about a point of
+its best move costs that player most of the row. That is the reason `report_fold_p = 1.5`
+was turned down. `parent_le_child_raw` and `real_parent_le_child_raw` therefore keep failing
+on the served cell.
 
 Judge regrades on the bands in `src/openings/format.ts`. The calibration script's
 `fixed_band` (50/38/28/22) is a diagnostic scale that no player sees.
