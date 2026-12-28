@@ -13,24 +13,29 @@ import DebugOverlay from './components/DebugOverlay.tsx'
 import { installConsoleCapture } from './utils/debugLog.ts'
 import { initAnalytics, posthog } from './analytics/posthog.ts'
 import { captureFirstTouchSource } from './utils/firstTouchSource.ts'
+import { redirectFromOldHost } from './utils/oldHostRedirect.ts'
 
-installConsoleCapture()
-// Initialize the PostHog singleton before render so autocapture/pageviews are
-// active from the first paint and the provider receives an initialized client.
-initAnalytics()
-captureFirstTouchSource()
+const startApp = () => {
+  installConsoleCapture()
+  // Initialize the PostHog singleton before render so autocapture/pageviews are
+  // active from the first paint and the provider receives an initialized client.
+  initAnalytics()
+  captureFirstTouchSource()
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <PostHogProvider client={posthog}>
-      <AuthProvider>
-        <BrowserRouter>
-          <GameAnalysisCoordinatorProvider>
-            <AppRoutes />
-          </GameAnalysisCoordinatorProvider>
-        </BrowserRouter>
-      </AuthProvider>
-      <DebugOverlay />
-    </PostHogProvider>
-  </StrictMode>,
-)
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <PostHogProvider client={posthog}>
+        <AuthProvider>
+          <BrowserRouter>
+            <GameAnalysisCoordinatorProvider>
+              <AppRoutes />
+            </GameAnalysisCoordinatorProvider>
+          </BrowserRouter>
+        </AuthProvider>
+        <DebugOverlay />
+      </PostHogProvider>
+    </StrictMode>,
+  )
+}
+
+if (!redirectFromOldHost()) startApp()

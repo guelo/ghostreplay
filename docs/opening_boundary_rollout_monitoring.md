@@ -22,7 +22,7 @@ Confirmed 2026-08-19, after rollout steps 1–3:
 | Kill switch | `OPENING_BOUNDARY_PUBLICATION_ENABLED = true` | `railway variables --kv` |
 | Boundary route live | `/api/session/{session_id}/opening-boundary` present | production `/openapi.json` |
 | Backend PostHog | `POSTHOG_PROJECT_TOKEN` set (`phc_…`, 48 chars), `POSTHOG_DISABLED=false`, host `https://us.i.posthog.com` | `railway variables --kv` |
-| Frontend PostHog | token `phc_zWZJ…` present in the deployed bundle | `curl https://ghostreplay.vercel.app/assets/index-*.js` |
+| Frontend PostHog | token `phc_zWZJ…` present in the deployed bundle | `curl https://chessghosts.com/assets/index-*.js` |
 | Frontend boundary code deployed | `opening_delta_poll_completed` and `game_opening_boundary` present in the lazy `GamePage-*.js` chunk | same |
 
 Both emitters are therefore live. The switch is read **once at backend startup**

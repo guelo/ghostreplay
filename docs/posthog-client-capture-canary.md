@@ -193,7 +193,7 @@ both paths and confirm the tags match:
 
 ```bash
 curl -s -o /dev/null -H 'X-Client-Request-ID: <uuid>' -H 'DNT: 1' \
-  https://ghostreplay.vercel.app/api/__gap_probe          # via the rewrite
+  https://chessghosts.com/api/__gap_probe                 # via the rewrite
 curl -s -o /dev/null -H 'X-Client-Request-ID: <other-uuid>' -H 'DNT: 1' \
   https://ghostreplay-production.up.railway.app/api/__gap_probe   # direct control
 ```

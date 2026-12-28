@@ -41,7 +41,10 @@ the same player needs to practice.
 The product was previously called Ghost Replay, which is now only the name of
 the feature that replays past mistakes. Identifiers keep the old name: `ghostreplay`
 for the repository, services, environment variables, and some browser storage
-keys, and `ghost_replay` for the sign-in storage keys.
+keys, and `ghost_replay` for the sign-in storage keys. The app's address is
+`https://chessghosts.com`. The old address, `ghostreplay.vercel.app`, sends visitors
+to the same page there but does not carry over browser storage, so unclaimed
+guest accounts stay behind.
 
 ## Feature map and user journeys
 
