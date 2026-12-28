@@ -8,9 +8,14 @@ app rating. Players choose their level and improve over time: association, not c
     set -a; . ~/.ghostreplay-scorecard.env; set +a
     railway run --service Postgres -- \
       sh -c 'DATABASE_URL="$DATABASE_PUBLIC_URL" exec python scripts/rating_by_bot_period.py'
+
+With --account it reports only the account named in GHOSTREPLAY_RATING_ACCOUNT, and hides
+nothing. That output is one person's record: run it only for that person, on their own
+machine, and do not commit it.
 """
 from __future__ import annotations
 
+import argparse
 import os
 import random
 import sys
@@ -45,6 +50,7 @@ from scripts.cohort_scorecard import (  # noqa: E402
     _refuse_imports,
 )
 
+ACCOUNT_ENV = "GHOSTREPLAY_RATING_ACCOUNT"
 MIN_PLAYERS = 5
 RESAMPLES = 4000
 SEED = 20261227
@@ -114,9 +120,16 @@ def period_of(
     return FLAT if started >= LOCAL_ENGINE[1] else REMOTE
 
 
-def load_games(db: Session, exclude: set[str]) -> tuple[list[Game], Counter[str]]:
+def load_games(
+    db: Session, names: set[str], *, only: bool = False
+) -> tuple[list[Game], Counter[str]]:
+    """Rated games of everyone except the named accounts, or of only those accounts."""
     _refuse_imports(db)
-    excluded = _excluded_ids(db, exclude)
+    named = _excluded_ids(db, names)
+
+    def wanted(column):
+        return column.in_(named) if only else column.not_in(named)
+
     source = SessionMove.decision_source
     moves: dict[uuid.UUID, tuple[int, int, int, int]] = {
         row[0]: tuple(int(value or 0) for value in row[1:])
@@ -132,7 +145,7 @@ def load_games(db: Session, exclude: set[str]) -> tuple[list[Game], Counter[str]
             .join(RatingHistory, RatingHistory.game_session_id == GameSession.id)
             .where(
                 SessionMove.color != GameSession.player_color,
-                GameSession.user_id.not_in(excluded),
+                wanted(GameSession.user_id),
             )
             .group_by(SessionMove.session_id)
         )
@@ -148,7 +161,7 @@ def load_games(db: Session, exclude: set[str]) -> tuple[list[Game], Counter[str]
             RatingHistory.recorded_at,
         )
         .join(GameSession, GameSession.id == RatingHistory.game_session_id)
-        .where(RatingHistory.user_id.not_in(excluded))
+        .where(wanted(RatingHistory.user_id))
         .order_by(
             RatingHistory.user_id, RatingHistory.games_played,
             RatingHistory.recorded_at, RatingHistory.id,
@@ -181,11 +194,13 @@ def players(games: Iterable[Game]) -> int:
 
 
 def interval(games: list[Game]) -> tuple[float, float]:
-    """95% interval of the mean surprise, resampling players rather than games."""
+    """95% interval of the mean surprise, resampling players, or games if there is one player."""
+    alone = players(games) == 1
     totals: dict[int, list[float]] = defaultdict(lambda: [0.0, 0])
-    for game in games:
-        totals[game.user_id][0] += game.surprise
-        totals[game.user_id][1] += 1
+    for number, game in enumerate(games):
+        unit = totals[number if alone else game.user_id]
+        unit[0] += game.surprise
+        unit[1] += 1
     people = list(totals.values())
     rng = random.Random(SEED)
     means = []
@@ -202,9 +217,9 @@ HEADER = (
 )
 
 
-def line(label: str, games: list[Game]) -> str:
+def line(label: str, games: list[Game], least: int = MIN_PLAYERS) -> str:
     people = players(games)
-    if people < MIN_PLAYERS:
+    if not games or people < least:
         return f"  {label:<22}too few players" if games else f"  {label:<22}none"
     count = len(games)
     scored = sum(game.score for game in games) / count
@@ -302,9 +317,56 @@ def render(games: list[Game], notes: Counter[str], excluded: int) -> str:
     return "\n".join(out)
 
 
-def _run() -> str:
-    exclude = {name.strip() for name in os.getenv(EXCLUDE_ENV, "").split(",") if name.strip()}
-    if not exclude:
+def render_account(games: list[Game], notes: Counter[str]) -> str:
+    """One account, nothing hidden. ``games`` are in the order they were rated."""
+    out = [
+        "One account: scores against each bot, by period",
+        f"Rated games: {len(games)}. Left out, {SPANS}: {sum(g.period == SPANS for g in games)}",
+        *(f"Check, {name}: {count}" for name, count in sorted(notes.items())),
+    ]
+    for title, converted in (("Normal games", False), ("Converted drills", True)):
+        kind = [game for game in games if game.converted == converted]
+        out += ["", f"{title}, all levels", HEADER]
+        out += [line(period, [g for g in kind if g.period == period], 1) for period in PERIODS]
+    out += ["", "All rated games by period: dates (UTC), rating before the first and after the last,"
+            " mean rating, mean bot level"]
+    for period in PERIODS:
+        chosen = [game for game in games if game.period == period]
+        if chosen:
+            out.append(
+                f"  {period:<22}{chosen[0].started_at:%Y-%m-%d} to {chosen[-1].started_at:%Y-%m-%d}"
+                f"  {chosen[0].before} to {chosen[-1].after}"
+                f"  {sum(g.before for g in chosen) / len(chosen):.0f}"
+                f"  {sum(g.level for g in chosen) / len(chosen):.0f}"
+            )
+    for period in PERIODS:
+        chosen = [game for game in games if game.period == period and not game.converted]
+        if chosen:
+            out += ["", f"Normal games, {period}, by level", HEADER]
+            out += [
+                line(str(level), [g for g in chosen if g.level == level], 1)
+                for level in sorted({g.level for g in chosen})
+            ]
+    months: dict[str, list[Game]] = defaultdict(list)
+    for game in games:
+        months[game.started_at.strftime("%Y-%m")].append(game)
+    out += ["", "By month (UTC): games, with a browser Stockfish move, rating at the end"]
+    for month, chosen in sorted(months.items()):
+        out.append(
+            f"  {month}{len(chosen):>6}{sum(g.fallback for g in chosen):>6}{chosen[-1].after:>7}"
+        )
+    for extra in what_if(games):
+        out += ["", "What if the current bots were credited at label minus the measured gap?",
+                f"  The Elo rating now is {extra:+d} compared with that."]
+    return "\n".join(out)
+
+
+def _run(account: bool = False) -> str:
+    env = ACCOUNT_ENV if account else EXCLUDE_ENV
+    names = {name.strip() for name in os.getenv(env, "").split(",") if name.strip()}
+    if account and len(names) != 1:
+        raise ScorecardError(f"{ACCOUNT_ENV} must name exactly one account.")
+    if not names:
         raise ScorecardError(f"{EXCLUDE_ENV} is not set, so founder and test accounts would count.")
 
     from app.db import SessionLocal
@@ -315,13 +377,18 @@ def _run() -> str:
                 "isolation_level": "REPEATABLE READ", "postgresql_readonly": True,
             })
             db.execute(text("SET LOCAL statement_timeout = '60s'"))
-        games, notes = load_games(db, exclude)
-    return render(games, notes, len(exclude))
+        games, notes = load_games(db, names, only=account)
+    return render_account(games, notes) if account else render(games, notes, len(names))
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Scores against each bot level, by bot period")
+    parser.add_argument(
+        "--account", action="store_true", help=f"report only the account named in {ACCOUNT_ENV}"
+    )
+    args = parser.parse_args(argv)
     try:
-        print(_run())
+        print(_run(args.account))
         return 0
     except ScorecardError as error:
         reason = str(error)

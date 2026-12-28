@@ -158,9 +158,38 @@ def test_what_if_only_discounts_games_against_the_current_bots(world):
 
 def test_cli_needs_an_exclusion_list(monkeypatch, capsys):
     monkeypatch.delenv(EXCLUDE_ENV, raising=False)
-    assert report.main() == 1
+    assert report.main([]) == 1
     captured = capsys.readouterr()
     assert captured.out == "" and EXCLUDE_ENV in captured.err
+
+
+def test_account_report_reads_one_account_and_hides_nothing(world):
+    me, other = world.user("me"), world.user("other")
+    world.play(me, BEFORE, level=1200)
+    world.play(me, NOW, level=1500, result="resign")
+    world.play(me, NOW + timedelta(days=1), level=1500)
+    world.play(other, NOW, level=2000)
+    games, notes = report.load_games(world.db, {"me"}, only=True)
+    assert {g.user_id for g in games} == {me} and len(games) == 3
+    lines = report.render_account(games, notes).splitlines()
+    remote = next(x for x in lines if x.startswith(f"  {report.REMOTE}") and " to " in x)
+    assert "1200 to 1220" in remote
+    row = next(x for x in lines if x.startswith("  1500")).split()
+    assert row[1:3] == ["2", "1"] and "50.0%" in row
+    assert not any(x.startswith("  2000") for x in lines)
+    low, high = report.interval([g for g in games if g.level == 1500])
+    assert low < high  # one player: games are resampled
+
+
+@pytest.mark.parametrize("value", [None, "", "a,b"])
+def test_account_report_needs_exactly_one_name(monkeypatch, capsys, value):
+    if value is None:
+        monkeypatch.delenv(report.ACCOUNT_ENV, raising=False)
+    else:
+        monkeypatch.setenv(report.ACCOUNT_ENV, value)
+    assert report.main(["--account"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and "exactly one" in captured.err
 
 
 @pg_gate
@@ -173,15 +202,15 @@ def test_pg_cli_reads_in_one_read_only_transaction(pg_session_factory, monkeypat
     settings = {}
     real = report.load_games
 
-    def spy(db, exclude):
+    def spy(db, names, **kwargs):
         for name in ("transaction_read_only", "transaction_isolation", "statement_timeout"):
             settings[name] = db.scalar(text(f"SHOW {name}"))
-        return real(db, exclude)
+        return real(db, names, **kwargs)
 
     monkeypatch.setattr(report, "load_games", spy)
     monkeypatch.setattr("app.db.SessionLocal", pg_session_factory)
     monkeypatch.setenv(EXCLUDE_ENV, "founder")
-    assert report.main() == 0
+    assert report.main([]) == 0
     assert settings == {
         "transaction_read_only": "on", "transaction_isolation": "repeatable read",
         "statement_timeout": "1min",
