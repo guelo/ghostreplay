@@ -12,6 +12,13 @@ const mocks = vi.hoisted(() => ({
   retry: vi.fn(),
 }));
 
+vi.mock("../contexts/useAuth", () => ({
+  useAuth: () => ({
+    user: { id: 1, username: "tester", isAnonymous: false },
+    isLoading: false,
+  }),
+}));
+
 vi.mock("../hooks/useOpeningsTree", () => ({
   useOpeningsTree: (...args: unknown[]) => mocks.useOpeningsTree(...args),
 }));

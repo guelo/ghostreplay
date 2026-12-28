@@ -488,7 +488,9 @@ there is no cross-tab branch merge protocol.
   again with the stored credentials: in the background during its last day, or
   before the next request once it has expired. If the server refuses an unexpired
   token, as after a signing-key rotation, the browser signs in the same way and
-  sends the request once more. Server-side refresh tokens are
+  sends the request once more. Every open tab follows a login or logout made in
+  another one, and the History page and the opening tree drop the previous
+  account's data as soon as it signs out. Server-side refresh tokens are
   intentionally deferred. The exact lifecycle is owned by the browser
   [auth context](src/contexts/AuthContext.tsx) and
   [API client](src/utils/api.ts), the backend

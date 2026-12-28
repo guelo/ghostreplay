@@ -7,6 +7,7 @@ import OpeningsTreeExplorer, {
   type OpeningsTreeActionTarget,
 } from "../components/OpeningsTreeExplorer";
 import { captureEvent } from "../analytics/posthog";
+import { useAuth } from "../contexts/useAuth";
 import {
   buildCanonicalReplacement,
   buildOpeningsSearchParams,
@@ -27,7 +28,13 @@ function SelectedOpeningsExplorer({
 }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const streakRecords = useOpeningStreakRecords(playerColor);
+  // This hook runs outside the explorer's AccountBoundary, so it has to follow
+  // the account itself.
+  const { user } = useAuth();
+  const streakRecords = useOpeningStreakRecords(
+    user ? playerColor : null,
+    String(user?.id),
+  );
 
   const selectLine = useCallback(
     (newLine: string[]) => {

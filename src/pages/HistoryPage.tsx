@@ -12,6 +12,7 @@ import AnalysisBoard, { type AnalysisBoardRef } from "../components/AnalysisBoar
 import GameSelector from "../components/GameSelector";
 import GameReviewStats from "../components/GameReviewStats";
 import GameOpeningLineage from "../components/GameOpeningLineage";
+import AccountBoundary from "../components/AccountBoundary";
 import AppNav from "../components/AppNav";
 import { useGameReviewStats } from "../hooks/useGameReviewStats";
 import { useMediaQuery } from "../hooks/useMediaQuery";
@@ -27,7 +28,12 @@ import "./HistoryPage.css";
 const POLL_INTERVAL_MS = 2000;
 const POLL_MAX_ATTEMPTS = 60;
 
-function HistoryPage() {
+const LoadingGames = () => (
+  <p className="history-shell__placeholder">Loading games...</p>
+);
+
+/** One account's games. AccountBoundary remounts it when the user changes. */
+function HistoryContent() {
   const navigate = useNavigate();
   const isNarrow = useMediaQuery("(max-width: 720px)");
 
@@ -277,134 +283,142 @@ function HistoryPage() {
   const boardVisible = !analysisLoading && !!analysis && !!sideStats && !!projectedMoves;
 
   return (
+    <>
+      {!isNarrow && gameSelector}
+
+      {loading && <LoadingGames />}
+
+      {error && <p className="history-shell__error">{error}</p>}
+
+      {!loading && !error && games.length === 0 && (
+        <div className="history-shell__empty">
+          <span className="history-shell__empty-icon" aria-hidden="true">
+            {"\u2654"}
+          </span>
+          <p className="history-shell__empty-title">No games played yet</p>
+          <p className="history-shell__placeholder">
+            Play your first game to start building your history!
+          </p>
+          <Link to="/play" className="chess-button primary">
+            Start New Game
+          </Link>
+        </div>
+      )}
+
+      {!loading && !error && games.length > 0 && selectedGame && (
+        <div className="analysis-pane">
+          <div className="analysis-pane__shell">
+            {isNarrow && !boardVisible && gameSelector}
+
+            {analysisLoading && (
+              <p className="analysis-pane__placeholder">
+                Loading analysis...
+              </p>
+            )}
+
+            {analysisProcessing && (
+              <p className="analysis-pane__processing">
+                Analysis still processing{"\u2026"}
+              </p>
+            )}
+
+            {!analysisProcessing && pollOutcome === 'incomplete' && (
+              <p className="analysis-pane__notice">
+                Analysis incomplete {"\u2014"} some moves were never evaluated
+              </p>
+            )}
+
+            {!analysisProcessing && pollOutcome === 'stale' && (
+              <p className="analysis-pane__notice">
+                Couldn{"\u2019"}t refresh {"\u2014"} showing the last loaded result
+              </p>
+            )}
+
+            {analysisError && (
+              <p className="analysis-pane__error">{analysisError}</p>
+            )}
+
+            {boardVisible && (
+              <AnalysisBoard
+                ref={boardRef}
+                key={selectedGame.session_id}
+                moves={projectedMoves}
+                boardOrientation={playerColor}
+                sessionId={selectedGame.session_id}
+                initialMoveIndex={analysis.moves.length > 0 ? 0 : undefined}
+                positionAnalysis={analysis.position_analysis}
+                highlightedMoves={highlightedMoves}
+                onGraphMoveClick={handleGraphMoveClick}
+                onDisplayedMainlineIndexChange={setDisplayedMainlineIndex}
+                mobileToolbar={isNarrow ? gameSelector : undefined}
+                footer={
+                  <>
+                    <GameReviewStats
+                      sideStats={sideStats}
+                      activeStat={activeStat}
+                      pinnedStat={pinnedStat}
+                      totalMoves={analysis.moves.length}
+                      accuracy={analysis.summary.accuracy}
+                      accuracyPending={analysisProcessing}
+                      onStatHover={handleStatHover}
+                      onStatClick={handleStatClick}
+                    />
+                    <GameOpeningLineage
+                      playerColor={playerColor}
+                      lineage={openingLineage}
+                      startPly={openingStartPly}
+                      scoreStatus={openingScoreStatus}
+                      streakRecords={streakRecords}
+                      activeMoveIndex={displayedMainlineIndex}
+                      onSelectRoot={handleSelectRoot}
+                      onStartDrill={handleStartDrill}
+                    />
+                  </>
+                }
+              />
+            )}
+
+            {!analysisLoading && !analysis && (
+              <div className="analysis-pane__summary">
+                <div className="analysis-stat">
+                  <span className="analysis-stat__value">{selectedGame.summary.total_moves}</span>
+                  <span className="analysis-stat__label">Moves</span>
+                </div>
+                <div className="analysis-stat">
+                  <span className="analysis-stat__value">{selectedGame.summary.blunders}</span>
+                  <span className="analysis-stat__label">Blunders</span>
+                </div>
+                <div className="analysis-stat">
+                  <span className="analysis-stat__value">{selectedGame.summary.mistakes}</span>
+                  <span className="analysis-stat__label">Mistakes</span>
+                </div>
+                <div className="analysis-stat">
+                  <span className="analysis-stat__value">{selectedGame.summary.inaccuracies}</span>
+                  <span className="analysis-stat__label">Inaccuracies</span>
+                </div>
+                <div className="analysis-stat">
+                  <span className="analysis-stat__value">{selectedGame.summary.average_centipawn_loss ?? '—'}</span>
+                  <span className="analysis-stat__label">Avg CPL</span>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function HistoryPage() {
+  return (
     <main className="app-shell history-page">
       <AppNav />
 
       <div className="constrained-content">
         <section className="history-shell">
-          {!isNarrow && gameSelector}
-
-          {loading && (
-            <p className="history-shell__placeholder">Loading games...</p>
-          )}
-
-          {error && <p className="history-shell__error">{error}</p>}
-
-          {!loading && !error && games.length === 0 && (
-            <div className="history-shell__empty">
-              <span className="history-shell__empty-icon" aria-hidden="true">
-                {"\u2654"}
-              </span>
-              <p className="history-shell__empty-title">No games played yet</p>
-              <p className="history-shell__placeholder">
-                Play your first game to start building your history!
-              </p>
-              <Link to="/play" className="chess-button primary">
-                Start New Game
-              </Link>
-            </div>
-          )}
-
-          {!loading && !error && games.length > 0 && selectedGame && (
-            <div className="analysis-pane">
-              <div className="analysis-pane__shell">
-                {isNarrow && !boardVisible && gameSelector}
-
-                {analysisLoading && (
-                  <p className="analysis-pane__placeholder">
-                    Loading analysis...
-                  </p>
-                )}
-
-                {analysisProcessing && (
-                  <p className="analysis-pane__processing">
-                    Analysis still processing{"\u2026"}
-                  </p>
-                )}
-
-                {!analysisProcessing && pollOutcome === 'incomplete' && (
-                  <p className="analysis-pane__notice">
-                    Analysis incomplete {"\u2014"} some moves were never evaluated
-                  </p>
-                )}
-
-                {!analysisProcessing && pollOutcome === 'stale' && (
-                  <p className="analysis-pane__notice">
-                    Couldn{"\u2019"}t refresh {"\u2014"} showing the last loaded result
-                  </p>
-                )}
-
-                {analysisError && (
-                  <p className="analysis-pane__error">{analysisError}</p>
-                )}
-
-                {boardVisible && (
-                  <AnalysisBoard
-                    ref={boardRef}
-                    key={selectedGame.session_id}
-                    moves={projectedMoves}
-                    boardOrientation={playerColor}
-                    sessionId={selectedGame.session_id}
-                    initialMoveIndex={analysis.moves.length > 0 ? 0 : undefined}
-                    positionAnalysis={analysis.position_analysis}
-                    highlightedMoves={highlightedMoves}
-                    onGraphMoveClick={handleGraphMoveClick}
-                    onDisplayedMainlineIndexChange={setDisplayedMainlineIndex}
-                    mobileToolbar={isNarrow ? gameSelector : undefined}
-                    footer={
-                      <>
-                        <GameReviewStats
-                          sideStats={sideStats}
-                          activeStat={activeStat}
-                          pinnedStat={pinnedStat}
-                          totalMoves={analysis.moves.length}
-                          accuracy={analysis.summary.accuracy}
-                          accuracyPending={analysisProcessing}
-                          onStatHover={handleStatHover}
-                          onStatClick={handleStatClick}
-                        />
-                        <GameOpeningLineage
-                          playerColor={playerColor}
-                          lineage={openingLineage}
-                          startPly={openingStartPly}
-                          scoreStatus={openingScoreStatus}
-                          streakRecords={streakRecords}
-                          activeMoveIndex={displayedMainlineIndex}
-                          onSelectRoot={handleSelectRoot}
-                          onStartDrill={handleStartDrill}
-                        />
-                      </>
-                    }
-                  />
-                )}
-
-                {!analysisLoading && !analysis && (
-                  <div className="analysis-pane__summary">
-                    <div className="analysis-stat">
-                      <span className="analysis-stat__value">{selectedGame.summary.total_moves}</span>
-                      <span className="analysis-stat__label">Moves</span>
-                    </div>
-                    <div className="analysis-stat">
-                      <span className="analysis-stat__value">{selectedGame.summary.blunders}</span>
-                      <span className="analysis-stat__label">Blunders</span>
-                    </div>
-                    <div className="analysis-stat">
-                      <span className="analysis-stat__value">{selectedGame.summary.mistakes}</span>
-                      <span className="analysis-stat__label">Mistakes</span>
-                    </div>
-                    <div className="analysis-stat">
-                      <span className="analysis-stat__value">{selectedGame.summary.inaccuracies}</span>
-                      <span className="analysis-stat__label">Inaccuracies</span>
-                    </div>
-                    <div className="analysis-stat">
-                      <span className="analysis-stat__value">{selectedGame.summary.average_centipawn_loss ?? '—'}</span>
-                      <span className="analysis-stat__label">Avg CPL</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
+          <AccountBoundary loading={<LoadingGames />}>
+            <HistoryContent />
+          </AccountBoundary>
         </section>
       </div>
     </main>

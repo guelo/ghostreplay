@@ -18,17 +18,22 @@ import {
   type AuthResponse,
 } from '../utils/api'
 import { identifyUser, resetAnalytics } from '../analytics/posthog'
+import { useTabReturn } from '../hooks/useTabReturn'
 import { getFirstTouchSource, settleFirstTouchSource } from '../utils/firstTouchSource'
 import {
   AUTH_STORAGE_KEYS,
   decodeToken,
   getStoredCredentials,
+  hasNoStoredAuthIdentity,
   readTokenPayload,
   storeCredentials,
   type Credentials,
 } from './authStorage'
 
 const API_BASE_URL = resolveApiEndpointBaseUrl(import.meta.env.VITE_API_URL)
+
+/** How long to wait for the account another tab registers after its logout. */
+const REPLACEMENT_WAIT_MS = 10_000
 
 /**
  * Generate a random string for anonymous credentials
@@ -143,12 +148,76 @@ const claimAs = async (
   }
 }
 
+/** The user of the stored token, or null when there is no unexpired one. */
+const readStoredUser = (): User | null => {
+  const token = localStorage.getItem(AUTH_STORAGE_KEYS.token)
+  const payload = token ? decodeToken(token) : null
+  return (
+    payload && {
+      id: Number(payload.sub),
+      username: payload.username,
+      isAnonymous: payload.is_anonymous,
+    }
+  )
+}
+
+/**
+ * Register an anonymous account and store it. Resolves with null, storing
+ * nothing, when a sign-in in any tab was stored meanwhile: that one counts.
+ */
+const registerAnonymousUser = async (): Promise<User | null> => {
+  const credentials = generateCredentials()
+  let response: AuthResponse
+  try {
+    response = await apiRegister(
+      credentials.username,
+      credentials.password,
+      getFirstTouchSource(),
+    )
+  } catch (err) {
+    if (!hasNoStoredAuthIdentity()) return null
+    throw err
+  }
+  if (!hasNoStoredAuthIdentity()) return null
+  storeCredentials(credentials)
+  settleFirstTouchSource()
+  localStorage.setItem(AUTH_STORAGE_KEYS.token, response.token)
+  return { id: response.user_id, username: response.username, isAnonymous: true }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AuthState>({
     user: null,
     isLoading: true,
     error: null,
   })
+  // Another tab signed out, and its replacement account has not arrived yet.
+  const [awaitsReplacement, setAwaitsReplacement] = useState(false)
+
+  const showUser = useCallback((user: User) => {
+    setAwaitsReplacement(false)
+    setState({ user, isLoading: false, error: null })
+    identifyUser(String(user.id), {
+      username: user.username,
+      is_anonymous: user.isAnonymous,
+    })
+  }, [])
+
+  /** Show whoever is signed in according to storage, if anyone is. */
+  const restoreFromToken = useCallback((): boolean => {
+    const user = readStoredUser()
+    if (user) showUser(user)
+    return user !== null
+  }, [showUser])
+
+  const signInAnonymously = useCallback(async () => {
+    const user = await registerAnonymousUser()
+    if (user) {
+      showUser(user)
+    } else if (!restoreFromToken()) {
+      setState((prev) => ({ ...prev, isLoading: false }))
+    }
+  }, [restoreFromToken, showUser])
 
   /**
    * Initialize auth on mount:
@@ -161,27 +230,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (initStarted.current) return
     initStarted.current = true
 
-    const showUser = (user: User) => {
-      setState({ user, isLoading: false, error: null })
-      identifyUser(String(user.id), {
-        username: user.username,
-        is_anonymous: user.isAnonymous,
-      })
-    }
-
     // Fast path: restore session from a valid stored JWT — no API call needed
-    const restoreFromToken = (): boolean => {
-      const storedToken = localStorage.getItem(AUTH_STORAGE_KEYS.token)
-      const payload = storedToken ? decodeToken(storedToken) : null
-      if (!payload) return false
-      showUser({
-        id: Number(payload.sub),
-        username: payload.username,
-        isAnonymous: payload.is_anonymous,
-      })
-      return true
-    }
-
     const initAuth = async () => {
       if (restoreFromToken()) return
 
@@ -219,36 +268,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             }
             return
           case 'rejected':
-            // Credentials are genuinely invalid — clear them
-            localStorage.removeItem(AUTH_STORAGE_KEYS.credentials)
+            // Credentials are genuinely invalid — cleared below
+            break
         }
       }
+      // Also clears credentials that cannot be read. Left in place, they would
+      // look like another tab's sign-in, and the new account would be dropped.
+      localStorage.removeItem(AUTH_STORAGE_KEYS.credentials)
       localStorage.removeItem(AUTH_STORAGE_KEYS.token)
 
       // No valid credentials, register new anonymous account
-      const newCredentials = generateCredentials()
       try {
-        const response = await apiRegister(
-          newCredentials.username,
-          newCredentials.password,
-          getFirstTouchSource(),
-        )
-        storeCredentials(newCredentials)
-        settleFirstTouchSource()
-        localStorage.setItem(AUTH_STORAGE_KEYS.token, response.token)
-        setState({
-          user: {
-            id: response.user_id,
-            username: response.username,
-            isAnonymous: true,
-          },
-          isLoading: false,
-          error: null,
-        })
-        identifyUser(String(response.user_id), {
-          username: response.username,
-          is_anonymous: true,
-        })
+        await signInAnonymously()
       } catch (err) {
         setState({
           user: null,
@@ -259,9 +290,64 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     initAuth()
-  }, [])
+  }, [restoreFromToken, showUser, signInAnonymously])
+
+  const userId = state.user?.id
+
+  /**
+   * Follow a login or logout made in another tab. Reads what is stored now, not
+   * what an event reports: a logout removes the credentials first, and the old
+   * token can still be there when that event arrives. Only the account matters,
+   * so a claim or a renewed token changes nothing.
+   */
+  const followStoredAccount = useCallback(() => {
+    const storedUser = readStoredUser()
+    if (storedUser) {
+      if (storedUser.id === userId) return
+      onNextTokenRenewal(null)
+      if (userId !== undefined) resetAnalytics()
+      showUser(storedUser)
+      return
+    }
+    // The tab that signed out registers the replacement. If this one did too,
+    // there would be one account each.
+    if (userId !== undefined && hasNoStoredAuthIdentity()) {
+      onNextTokenRenewal(null)
+      setState({ user: null, isLoading: true, error: null })
+      setAwaitsReplacement(true)
+      resetAnalytics()
+    }
+  }, [showUser, userId])
+
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      // The key is null when the whole storage was cleared.
+      if (
+        event.key === null ||
+        event.key === AUTH_STORAGE_KEYS.token ||
+        event.key === AUTH_STORAGE_KEYS.credentials
+      ) {
+        followStoredAccount()
+      }
+    }
+    window.addEventListener('storage', handleStorage)
+    return () => window.removeEventListener('storage', handleStorage)
+  }, [followStoredAccount])
+
+  // In case an event was missed.
+  useTabReturn(followStoredAccount)
+
+  useEffect(() => {
+    if (!awaitsReplacement) return
+    const timer = setTimeout(() => {
+      setAwaitsReplacement(false)
+      setState((prev) => ({ ...prev, isLoading: false }))
+    }, REPLACEMENT_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [awaitsReplacement])
 
   const login = useCallback(async (username: string, password: string) => {
+    setAwaitsReplacement(false)
     setState((prev) => ({ ...prev, isLoading: true, error: null }))
     try {
       const response = await apiLogin(username, password)
@@ -296,47 +382,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     onNextTokenRenewal(null)
     localStorage.removeItem(AUTH_STORAGE_KEYS.credentials)
     localStorage.removeItem(AUTH_STORAGE_KEYS.token)
-    // Generate new anonymous credentials. A source is pending only when no
-    // account exists yet (the first registration failed); otherwise this is the
-    // same visitor on another account, not a new acquisition.
-    const newCredentials = generateCredentials()
-    apiRegister(
-      newCredentials.username,
-      newCredentials.password,
-      getFirstTouchSource(),
-    )
-      .then((response) => {
-        storeCredentials(newCredentials)
-        settleFirstTouchSource()
-        localStorage.setItem(AUTH_STORAGE_KEYS.token, response.token)
-        setState({
-          user: {
-            id: response.user_id,
-            username: response.username,
-            isAnonymous: true,
-          },
-          isLoading: false,
-          error: null,
-        })
-        // Logout creates a NEW anonymous user: reset the old identity, then
-        // re-identify so client/server events keep joining on the new user_id.
-        resetAnalytics()
-        identifyUser(String(response.user_id), {
-          username: response.username,
-          is_anonymous: true,
-        })
-      })
-      .catch(() => {
-        setState({
-          user: null,
-          isLoading: false,
-          error: null,
-        })
-        resetAnalytics()
-      })
-  }, [])
+    // The old user's data has to go now: registering can be slow, or fail.
+    setAwaitsReplacement(false)
+    setState({ user: null, isLoading: true, error: null })
+    // Logout creates a NEW anonymous user: reset the old identity here, and
+    // identify the new one once it exists, so client/server events keep joining
+    // on its user_id.
+    resetAnalytics()
+    // A first-touch source is pending only when no account exists yet (the first
+    // registration failed); otherwise this is the same visitor on another
+    // account, not a new acquisition.
+    signInAnonymously().catch(() => {
+      setState({ user: null, isLoading: false, error: null })
+    })
+  }, [signInAnonymously])
 
-  const userId = state.user?.id
   const claimAccount = useCallback(
     async (newUsername: string, newPassword: string) => {
       if (userId === undefined) {

@@ -141,6 +141,20 @@ describe("AppNav", () => {
     expect(closeButton).toHaveFocus();
   });
 
+  it("offers only Log in when nobody is signed in, and nothing while loading", () => {
+    authState.current = { ...authState.current, user: null };
+    const { unmount } = renderNav();
+    expect(screen.getByRole("link", { name: "Log in" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Register" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Log out" })).toBeNull();
+    unmount();
+
+    authState.current = { ...authState.current, isLoading: true };
+    renderNav();
+    expect(screen.queryByRole("link", { name: "Log in" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Log out" })).toBeNull();
+  });
+
   it("opens the feedback widget from the desktop nav", () => {
     renderNav();
 

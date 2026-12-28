@@ -10,6 +10,7 @@ import { Chess } from "chess.js";
 import type { Square } from "chess.js";
 import { Chessboard } from "react-chessboard";
 import type { PieceDropHandlerArgs, SquareHandlerArgs } from "react-chessboard";
+import AccountBoundary from "./AccountBoundary";
 import OpeningTreeNodeCard from "./OpeningTreeNodeCard";
 import { formatMoveLabel } from "../openings/format";
 import {
@@ -241,12 +242,35 @@ function TreeColumnView({
   );
 }
 
-/**
- * Reusable chesstree-style horizontal move tree synced with a board. The route
- * is controlled by the caller; this component owns request state, board input,
- * connectors, keyboard backtracking, and the five loading/error states.
- */
-function OpeningsTreeExplorer({
+const LoadingOpenings = () => (
+  <section
+    className="openings-state openings-state--loading"
+    aria-live="polite"
+    aria-label="Loading openings"
+  >
+    <p className="openings-state__title">Loading openings…</p>
+    <div className="openings-tree-workspace openings-tree-workspace--loading">
+      <div
+        className="openings-tree-board openings-tree-board--skeleton"
+        aria-hidden="true"
+      />
+      <div className="openings-tree-scroll">
+        <div className="openings-tree-canvas">
+          {Array.from({ length: 3 }).map((_, index) => (
+            <div
+              key={index}
+              className="openings-tree-column openings-tree-column--skeleton"
+              aria-hidden="true"
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  </section>
+);
+
+/** One account's tree. AccountBoundary remounts it when the user changes. */
+function AccountTree({
   route,
   onSelectLine,
   onCanonicalLine,
@@ -597,7 +621,7 @@ function OpeningsTreeExplorer({
   const squareStyles = { ...lastMoveStyles, ...optionSquares };
 
   return (
-    <div className="openings-tree-explorer">
+    <>
       {pageStatus === "error" && !view ? (
             <section
               className="openings-state openings-state--error"
@@ -651,30 +675,7 @@ function OpeningsTreeExplorer({
               </div>
             </section>
           ) : !view ? (
-            <section
-              className="openings-state openings-state--loading"
-              aria-live="polite"
-              aria-label="Loading openings"
-            >
-              <p className="openings-state__title">Loading openings…</p>
-              <div className="openings-tree-workspace openings-tree-workspace--loading">
-                <div
-                  className="openings-tree-board openings-tree-board--skeleton"
-                  aria-hidden="true"
-                />
-                <div className="openings-tree-scroll">
-                  <div className="openings-tree-canvas">
-                    {Array.from({ length: 3 }).map((_, index) => (
-                      <div
-                        key={index}
-                        className="openings-tree-column openings-tree-column--skeleton"
-                        aria-hidden="true"
-                      />
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </section>
+            <LoadingOpenings />
           ) : (
             <>
               {/* Only label the banner when the view is SETTLED for the current
@@ -963,6 +964,21 @@ function OpeningsTreeExplorer({
               </div>
             </>
       )}
+    </>
+  );
+}
+
+/**
+ * Reusable chesstree-style horizontal move tree synced with a board. The route
+ * is controlled by the caller; this component owns request state, board input,
+ * connectors, keyboard backtracking, and the five loading/error states.
+ */
+function OpeningsTreeExplorer(props: OpeningsTreeExplorerProps) {
+  return (
+    <div className="openings-tree-explorer">
+      <AccountBoundary loading={<LoadingOpenings />}>
+        <AccountTree {...props} />
+      </AccountBoundary>
     </div>
   );
 }

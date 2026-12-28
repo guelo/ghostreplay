@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import HistoryPage from './HistoryPage';
+import type { User } from '../contexts/authContextShared';
 import { ApiError, type AnalysisMove } from '../utils/api';
 
 const setMatchMedia = (matches: boolean) => {
@@ -112,6 +113,14 @@ vi.mock('../components/AnalysisBoard', () => ({
   ),
 }));
 
+const auth = vi.hoisted(() => ({
+  current: {
+    user: { id: 1, username: 'tester', isAnonymous: false } as User | null,
+    isLoading: false,
+  },
+}));
+vi.mock('../contexts/useAuth', () => ({ useAuth: () => auth.current }));
+
 // Mock AppNav
 vi.mock('../components/AppNav', () => ({
   default: () => <nav data-testid="app-nav" />,
@@ -190,6 +199,10 @@ describe('HistoryPage', () => {
     vi.clearAllMocks();
     setMatchMedia(false);
     displayedIndexChange.current = undefined;
+    auth.current = {
+      user: { id: 1, username: 'tester', isAnonymous: false },
+      isLoading: false,
+    };
     mockFetchSessionOpenings.mockResolvedValue({ player_color: 'white', lineage: [], start_ply: 1 });
     mockFetchOpeningStreakRecords.mockResolvedValue({ player_color: 'white', records: {} });
   });
@@ -213,6 +226,76 @@ describe('HistoryPage', () => {
     expect(screen.getByTestId('analysis-board')).toHaveAttribute('data-initial-move', '0');
     // Passes the selected game's session id to the evidence driver.
     expect(screen.getByTestId('analysis-board')).toHaveAttribute('data-session-id', 'abc-123');
+  });
+
+  describe('account change', () => {
+    const ui = () => (
+      <MemoryRouter>
+        <HistoryPage />
+      </MemoryRouter>
+    );
+    const signIn = (id: number) => {
+      auth.current = {
+        user: { id, username: `user_${id}`, isAnonymous: true },
+        isLoading: false,
+      };
+    };
+    const gamesOf = (sessionId: string, opening: string) => [
+      { ...HISTORY_RESPONSE[0], session_id: sessionId, opening_name: opening },
+    ];
+
+    it('drops the list and selection at sign-out and loads the next account', async () => {
+      mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+      mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
+      const { rerender } = render(ui());
+      await screen.findByTestId('analysis-board');
+      mockFetchHistory.mockClear();
+      mockFetchAnalysis.mockClear();
+
+      // Signed out, and the replacement account does not exist yet.
+      auth.current = { user: null, isLoading: true };
+      rerender(ui());
+      expect(screen.queryByTestId('analysis-board')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Win vs 1500/)).not.toBeInTheDocument();
+      expect(screen.getByText('Loading games...')).toBeInTheDocument();
+      expect(mockFetchHistory).not.toHaveBeenCalled();
+
+      mockFetchHistory.mockResolvedValue(gamesOf('next-1', 'French Defense'));
+      signIn(2);
+      rerender(ui());
+      expect(await screen.findByTestId('analysis-board')).toHaveAttribute(
+        'data-session-id',
+        'next-1',
+      );
+      expect(mockFetchAnalysis).not.toHaveBeenCalledWith('abc-123');
+    });
+
+    it("ignores the previous account's late responses", async () => {
+      let answerOldHistory: (games: unknown) => void = () => {};
+      mockFetchHistory.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answerOldHistory = resolve;
+        }),
+      );
+      const { rerender } = render(ui());
+
+      mockFetchHistory.mockResolvedValue([]);
+      signIn(2);
+      rerender(ui());
+      await screen.findByText('No games played yet');
+      await act(async () => answerOldHistory(HISTORY_RESPONSE));
+
+      expect(screen.getByText('No games played yet')).toBeInTheDocument();
+      expect(mockFetchAnalysis).not.toHaveBeenCalled();
+    });
+
+    it('requests nothing when nobody is signed in', () => {
+      auth.current = { user: null, isLoading: false };
+      render(ui());
+
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+      expect(mockFetchHistory).not.toHaveBeenCalled();
+    });
   });
 
   it('cycles the board through the player union when the You header is clicked', async () => {

@@ -39,7 +39,7 @@ const routeActions = [
 ] as const;
 
 function AppNav({ showLogo = false }: AppNavProps) {
-  const { user, logout } = useAuth();
+  const { user, isLoading, logout } = useAuth();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLDivElement | null>(null);
@@ -139,27 +139,28 @@ function AppNav({ showLogo = false }: AppNavProps) {
           <FeedbackIcon />
           Feedback
         </button>
-        {user?.isAnonymous ? (
-          <>
-            <Link
-              to="/register"
-              className={registerClassName}
-              onClick={onNavigate}
-            >
-              Register
-            </Link>
-            <Link to="/login" className={linkClassName} onClick={onNavigate}>
-              Log in
-            </Link>
-          </>
-        ) : (
+        {user?.isAnonymous && (
+          <Link
+            to="/register"
+            className={registerClassName}
+            onClick={onNavigate}
+          >
+            Register
+          </Link>
+        )}
+        {(user?.isAnonymous || (!user && !isLoading)) && (
+          <Link to="/login" className={linkClassName} onClick={onNavigate}>
+            Log in
+          </Link>
+        )}
+        {user && !user.isAnonymous && (
           <>
             <span
               className={
                 variant === "desktop" ? "nav-bar__user" : "nav-drawer__user"
               }
             >
-              {user?.username}
+              {user.username}
             </span>
             <button
               className={buttonClassName}

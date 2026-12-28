@@ -408,6 +408,32 @@ describe('AuthContext', () => {
         expect.any(Object)
       )
     })
+
+    it.each([
+      ['empty', ''],
+      ['broken JSON', '{"username":'],
+      ['null', 'null'],
+    ])(
+      'replaces unreadable stored credentials (%s) with a new account',
+      async (_name, stored) => {
+        mockLocalStorage['ghost_replay_credentials'] = stored
+        mockFetch.mockResolvedValue({
+          ok: true,
+          json: () => Promise.resolve(mockAuthResponse),
+        })
+
+        const { result } = renderHook(() => useAuth(), {
+          wrapper: AuthProvider,
+        })
+        await waitFor(() => expect(result.current.isLoading).toBe(false))
+
+        expect(result.current.user?.id).toBe(123)
+        expect(mockLocalStorage['ghost_replay_token_v2']).toBe('mock-jwt-token')
+        expect(
+          JSON.parse(mockLocalStorage['ghost_replay_credentials']),
+        ).toMatchObject({ username: expect.any(String) })
+      },
+    )
   })
 
   describe('token restoration', () => {
@@ -886,6 +912,180 @@ describe('AuthContext', () => {
       expect(claim).not.toHaveBeenCalled()
       expect(result.current.error).toMatch(/different account/)
       expect(mockLocalStorage).toEqual(before)
+    })
+
+    describe('account changes', () => {
+      /** What this tab gets when another one has written to storage. */
+      const storageEvent = (key: string | null) =>
+        act(() => {
+          window.dispatchEvent(new StorageEvent('storage', { key }))
+        })
+      /** Same order as `logout`: the old token outlives the first event. */
+      const logOutElsewhere = () => {
+        delete mockLocalStorage[CREDENTIALS]
+        storageEvent(CREDENTIALS)
+        delete mockLocalStorage[TOKEN]
+        storageEvent(TOKEN)
+      }
+      const signInElsewhere = (id: number) => {
+        mockLocalStorage[CREDENTIALS] = JSON.stringify({
+          username: `user_${id}`,
+          password: `secret-${id}`,
+        })
+        storageEvent(CREDENTIALS)
+        mockLocalStorage[TOKEN] = tokenFor(id, WEEK)
+        storageEvent(TOKEN)
+      }
+      const bootAs1 = async () => {
+        storeSession(tokenFor(1, WEEK))
+        const view = await boot()
+        vi.mocked(identifyUser).mockClear()
+        vi.mocked(resetAnalytics).mockClear()
+        return view
+      }
+      const deferred = <T,>() => {
+        let resolve!: (value: T) => void
+        let reject!: (error: unknown) => void
+        const promise = new Promise<T>((res, rej) => {
+          resolve = res
+          reject = rej
+        })
+        return { promise, resolve, reject }
+      }
+
+      afterEach(() => vi.useRealTimers())
+
+      it('logout clears the user before the registration answers', async () => {
+        const { result } = await bootAs1()
+        const registration = deferred<Response>()
+        register.mockReturnValue(registration.promise)
+
+        act(() => result.current.logout())
+
+        expect(result.current.user).toBeNull()
+        expect(result.current.isLoading).toBe(true)
+
+        registration.resolve(await loggedIn(2, tokenFor(2, WEEK)))
+        await waitFor(() => expect(result.current.user?.id).toBe(2))
+        expect(result.current.isLoading).toBe(false)
+      })
+
+      it('logout leaves no user when the registration fails', async () => {
+        const { result } = await bootAs1()
+        register.mockRejectedValue(new TypeError('Failed to fetch'))
+
+        act(() => result.current.logout())
+        await waitFor(() => expect(result.current.isLoading).toBe(false))
+
+        expect(result.current.user).toBeNull()
+        expect(mockLocalStorage).not.toHaveProperty(TOKEN)
+      })
+
+      it.each([
+        ['answers', () => loggedIn(3, tokenFor(3, WEEK))],
+        ['fails', () => Promise.reject(new TypeError('Failed to fetch'))],
+      ])('keeps a login made before the replacement registration %s', async (_l, answer) => {
+        const { result } = await bootAs1()
+        const registration = deferred<void>()
+        register.mockImplementation(() => registration.promise.then(answer))
+        login.mockImplementation(() => loggedIn(2, tokenFor(2, WEEK, false)))
+
+        act(() => result.current.logout())
+        await act(() => result.current.login('user_2', 'secret-2'))
+        const stored = { ...mockLocalStorage }
+        await act(async () => registration.resolve())
+
+        expect(result.current.user?.id).toBe(2)
+        expect(result.current.isLoading).toBe(false)
+        expect(mockLocalStorage).toEqual(stored)
+      })
+
+      it('follows a logout in another tab to its replacement account', async () => {
+        const { result } = await bootAs1()
+
+        logOutElsewhere()
+        expect(result.current.user).toBeNull()
+        expect(result.current.isLoading).toBe(true)
+        expect(vi.mocked(resetAnalytics)).toHaveBeenCalledTimes(1)
+
+        signInElsewhere(2)
+        expect(result.current.user?.id).toBe(2)
+        expect(result.current.isLoading).toBe(false)
+        expect(vi.mocked(resetAnalytics)).toHaveBeenCalledTimes(1)
+        expect(vi.mocked(identifyUser)).toHaveBeenCalledWith('2', {
+          username: 'user_2',
+          is_anonymous: true,
+        })
+        expect(register).not.toHaveBeenCalled()
+      })
+
+      it('stops waiting after 10 s but still takes over a later account', async () => {
+        const { result } = await bootAs1()
+        vi.useFakeTimers()
+
+        logOutElsewhere()
+        act(() => void vi.advanceTimersByTime(9_900))
+        expect(result.current.isLoading).toBe(true)
+        act(() => void vi.advanceTimersByTime(200))
+        expect(result.current.isLoading).toBe(false)
+        expect(result.current.user).toBeNull()
+
+        signInElsewhere(2)
+        expect(result.current.user?.id).toBe(2)
+        expect(register).not.toHaveBeenCalled()
+      })
+
+      it('takes over an account another tab signed in to', async () => {
+        const { result } = await bootAs1()
+
+        signInElsewhere(2)
+
+        expect(result.current.user?.id).toBe(2)
+        expect(vi.mocked(resetAnalytics)).toHaveBeenCalledTimes(1)
+        expect(vi.mocked(identifyUser)).toHaveBeenCalledTimes(1)
+      })
+
+      it('takes over an account when this tab has none', async () => {
+        storeSession(tokenFor(1, -HOUR))
+        login.mockRejectedValue(new TypeError('Failed to fetch'))
+        const { result } = await boot()
+        expect(result.current.user).toBeNull()
+
+        // Another tab's login went through.
+        mockLocalStorage[TOKEN] = tokenFor(1, WEEK)
+        storageEvent(TOKEN)
+
+        expect(result.current.user?.id).toBe(1)
+        expect(result.current.error).toBeNull()
+      })
+
+      it('catches up on a missed change when the user returns to the tab', async () => {
+        const { result } = await bootAs1()
+        mockLocalStorage[TOKEN] = tokenFor(2, WEEK)
+        expect(result.current.user?.id).toBe(1)
+
+        act(() => void window.dispatchEvent(new Event('focus')))
+
+        expect(result.current.user?.id).toBe(2)
+      })
+
+      it.each([
+        ['the token goes but the credentials stay', () => delete mockLocalStorage[TOKEN]],
+        ['the same user gets a new token', () => {
+          mockLocalStorage[TOKEN] = tokenFor(1, 2 * WEEK, false)
+        }],
+      ])('changes nothing when %s', async (_label, change) => {
+        const { result } = await bootAs1()
+        const user = result.current.user
+
+        change()
+        storageEvent(TOKEN)
+
+        expect(result.current.user).toBe(user)
+        expect(result.current.isLoading).toBe(false)
+        expect(vi.mocked(resetAnalytics)).not.toHaveBeenCalled()
+        expect(vi.mocked(identifyUser)).not.toHaveBeenCalled()
+      })
     })
   })
 

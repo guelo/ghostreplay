@@ -14,6 +14,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
+import type { User } from "../contexts/authContextShared";
 import type { TreeColumn, TreeNode, TreeResponse } from "../utils/api";
 import {
   A46_FEN,
@@ -38,12 +39,12 @@ vi.mock("../analytics/posthog", () => ({
 // read the rendered position/orientation.
 let boardOptions: Record<string, unknown> = {};
 
-vi.mock("../contexts/useAuth", () => ({
-  useAuth: () => ({
-    user: { id: 1, username: "tester", isAnonymous: false },
-    logout: vi.fn(),
-  }),
+const auth = vi.hoisted(() => ({
+  user: { id: 1, username: "tester", isAnonymous: false } as User | null,
+  isLoading: false,
+  logout: vi.fn(),
 }));
+vi.mock("../contexts/useAuth", () => ({ useAuth: () => ({ ...auth }) }));
 
 vi.mock("../utils/api", async () => {
   const actual =
@@ -446,6 +447,8 @@ function clickFrontierMove(san: string) {
 }
 
 beforeEach(() => {
+  auth.user = { id: 1, username: "tester", isAnonymous: false };
+  auth.isLoading = false;
   getOpeningTreeMock.mockReset();
   // Default: cache is warm so the page loads the tree directly (no setup poll).
   // The cold-cache initializing flow is covered by its own tests below.
@@ -466,6 +469,80 @@ beforeEach(() => {
 // ---- tests -----------------------------------------------------------------
 
 describe("OpeningsPage tree", () => {
+  it("shows nothing of the previous account's tree and fetches again for a new user", async () => {
+    getOpeningTreeMock.mockResolvedValue(WHITE_ROOT);
+    const ui = () => (
+      <MemoryRouter initialEntries={["/openings?color=white"]}>
+        <OpeningsPage />
+      </MemoryRouter>
+    );
+    const { rerender } = render(ui());
+    await screen.findAllByTestId("tree-column");
+    getOpeningTreeMock.mockClear();
+    getOpeningTreeStatusMock.mockClear();
+
+    auth.user = null;
+    auth.isLoading = true;
+    rerender(ui());
+    expect(screen.queryAllByTestId("tree-column")).toHaveLength(0);
+    expect(screen.getByText("Loading openings…")).toBeInTheDocument();
+    expect(getOpeningTreeStatusMock).not.toHaveBeenCalled();
+
+    const pending = deferred<TreeResponse>();
+    getOpeningTreeMock.mockReturnValue(pending.promise);
+    auth.user = { id: 2, username: "ghost_2", isAnonymous: true };
+    auth.isLoading = false;
+    rerender(ui());
+    await waitFor(() => expect(getOpeningTreeMock).toHaveBeenCalledTimes(1));
+    expect(screen.queryAllByTestId("tree-column")).toHaveLength(0);
+
+    await act(async () => pending.resolve(WHITE_ROOT));
+    expect(screen.getAllByTestId("tree-column").length).toBeGreaterThan(0);
+  });
+
+  it("never shows the previous account's best streaks to a new user", async () => {
+    getOpeningTreeMock.mockResolvedValue(WHITE_SICILIAN);
+    const streaks = (best: number) => ({
+      player_color: "white",
+      records: { "sicilian-key": best },
+    });
+    fetchOpeningStreakRecordsMock.mockResolvedValue(streaks(4));
+    const ui = () => (
+      <MemoryRouter
+        initialEntries={["/openings?color=white&move=e2e4&move=c7c5"]}
+      >
+        <OpeningsPage />
+      </MemoryRouter>
+    );
+    const { rerender } = render(ui());
+    await screen.findByRole("img", { name: "Best streak 4" });
+
+    auth.user = null;
+    auth.isLoading = true;
+    rerender(ui());
+    expect(fetchOpeningStreakRecordsMock).toHaveBeenCalledTimes(1);
+
+    const pending = deferred<ReturnType<typeof streaks>>();
+    fetchOpeningStreakRecordsMock.mockReturnValue(pending.promise);
+    auth.user = { id: 2, username: "ghost_2", isAnonymous: true };
+    auth.isLoading = false;
+    rerender(ui());
+    await screen.findByText("Best streak");
+    expect(
+      screen.queryByRole("img", { name: "Best streak 4" }),
+    ).not.toBeInTheDocument();
+
+    await act(async () => pending.resolve(streaks(2)));
+    expect(
+      screen.getByRole("img", { name: "Best streak 2" }),
+    ).toBeInTheDocument();
+
+    // A claim keeps the account, so nothing is fetched again.
+    auth.user = { id: 2, username: "claimed", isAnonymous: false };
+    rerender(ui());
+    expect(fetchOpeningStreakRecordsMock).toHaveBeenCalledTimes(2);
+  });
+
   it("gates a bare route without mounting or loading the explorer", () => {
     renderAt("/openings");
 
