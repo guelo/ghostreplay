@@ -3,7 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal
 
-from sqlalchemy import case, or_
+from fastapi import HTTPException
+from sqlalchemy import and_, case, or_
 
 from app.models import GameSession
 from app.ply_coordinates import ply_after
@@ -15,6 +16,8 @@ MoveSegment = Literal["normal", "drill"]
 NORMAL_SESSION_MODE = "normal"
 DRILL_SESSION_MODE = "drill"
 VISIBLE_DRILL_STATE = "converted"
+PLAYED_SESSION_SOURCE = "ghostreplay"
+LICHESS_SESSION_SOURCE = "lichess"
 NORMAL_MOVE_SEGMENT = "normal"
 DRILL_MOVE_SEGMENT = "drill"
 DRILL_STRICTNESS_TIER_THRESHOLDS: dict[str, int] = {
@@ -41,6 +44,28 @@ def visible_session_filter():
 
 def is_visible_game_session(session: GameSession) -> bool:
     return session.session_mode == NORMAL_SESSION_MODE or session.drill_state == VISIBLE_DRILL_STATE
+
+
+def played_session_filter():
+    """Visible sessions that were played here: the population of the play stats.
+
+    An imported game is visible (History, opening scores, targets) but was not played
+    against the bot.
+    """
+    return and_(visible_session_filter(), GameSession.source == PLAYED_SESSION_SOURCE)
+
+
+def ensure_played_session(session: GameSession) -> None:
+    """Refuse a write that only makes sense for a session played here.
+
+    An import's moves are written once, by the importer. Call this right after the
+    ownership check, so another user's session still answers 403.
+    """
+    if session.source != PLAYED_SESSION_SOURCE:
+        raise HTTPException(
+            status_code=409,
+            detail={"error_code": "IMPORTED_SESSION_READ_ONLY"},
+        )
 
 
 def resolve_drill_threshold(session: GameSession) -> int | None:

@@ -23,13 +23,14 @@ from app.centipawn_loss import centipawn_loss
 from app.db import get_db
 from app.fen import active_color, fen_hash, normalize_fen
 from app.graph_write_lock import acquire_graph_write_lock
-from app.models import Blunder, BlunderReview, GameSession, Move, Position
+from app.models import Blunder, BlunderReview, GameSession, ImportedGame, Move, Position
 from app.opening_cache import bump_evidence_seq
 from app.opening_evidence import session_is_evidence_eligible
 from app.posthog_client import capture
 from app.opportunity_store import ensure_summary
 from app.row_locks import for_no_key_update
 from app.security import TokenPayload, get_current_user
+from app.session_contracts import ensure_played_session
 from app.srs_opportunity import (
     OpportunityCounters,
     ReviewCounters,
@@ -437,6 +438,7 @@ def record_blunder(
     if not session:
         raise HTTPException(status_code=404, detail="Game session not found")
     _ensure_session_owned_by_user(session, user)
+    ensure_played_session(session)
     # Amended drill policy (2026-06-01): pre-continue drill flows (including
     # strictness failures) record blunders/SRS evidence through regular logic.
 
@@ -508,6 +510,7 @@ def record_manual_blunder(
     """Add a selected MoveList decision to the ghost library."""
     session = _get_session_or_404(db, request.session_id)
     _ensure_session_owned_by_user(session, user)
+    ensure_played_session(session)
 
     best_move = request.best_move or request.user_move
     eval_before = request.eval_before if request.eval_before is not None else 0
@@ -618,7 +621,11 @@ def _blunder_list_query(db: Session, user_id: int):
             Blunder.bad_move_san.label("bad_move"),
             Blunder.best_move_san.label("best_move"),
             Blunder.eval_loss_cp.label("eval_loss_cp"),
-            Blunder.opening_family.label("opening_family"),
+            # Most imported targets lie outside the opening book. Showing the family
+            # stored with the import saves the page one analysis request per target.
+            sa_func.coalesce(
+                Blunder.opening_family, ImportedGame.target_opening_family
+            ).label("opening_family"),
             Blunder.pass_streak.label("pass_streak"),
             Blunder.last_reviewed_at.label("last_reviewed_at"),
             Blunder.created_at.label("created_at"),
@@ -630,6 +637,7 @@ def _blunder_list_query(db: Session, user_id: int):
         .outerjoin(latest_review, latest_review.c.blunder_id == Blunder.id)
         .outerjoin(review_session, review_session.id == latest_review.c.session_id)
         .outerjoin(source_session, source_session.id == Blunder.source_session_id)
+        .outerjoin(ImportedGame, ImportedGame.session_id == Blunder.source_session_id)
         .filter(Blunder.user_id == user_id)
     )
     return query, last_played_at

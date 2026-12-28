@@ -101,7 +101,9 @@ from app.session_activity import records_session_activity
 from app.session_contracts import (
     DRILL_SESSION_MODE,
     NORMAL_MOVE_SEGMENT,
+    PLAYED_SESSION_SOURCE,
     VISIBLE_DRILL_STATE,
+    ensure_played_session,
     is_visible_game_session,
     normal_play_started_at,
     ply_after_expr,
@@ -681,6 +683,21 @@ class GhostGraphUpsertStats:
     edges_existing: int = 0
 
 
+# Targets of an imported game lie in its first ten full moves, so the graph needs no more.
+IMPORTED_GRAPH_MAX_FULL_MOVES = 10
+
+
+def graph_moves_for_source(source: str, moves: list) -> list:
+    """The moves of one session that may teach the ghost graph.
+
+    Every writer that replays stored or imported moves must apply this, or a later
+    backfill would add the rest of each imported game. ``moves`` need ``move_number``.
+    """
+    if source == PLAYED_SESSION_SOURCE:
+        return list(moves)
+    return [move for move in moves if move.move_number <= IMPORTED_GRAPH_MAX_FULL_MOVES]
+
+
 def _upsert_session_position_graph(
     db: Session,
     *,
@@ -843,6 +860,10 @@ def _compute_blunder_opportunity_events(
     explicitly SKIPPED as frozen. The distinction matters to callers: a skip is a
     policy outcome to report, not a failure to retry.
 
+    An imported game also returns False: its opponent was not steered here, so it is
+    never practice evidence. Repair modes must filter imports out before calling, or
+    they would report them as frozen.
+
     Scoped to the session's EVIDENCE BOUNDARY (``app.evidence_boundary``). A normal
     game is evidence from ply 0 as it always was; a drill only from its confirmed
     root / rated conversion onward, with the boundary position itself a BFS seed but
@@ -853,6 +874,8 @@ def _compute_blunder_opportunity_events(
     """
     game_session = db.query(GameSession).filter(GameSession.id == session_id).first()
     if game_session is None:
+        return False
+    if game_session.source != PLAYED_SESSION_SOURCE:
         return False
 
     # The ONE choke point for broad opportunity evidence — the upload path, the
@@ -1841,6 +1864,7 @@ def upsert_session_moves(
     if game_session is None:
         raise HTTPException(status_code=404, detail="Game session not found")
     _ensure_session_owned_by_user(game_session, user)
+    ensure_played_session(game_session)
     is_eval_repair_route = http_request.url.path.endswith("/moves/eval-repair")
     if request.eval_repair != is_eval_repair_route:
         raise HTTPException(

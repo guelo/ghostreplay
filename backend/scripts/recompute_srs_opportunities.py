@@ -9,6 +9,9 @@ runtime writer itself and are the preferred historical cleanup because one commi
 session pass can retire every stale pre-boundary row. Blunder-grain modes remain useful
 for targeted repair and use the reverse-walk dual of the same seed/reach sets.
 
+Imported games are never practice evidence. The blunder-grain and all-session modes
+leave them out, and ``--session-id`` with an import is an error.
+
 Creation-time treatment intentionally differs by grain. Blunder-grain repair drops
 events whose session evidence predates ``blunder.created_at``; session-grain cleanup
 preserves live-writer parity and can retain a broad row for a session that started
@@ -58,7 +61,7 @@ from app.models import (  # noqa: E402
     Position,
     SessionMove,
 )
-from app.session_contracts import normal_play_started_at  # noqa: E402
+from app.session_contracts import PLAYED_SESSION_SOURCE, normal_play_started_at  # noqa: E402
 from app.srs_opportunity import load_opportunity_counters  # noqa: E402
 from app.srs_math import as_utc  # noqa: E402
 from app import srs_write_telemetry as srs_telemetry  # noqa: E402
@@ -185,6 +188,7 @@ def recompute_one_blunder(
         .filter(
             GameSession.user_id == blunder.user_id,
             GameSession.player_color == blunder_position.active_color,
+            GameSession.source == PLAYED_SESSION_SOURCE,
         )
         .distinct()
         .order_by(GameSession.started_at.asc(), GameSession.id.asc())
@@ -323,6 +327,8 @@ def recompute_srs_opportunities(
     query = db.query(GameSession)
     if session_id is not None:
         query = query.filter(GameSession.id == session_id)
+    else:
+        query = query.filter(GameSession.source == PLAYED_SESSION_SOURCE)
     if user_id is not None:
         query = query.filter(GameSession.user_id == user_id)
     if after_session_id is not None:
@@ -340,6 +346,11 @@ def recompute_srs_opportunities(
     sessions = query.all()
     if session_id is not None and not sessions:
         raise RuntimeError(f"Session not found: {session_id}")
+    if session_id is not None and sessions[0].source != PLAYED_SESSION_SOURCE:
+        raise RuntimeError(
+            "Session is an imported game; it has no practice-opportunity evidence: "
+            f"{session_id}"
+        )
 
     frozen_sessions = 0
     for index, session in enumerate(sessions, start=1):

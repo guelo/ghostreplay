@@ -2101,7 +2101,8 @@ export interface HistoryGame {
   started_at: string
   ended_at: string | null
   result: string | null
-  engine_elo: number
+  /** Null for an imported game. */
+  engine_elo: number | null
   player_color: string
   opening_name: string | null
   summary: HistoryGameSummary

@@ -28,6 +28,7 @@ from app.glicko import (  # noqa: E402
 )
 from app.models import GameSession, RatingHistory  # noqa: E402
 from app.rating import DEFAULT_RATING, RESULT_SCORES, compute_new_rating  # noqa: E402
+from app.session_contracts import PLAYED_SESSION_SOURCE  # noqa: E402
 from sqlalchemy import func  # noqa: E402
 
 
@@ -38,6 +39,8 @@ def backfill_glicko_ratings(db, *, recompute_elo: bool = False) -> tuple[int, in
         .filter(
             GameSession.status == "ended",
             GameSession.is_rated.is_(True),
+            # An import can be rated but has no engine_elo; rating imports is g-import-rating.
+            GameSession.source == PLAYED_SESSION_SOURCE,
             GameSession.result.in_(tuple(RESULT_SCORES.keys())),
             ((GameSession.session_mode == "normal") | (GameSession.drill_state == "converted")),
         )

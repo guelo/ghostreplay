@@ -5,6 +5,8 @@ recorded before the graph was taught on upload. This script replays the same
 validated insertion logic used live (_upsert_session_position_graph) against
 existing session_moves so historical play improves ghost steering immediately.
 
+An imported game teaches only its first ten full moves (graph_moves_for_source).
+
 Rerunnable / idempotent: positions dedupe by (user_id, fen_hash) and moves by
 (from_position_id, move_san), so a second run inserts nothing new.
 
@@ -37,6 +39,7 @@ from dataclasses import dataclass  # noqa: E402
 from app.api.session import (  # noqa: E402
     GhostGraphUpsertStats,
     _upsert_session_position_graph,
+    graph_moves_for_source,
 )
 from app.db import DATABASE_URL, SessionLocal  # noqa: E402
 from app.models import GameSession, SessionMove  # noqa: E402
@@ -109,7 +112,7 @@ def backfill_ghost_graph(
         rows = sorted(rows, key=lambda r: (r.move_number, _color_order(r.color)))
         moves = [
             _MoveRow(fen_before=r.fen_before, move_san=r.move_san, fen_after=r.fen_after)
-            for r in rows
+            for r in graph_moves_for_source(session.source, rows)
             if r.fen_before and r.fen_after
         ]
         if not moves:

@@ -21,6 +21,7 @@ from app.posthog_client import capture
 from app.row_locks import for_no_key_update
 from app.security import TokenPayload, get_current_user
 from app.session_activity import records_session_activity
+from app.session_contracts import ensure_played_session
 from app.srs_math import as_utc, calculate_priority, expected_interval_hours
 
 router = APIRouter(prefix="/api/srs", tags=["srs"])
@@ -140,6 +141,7 @@ def review_blunder(
 ) -> SrsReviewResponse:
     game_session = _get_session_or_404(db, request.session_id)
     _ensure_session_owned_by_user(game_session, user)
+    ensure_played_session(game_session)
 
     # Lock the blunder row BEFORE the duplicate lookup and mutation so two
     # concurrent reviews for the same blunder serialize (no-op on SQLite).

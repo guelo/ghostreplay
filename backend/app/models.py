@@ -618,12 +618,30 @@ class GameSession(Base):
             "or (drill_state in ('active','root_reached','failed','abandoned') and is_rated = false and rated_start_ply is null)",
             name="ck_game_sessions_drill_rating_boundary",
         ),
+        CheckConstraint("source in ('ghostreplay','lichess')", name="ck_game_sessions_source"),
+        CheckConstraint(
+            "source <> 'ghostreplay' or engine_elo is not null",
+            name="ck_game_sessions_played_requires_engine_elo",
+        ),
+        # is_rated is left out on purpose: an import with a rated opponent counts toward
+        # the Elo, and the opponent's rating is in imported_games.
+        CheckConstraint(
+            "source = 'ghostreplay' or "
+            "(session_mode = 'normal' and status = 'ended' and ended_at is not null)",
+            name="ck_game_sessions_import_is_ended_normal",
+        ),
         Index("idx_game_sessions_user", "user_id"),
         Index("idx_game_sessions_status", "status"),
         Index("idx_game_sessions_user_started", "user_id", "started_at"),
         Index("idx_game_sessions_user_activity", "user_id", "last_activity_at"),
         Index("idx_game_sessions_user_mode_status", "user_id", "session_mode", "status"),
         Index("idx_game_sessions_drill_state", "drill_state"),
+        Index(
+            "idx_game_sessions_user_history",
+            "user_id",
+            text("coalesce(ended_at, started_at) DESC"),
+            text("id DESC"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -635,7 +653,14 @@ class GameSession(Base):
     ended_at: Mapped[DateTime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(20), nullable=False)
     result: Mapped[str | None] = mapped_column(String(20))
-    engine_elo: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 'ghostreplay' for a game or drill played here, else where it was imported from.
+    # An import is a 'normal' session, so every reader includes it unless it filters on
+    # this (app.session_contracts.played_session_filter).
+    source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="ghostreplay", server_default="ghostreplay",
+    )
+    # NULL only for an import, whose opponent is described in imported_games.
+    engine_elo: Mapped[int | None] = mapped_column(Integer)
     blunder_recorded: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     is_rated: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     player_color: Mapped[str] = mapped_column(String(5), nullable=False, server_default="white")
@@ -773,6 +798,42 @@ class GameSession(Base):
     # reconcile boundary never covered.
     terminal_line_reconciled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
+    )
+
+
+class ImportedGame(Base):
+    """Where an imported session came from and who the opponent was.
+
+    One row per session whose ``source`` is not 'ghostreplay'. The unique key stops a
+    user importing the same game twice.
+    """
+
+    __tablename__ = "imported_games"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "source", "external_id", name="uq_imported_games_user_source_external"
+        ),
+    )
+
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("game_sessions.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id: Mapped[int] = mapped_column(BIGINT_SQLITE, nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    opponent_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    opponent_rating: Mapped[int | None] = mapped_column(Integer)
+    player_rating: Mapped[int | None] = mapped_column(Integer)
+    speed: Mapped[str] = mapped_column(String(16), nullable=False)
+    termination: Mapped[str] = mapped_column(String(32), nullable=False)
+    # The nearest book family before the import's target, for display in the blunder
+    # library only. Ghost selection reads blunders.opening_family, which stays exact.
+    target_opening_family: Mapped[str | None] = mapped_column(Text)
+    imported_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
 

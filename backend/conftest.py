@@ -145,7 +145,8 @@ def _create_test_schema(conn) -> None:
             ended_at TIMESTAMP,
             status VARCHAR(20) NOT NULL,
             result VARCHAR(20),
-            engine_elo INTEGER NOT NULL,
+            source VARCHAR(16) NOT NULL DEFAULT 'ghostreplay',
+            engine_elo INTEGER,
             blunder_recorded BOOLEAN NOT NULL DEFAULT 0,
             is_rated BOOLEAN NOT NULL DEFAULT 1,
             player_color VARCHAR(5) NOT NULL DEFAULT 'white',
@@ -219,6 +220,9 @@ def _create_test_schema(conn) -> None:
             CONSTRAINT ck_game_sessions_accepted_ply_requires_drill CHECK (drill_accepted_ply IS NULL OR session_mode = 'drill'),
             CONSTRAINT ck_game_sessions_drill_miss_loss_cp CHECK (drill_miss_loss_cp IS NULL OR (session_mode = 'drill' AND drill_miss_loss_cp >= 0)),
             CONSTRAINT ck_game_sessions_replay_line_requires_drill CHECK (drill_replay_line IS NULL OR session_mode = 'drill'),
+            CONSTRAINT ck_game_sessions_source CHECK (source IN ('ghostreplay','lichess')),
+            CONSTRAINT ck_game_sessions_played_requires_engine_elo CHECK (source <> 'ghostreplay' OR engine_elo IS NOT NULL),
+            CONSTRAINT ck_game_sessions_import_is_ended_normal CHECK (source = 'ghostreplay' OR (session_mode = 'normal' AND status = 'ended' AND ended_at IS NOT NULL)),
             CHECK (
                 session_mode = 'normal'
                 OR (
@@ -234,6 +238,24 @@ def _create_test_schema(conn) -> None:
                     AND rated_start_ply IS NULL
                 )
             )
+        )
+    """))
+    conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS imported_games (
+            session_id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            source VARCHAR(16) NOT NULL,
+            external_id VARCHAR(32) NOT NULL,
+            source_username VARCHAR(64) NOT NULL,
+            opponent_name VARCHAR(64) NOT NULL,
+            opponent_rating INTEGER,
+            player_rating INTEGER,
+            speed VARCHAR(16) NOT NULL,
+            termination VARCHAR(32) NOT NULL,
+            target_opening_family TEXT,
+            imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            CONSTRAINT uq_imported_games_user_source_external UNIQUE (user_id, source, external_id),
+            FOREIGN KEY (session_id) REFERENCES game_sessions(id) ON DELETE CASCADE
         )
     """))
     conn.execute(text("""

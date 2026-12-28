@@ -36,7 +36,8 @@ class HistoryGame(BaseModel):
     started_at: datetime
     ended_at: datetime | None
     result: str | None
-    engine_elo: int
+    # None for an imported game.
+    engine_elo: int | None
     player_color: str
     opening_name: str | None = None
     summary: GameSummary

@@ -118,7 +118,7 @@ function GameSelector({ games, selectedId, onChange }: GameSelectorProps) {
     return (
       <>
         <span className="custom-dropdown__result">
-          {parts.result} vs {parts.elo}
+          {parts.elo === null ? parts.result : `${parts.result} vs ${parts.elo}`}
         </span>
         <span className="custom-dropdown__opening">{parts.opening}</span>
         <span className="custom-dropdown__date">{parts.date}</span>

@@ -24,6 +24,7 @@ from app.models import (
     BlunderOpportunitySummary,
     BlunderReview,
     GameSession,
+    ImportedGame,
     OpponentDecision,
     OpponentTargetFact,
     OpportunityRetentionPolicy,
@@ -492,6 +493,16 @@ def test_purge_deletes_every_piece_of_a_frozen_users_training_state(
         started_at = datetime.now(timezone.utc) - timedelta(days=5)
         session, blunder = _seed(db, user_id=7010, started_at=started_at, targeted=True)
         session_id, blunder_id = session.id, blunder.id
+        imported = GameSession(
+            id=uuid.uuid4(), user_id=7010, source="lichess", started_at=started_at,
+            ended_at=started_at, status="ended", player_color="white",
+        )
+        db.add(imported)
+        db.flush()
+        db.add(ImportedGame(
+            session_id=imported.id, user_id=7010, source="lichess", external_id="abcd1234",
+            source_username="me", opponent_name="them", speed="blitz", termination="mate",
+        ))
         _freeze_by_prefix(db, user_id=7010, through=started_at)
         _policy(db, readiness=True, freeze_enabled=True, mutation_window_days=1)
         db.commit()
@@ -517,6 +528,9 @@ def test_purge_deletes_every_piece_of_a_frozen_users_training_state(
             # entire purge. Deleting it resets the user's Elo chain, which is
             # what deleting a whole training history means.
             ("rating_history", "user_id", 7010),
+            # Otherwise the unique key would stop the same games being imported again.
+            ("game_sessions", "user_id", 7010),
+            ("imported_games", "user_id", 7010),
         ):
             assert db.execute(
                 text(f"SELECT count(*) FROM {table} WHERE {column} = :v"), {"v": value}

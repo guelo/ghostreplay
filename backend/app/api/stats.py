@@ -24,7 +24,7 @@ from app.opening_cache import list_cached_opening_scores
 from app.rating import DEFAULT_RATING
 from app.rating_scores import latest_rating_order, scores_for_row
 from app.security import TokenPayload, get_current_user
-from app.session_contracts import normal_play_started_at_expr, visible_session_filter
+from app.session_contracts import normal_play_started_at_expr, played_session_filter
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
 
@@ -283,7 +283,7 @@ def _perfect_streak_summary(db: Session, user_id: int) -> StatsAchievementsSumma
         .filter(
             GameSession.user_id == user_id,
             SessionMove.color == GameSession.player_color,
-            visible_session_filter(),
+            played_session_filter(),
         )
         .order_by(
             GameSession.started_at.asc(),
@@ -341,7 +341,7 @@ def get_stats_summary(
     cutoff = None if window_days == 0 else now - timedelta(days=window_days)
     normal_started_at = normal_play_started_at_expr()
 
-    session_query = db.query(GameSession).filter(GameSession.user_id == user.user_id, visible_session_filter())
+    session_query = db.query(GameSession).filter(GameSession.user_id == user.user_id, played_session_filter())
     if cutoff is not None:
         session_query = session_query.filter(normal_started_at >= cutoff)
     sessions = session_query.all()

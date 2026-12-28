@@ -82,6 +82,20 @@ describe("GameSelector", () => {
     expect(within(screen.getByRole("option")).getByText("—")).toBeInTheDocument();
   });
 
+  it("leaves out the opponent level when there is none", async () => {
+    const user = userEvent.setup();
+    const games = [
+      makeGame({ session_id: "played" }),
+      makeGame({ session_id: "imported", engine_elo: null }),
+    ];
+    render(<GameSelector games={games} selectedId="played" onChange={() => {}} />);
+    await user.click(screen.getByRole("button"));
+
+    const [played, imported] = screen.getAllByRole("option");
+    expect(played).toHaveTextContent("vs 1500");
+    expect(imported).not.toHaveTextContent(/vs|null/);
+  });
+
   it("applies win/loss/draw color classes", async () => {
     const user = userEvent.setup();
     const games = [

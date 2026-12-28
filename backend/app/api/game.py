@@ -65,7 +65,12 @@ from app.rating import DEFAULT_RATING, RESULT_SCORES
 from app.rating_scores import compute_rating_tracks, latest_rating_order, rating_score, scores_for_row
 from app.security import TokenPayload, get_current_user
 from app.session_activity import records_session_activity
-from app.session_contracts import DRILL_SESSION_MODE, VISIBLE_DRILL_STATE, utcnow
+from app.session_contracts import (
+    DRILL_SESSION_MODE,
+    VISIBLE_DRILL_STATE,
+    ensure_played_session,
+    utcnow,
+)
 from app.srs_math import (
     OPPORTUNITY_POWER,
     calculate_opportunity_overdue,
@@ -1452,6 +1457,7 @@ def get_next_opponent_move(
 
     if session.user_id != user.user_id:
         raise HTTPException(status_code=403, detail="Not authorized to access this game")
+    ensure_played_session(session)
     # player_color and engine_elo are fixed at session creation. Copy them now so
     # the normal ghost/engine path never re-reads the row — a pre-root drill lock
     # (below) is released via rollback before that path runs, and these copies keep
