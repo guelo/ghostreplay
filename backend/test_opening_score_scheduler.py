@@ -1263,7 +1263,7 @@ def test_normal_debounced_run_is_not_forced():
 
 
 @pytest.mark.parametrize(
-    "result_factory", [_rebuilt, _cached, _no_evidence, None], ids=lambda f: str(f)
+    "result_factory", [_rebuilt, _cached, _no_evidence, None], ids=lambda f: getattr(f, "__name__", "None")
 )
 def test_run_context_is_reset_after_every_disposition_and_exception(result_factory):
     clock = _FakeClock()

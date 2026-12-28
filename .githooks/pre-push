@@ -18,9 +18,88 @@ done <<< "$git_local_env_vars"
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--throw-deprecation --unhandled-rejections=strict"
 export NODE_OPTIONS
 
+# One gate at a time per repository, linked worktrees included. Overlapping gates
+# starve each other of CPU and all take several times longer.
+#
+# The lock is a flock on a descriptor this shell keeps open, so the kernel
+# releases it however the hook ends and it can never go stale. Perl takes it
+# because macOS has no flock(1). run_gate closes the descriptor for its commands,
+# so a leaked child cannot keep holding the lock.
+hook_started=$(date +%s)
+waited=false
+gate_lock=$(git rev-parse --path-format=absolute --git-common-dir)/pre-push-gate.lock
+# In this checkout's own Git directory: a pass says nothing about other worktrees.
+pass_file=$(git rev-parse --absolute-git-dir)/pre-push-gate.pass
+
+lock_gate() {
+  LC_ALL=C perl -MErrno=EWOULDBLOCK -MFcntl=:flock -e '
+    open(my $lock, ">&=", 9) or exit 2;
+    flock($lock, $ARGV[0] eq "wait" ? LOCK_EX : LOCK_EX | LOCK_NB)
+      or exit($! == EWOULDBLOCK ? 1 : 2);
+  ' "$1"
+}
+
+lock_status=2
+if { exec 9>>"$gate_lock"; } 2>/dev/null; then
+  lock_status=0
+  lock_gate try || lock_status=$?
+  if ((lock_status == 1)); then
+    waited=true
+    printf 'Waiting for another pre-push gate: %s\n' "$(cat "$gate_lock")"
+    lock_status=0
+    lock_gate wait || lock_status=$?
+  fi
+fi
+if ((lock_status == 0)); then
+  printf 'pid %s in %s, started %s\n' "$$" "$repo_root" "$(date '+%H:%M:%S')" \
+    >"$gate_lock"
+else
+  printf 'Could not lock %s; running without waiting for other gates.\n' \
+    "$gate_lock" >&2
+fi
+
+# Identifies what the gate tests: HEAD plus every tracked and untracked file that
+# is not ignored. The temporary index and object directory leave the real ones alone.
+# Every step is chained: bash ignores `set -e` where the callers test the result, and
+# a fingerprint that missed a file could skip a gate that is needed.
+checkout_fingerprint() (
+  scratch=$(mktemp -d) || exit 1
+  trap 'rm -rf "$scratch"' EXIT
+  objects=$(git rev-parse --path-format=absolute --git-path objects) &&
+    head=$(git rev-parse HEAD) &&
+    mkdir "$scratch/objects" &&
+    cp "$(git rev-parse --git-path index)" "$scratch/index" &&
+    export GIT_INDEX_FILE="$scratch/index" \
+      GIT_OBJECT_DIRECTORY="$scratch/objects" \
+      GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" &&
+    git add -A >/dev/null 2>&1 &&
+    tree=$(git write-tree) &&
+    printf '%s %s\n' "$head" "$tree"
+)
+
+# Empty when it cannot be computed, for example because files are changing. An
+# empty fingerprint never matches, so the gate runs.
+fingerprint=$(checkout_fingerprint) || fingerprint=
+
+if [[ $waited == true && -n $fingerprint && -f $pass_file ]]; then
+  read -r passed_at passed_fingerprint <"$pass_file" || true
+  if ((passed_at >= hook_started)) && [[ $passed_fingerprint == "$fingerprint" ]]; then
+    printf 'The same commit and files passed the gate while this push waited; not repeating it.\n'
+    exit 0
+  fi
+fi
+
 overall_status=0
-output_dir=.test-results/pre-push
+output_root=.test-results/pre-push
+run_id=$(date +%Y%m%d-%H%M%S)-$$
+output_dir=$output_root/$run_id
 mkdir -p "$output_dir"
+ln -sfn "$run_id" "$output_root/latest"
+# Keep the logs of the 10 newest runs.
+printf '%s\n' "$output_root"/[0-9]*-[0-9]*-[0-9]*/ | sort -r | tail -n +11 |
+  while IFS= read -r old_run; do
+    rm -rf -- "$old_run"
+  done
 
 # A gate with reject_warnings=true fails when its output has a line matching
 # warning_pattern.
@@ -54,7 +133,7 @@ run_gate() {
 
   printf '\n==> %s\n' "$label"
   set +e
-  "$@" 2>&1 | tee -a "$output_file"
+  "$@" 2>&1 9>&- | tee -a "$output_file" 9>&-
   command_status=${PIPESTATUS[0]}
   set -e
 
@@ -164,13 +243,26 @@ else
   # minutes and requires its deliberately provisioned disposable database, and the Maia3
   # engine release test needs torch and the fetched weights. They are release validations,
   # not ordinary pre-push tests; the summary below names what did not run.
+  #
+  # Four workers: eight were barely faster. `loadfile` keeps each file in one worker,
+  # so expensive module fixtures are built once. PostgreSQL tests share one database
+  # and hold a lease on it, so a run that includes them stays serial.
+  parallel_args=()
+  if [[ -n ${GHOSTREPLAY_TEST_PG_URL:-}${GHOSTREPLAY_TEST_PG_MAINT_URL:-} ]]; then
+    printf '\nGHOSTREPLAY_TEST_PG_* is set: running backend tests serially.\n'
+  elif backend/.venv/bin/python -c 'import xdist' 2>/dev/null; then
+    parallel_args=(-n 4 --dist loadfile)
+  else
+    printf '\npytest-xdist is not installed: running backend tests serially. To install it:\n'
+    printf '  cd backend && .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-gate.txt -c requirements.production.constraints.txt\n'
+  fi
   run_gate \
     "Backend tests" \
     "Backend tests (warnings are errors; release-only benchmark deselected)" \
     "$output_dir/backend-tests.out" \
     false \
     backend/.venv/bin/python -W error -m pytest -c backend/pytest.ini backend \
-    -m "not release_seal"
+    -m "not release_seal" ${parallel_args[@]+"${parallel_args[@]}"}
 fi
 
 release_seal_command='backend/.venv/bin/python -m pytest -c backend/pytest.ini backend -m release_seal'
@@ -200,3 +292,9 @@ if ((overall_status != 0)); then
 fi
 
 printf '\nAll pre-push checks passed.\n'
+
+if [[ -n $fingerprint && $(checkout_fingerprint) == "$fingerprint" ]]; then
+  printf '%s %s\n' "$(date +%s)" "$fingerprint" >"$pass_file"
+else
+  printf 'Files changed while the gate ran, so a waiting push will run its own.\n'
+fi

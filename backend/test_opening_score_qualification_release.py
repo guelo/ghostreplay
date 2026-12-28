@@ -18,6 +18,7 @@ If a case here ever becomes ``@pg_gate``, add it to ``REQUIRED_PG_GATE_TESTS``
 
 from __future__ import annotations
 
+import copy
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -63,6 +64,49 @@ def _no_inherited_connection_environment(monkeypatch):
         }
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+_REAL_PAIRED_P95_RATIO = evaluator.paired_p95_ratio
+_PAIRED_P95_RATIOS: dict[str, dict] = {}
+
+
+def _cached_paired_p95_ratio(reference, selected, field, **options):
+    # Keyed on everything the real function reads from its arguments.
+    key = repr(
+        (
+            [record[field] for record in reference],
+            [record[field] for record in selected],
+            sorted(options.items()),
+        )
+    )
+    if key not in _PAIRED_P95_RATIOS:
+        _PAIRED_P95_RATIOS[key] = _REAL_PAIRED_P95_RATIO(
+            reference, selected, field, **options
+        )
+    return copy.deepcopy(_PAIRED_P95_RATIOS[key])
+
+
+@pytest.fixture(autouse=True)
+def _reuse_identical_bootstraps(monkeypatch):
+    """Run the seeded 4000-repetition bootstrap once per distinct input.
+
+    The cases here call it over 500 times on about ten inputs, because most of
+    them change something else in the same fabricated reports.
+    """
+    monkeypatch.setattr(evaluator, "paired_p95_ratio", _cached_paired_p95_ratio)
+
+
+def test_the_bootstrap_cache_returns_what_the_real_bootstrap_returns():
+    slow = [{"ms": float(i % 7 + 2)} for i in range(20)]
+    fast = [{"ms": float(i % 5 + 1)} for i in range(20)]
+    for reference, selected in ((slow, fast), (fast, slow)):
+        expected = _REAL_PAIRED_P95_RATIO(reference, selected, "ms", repetitions=50)
+        for _ in range(2):
+            result = _cached_paired_p95_ratio(
+                reference, selected, "ms", repetitions=50
+            )
+            assert result == expected
+            result.clear()  # must not reach the next caller
 
 
 # --------------------------------------------------------------------------

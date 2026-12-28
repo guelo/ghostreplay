@@ -1,5 +1,6 @@
 import gc
 import os
+import sqlite3
 import subprocess
 import threading
 import time
@@ -7,6 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from unittest.mock import patch
 
+import bcrypt
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import DateTime, create_engine, literal, text
@@ -66,6 +68,18 @@ engine = create_engine(
 )
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
+
+# Password hashes at the production cost take most of the auth tests' time. Use
+# bcrypt's minimum instead; test_auth_api.py checks the production cost with the
+# real function.
+production_gensalt = bcrypt.gensalt
+
+
+def _cheap_gensalt(rounds: int = 12, prefix: bytes = b"2b") -> bytes:
+    return production_gensalt(4, prefix)
+
+
+bcrypt.gensalt = _cheap_gensalt
 
 # Arithmetic tests deliberately relax the transaction budget, not production.
 LIMITS = FoldLimits(transaction_deadline=30, statement_timeout_ms=5000,
@@ -795,46 +809,34 @@ def _create_test_schema(conn) -> None:
     conn.commit()
 
 
-def _reset_test_schema(conn) -> None:
-    conn.execute(text("DROP TABLE IF EXISTS opponent_target_facts"))
-    # Before game_sessions / blunders: opponent_decisions references both.
-    conn.execute(text("DROP TABLE IF EXISTS opponent_decisions"))
-    conn.execute(text("DROP TABLE IF EXISTS opportunity_fold_batches"))
-    conn.execute(text("DROP TABLE IF EXISTS blunder_opportunity_summaries"))
-    conn.execute(text("DROP TABLE IF EXISTS user_opportunity_retention_state"))
-    conn.execute(text("DROP TABLE IF EXISTS opportunity_retention_policy"))
-    conn.execute(text("DROP TABLE IF EXISTS blunder_reviews"))
-    conn.execute(text("DROP TABLE IF EXISTS blunder_opportunity_events"))
-    conn.execute(text("DROP TABLE IF EXISTS opening_position_edges"))
-    conn.execute(text("DROP TABLE IF EXISTS opening_position_scores"))
-    conn.execute(text("DROP TABLE IF EXISTS user_opening_scores"))
-    # NB: dropping analysis_cache / position_analysis / analysis_cache_submission
-    # below also drops their evidence_epoch triggers (sqlite drops triggers with
-    # their table).
-    conn.execute(text("DROP TABLE IF EXISTS analysis_cache_submission"))
-    conn.execute(text("DROP TABLE IF EXISTS opening_score_batch_shared_scope"))
-    conn.execute(text("DROP TABLE IF EXISTS shared_evidence_scope_versions"))
-    conn.execute(text("DROP TABLE IF EXISTS shared_evidence_scope_invalidations"))
-    conn.execute(text("DROP TABLE IF EXISTS evidence_epoch"))
-    conn.execute(text("DROP TABLE IF EXISTS opening_score_cursors"))
-    for table in ("opening_current_roots", "opening_current_positions",
-                  "opening_current_edges", "opening_current_scope"):
-        conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
-    conn.execute(text("DROP TABLE IF EXISTS opening_score_batches"))
-    conn.execute(text("DROP TABLE IF EXISTS position_analysis_conflicts"))
-    conn.execute(text("DROP TABLE IF EXISTS position_analysis"))
-    conn.execute(text("DROP TABLE IF EXISTS analysis_cache"))
-    conn.execute(text("DROP TABLE IF EXISTS rating_history"))
-    conn.execute(text("DROP TABLE IF EXISTS session_upload_receipt"))
-    conn.execute(text("DROP TABLE IF EXISTS opening_session_replay_cache"))
-    conn.execute(text("DROP TABLE IF EXISTS session_moves"))
-    conn.execute(text("DROP TABLE IF EXISTS moves"))
-    conn.execute(text("DROP TABLE IF EXISTS blunders"))
-    conn.execute(text("DROP TABLE IF EXISTS positions"))
-    conn.execute(text("DROP TABLE IF EXISTS game_sessions"))
-    conn.execute(text("DROP TABLE IF EXISTS users"))
-    conn.commit()
-    _create_test_schema(conn)
+def _build_schema_template() -> sqlite3.Connection:
+    """An empty in-memory database holding the full test schema.
+
+    Running the schema DDL costs about 9 ms, too much to repeat for every test.
+    Copying this template takes well under 1 ms.
+    """
+    template_engine = create_engine(
+        SQLALCHEMY_TEST_DATABASE_URL,
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    with template_engine.connect() as conn:
+        _create_test_schema(conn)
+        return conn.connection.driver_connection
+
+
+_SCHEMA_TEMPLATE = _build_schema_template()
+
+
+def _restore_test_schema() -> None:
+    """Replace the shared database, data and any test-made tables included."""
+    with engine.connect() as conn:
+        shared = conn.connection.driver_connection
+        # backup() cannot write to a connection with an open transaction.
+        shared.rollback()
+        _SCHEMA_TEMPLATE.backup(shared)
+        # A connection setting, so the copy does not carry it.
+        shared.execute("PRAGMA foreign_keys=ON")
 
 
 def _override_get_db():
@@ -848,8 +850,7 @@ def _override_get_db():
 @pytest.fixture(autouse=True)
 def _db_override():
     app.dependency_overrides[get_db] = _override_get_db
-    with engine.connect() as conn:
-        _reset_test_schema(conn)
+    _restore_test_schema()
     yield
     app.dependency_overrides.clear()
 

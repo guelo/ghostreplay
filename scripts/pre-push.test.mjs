@@ -12,7 +12,9 @@ let env
 beforeEach(() => {
   scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pre-push-')))
   // The harness must be safe even when this test itself runs inside a Git hook.
-  env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
+  env = Object.fromEntries(Object.entries(process.env).filter(
+    ([key]) => !key.startsWith('GIT_') && !key.startsWith('GHOSTREPLAY_TEST_PG_'),
+  ))
   Object.assign(env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' })
 })
 
@@ -73,6 +75,7 @@ const { execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
 const args = process.argv.slice(2)
+if (args[0] === '-c') process.exit(0) // the hook checking for xdist
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
 const localVars = git(process.cwd(), 'rev-parse', '--local-env-vars').split('\\n')
 const leaked = localVars.filter(key => Object.hasOwn(process.env, key))
@@ -139,7 +142,8 @@ it.each([
     ['run', 'test:scripts:run', '--', '--no-color'],
     ['run', 'test:e2e:run'],
     ['-m', 'ruff', 'check', '--config', 'backend/ruff.toml', '--no-cache', 'backend'],
-    ['-W', 'error', '-m', 'pytest', '-c', 'backend/pytest.ini', 'backend', '-m', 'not release_seal'],
+    ['-W', 'error', '-m', 'pytest', '-c', 'backend/pytest.ini', 'backend', '-m', 'not release_seal',
+      '-n', '4', '--dist', 'loadfile'],
   ])
   for (const row of records) {
     expect(row.leaked).toEqual([])

@@ -155,7 +155,7 @@ GRANTED_TO_MULTIPV = (
 UNGRANTED_TO_MULTIPV = (Capability.DRILL_GRADE, Capability.TREE_EVAL)
 
 
-@pytest.mark.parametrize("capability", list(ALL_CAPABILITIES))
+@pytest.mark.parametrize("capability", sorted(ALL_CAPABILITIES, key=str))
 @pytest.mark.parametrize("viewer", [None, VIEWER])
 def test_canonical_rows_trust_every_capability_for_every_viewer(capability, viewer):
     """Canonical parity: an authoritative row keeps (True, satisfied, trusted) for
@@ -208,7 +208,7 @@ def test_identity_mismatched_browser_row_is_untrusted():
     ],
 )
 @pytest.mark.parametrize(
-    "capability", [c for c in ALL_CAPABILITIES if c is not Capability.DISPLAY_OVERLAY]
+    "capability", sorted(ALL_CAPABILITIES - {Capability.DISPLAY_OVERLAY}, key=str)
 )
 def test_excluded_profiles_gain_nothing(profile_id, capability):
     """Retired v1, browser-game v1/v2, JeffML and legacy rows stay excluded from

@@ -96,8 +96,19 @@ gives the command).
 ```bash
 cd backend
 source .venv/bin/activate
-pytest
+pytest                          # one process
+pytest -n 4 --dist loadfile     # four, as the pre-push gate runs it
 ```
+
+Parallel runs need `pytest-xdist`, from `requirements-gate.txt`; without it the
+pre-push gate runs the tests in one process:
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt -r requirements-gate.txt -c requirements.production.constraints.txt
+```
+
+Parallel workers must all collect the same tests in the same order. Do not
+parametrize over an unsorted set or put an object's `repr` in a test ID.
 
 ### PostgreSQL gate
 

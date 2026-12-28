@@ -6,7 +6,8 @@ Run with: pytest test_auth_api.py -v
 import pytest
 
 from app.models import User
-from app.security import decode_access_token
+from app.security import decode_access_token, hash_password
+from conftest import production_gensalt
 
 
 def test_register_success(client):
@@ -66,6 +67,13 @@ def test_register_password_is_hashed(client, db_session):
     assert user is not None
     assert user.password_hash != "password123"
     assert user.password_hash.startswith("$2b$")  # bcrypt prefix
+
+
+def test_production_password_hash_cost(monkeypatch):
+    """conftest makes hashing cheap for every other test."""
+    monkeypatch.setattr("app.security.bcrypt.gensalt", production_gensalt)
+
+    assert hash_password("password123").startswith("$2b$12$")
 
 
 def test_register_duplicate_username(client):
