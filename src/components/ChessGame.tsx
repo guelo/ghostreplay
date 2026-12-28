@@ -51,6 +51,7 @@ import {
   buildBlunderAlert,
   deriveBlunderArrows,
   deriveLastMoveSquares,
+  sanForUciMove,
   shouldRestoreLiveTerminalBoard,
   type BlunderAlert,
   type DrillFailInfo,
@@ -65,6 +66,7 @@ import {
 import { hasReviewTargetAtFen } from "./chess-game/domain/reviewState";
 import type { OpponentPresentation } from "./chess-game/domain/opponentPresentation";
 import {
+  deriveDrillCorrectionAnnouncement,
   deriveDrillStopAnnouncement,
   deriveEndGameAnnouncement,
   deriveGameStatusBadge,
@@ -72,6 +74,7 @@ import {
   drillStopEngineMessage,
 } from "./chess-game/domain/status";
 import type {
+  DrillStopCorrection,
   DrillTerminalReason,
   GameResult,
 } from "./chess-game/domain/status";
@@ -356,8 +359,10 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       announcement: deriveEndGameAnnouncement(result),
     });
   }, []);
-  // Same card, same single slot, for a drill that stopped on a bad/off-route
-  // move (g-kfc6w). A genuine game end and a drill stop are mutually exclusive
+  // Same card, same single slot, for a drill whose bad/off-route move also ended
+  // the game (g-kfc6w). Every other stop rewinds the board and goes through
+  // presentDrillCorrection, because the card would cover its arrows (g-pas3x). A
+  // genuine game end and a drill stop are mutually exclusive
   // by construction — a drill-failing move that also ends the game records no
   // gameResult — so one slot keeps "only one card over the board" true by type.
   const triggerDrillStopFanfare = useCallback(
@@ -369,7 +374,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       // centipawn limit. Drop the card rather than queue it: hiding it via the
       // render gate would only defer it, because the fanfare restarts whenever
       // its trigger id goes null -> id, and it would then land seconds after
-      // the stop with the arrows and the panel banner already on screen.
+      // the stop with the panel banner already on screen.
       if (srsFailActiveRef.current) return;
       endGameFanfareNonceRef.current += 1;
       setEndGameFanfare({ id: endGameFanfareNonceRef.current, announcement });
@@ -380,6 +385,49 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     setEndGameFanfare((prev) => (prev?.id === id ? null : prev));
   }, []);
   const [drillFailInfo, setDrillFailInfo] = useState<DrillFailInfo | null>(null);
+  // The same correction as banner text. Separate from drillFailInfo because the
+  // banner outlives the arrows: history navigation clears drillFailInfo, while
+  // this lasts until the drill is no longer stopped (g-pas3x).
+  const [drillCorrection, setDrillCorrection] =
+    useState<DrillStopCorrection | null>(null);
+  const drillCorrectionNonceRef = useRef(0);
+  // Rewind a stopped drill to the position before the failed move and show what
+  // should have been played. Callers handle a finished game first: a final
+  // position stays on the board and gets the fanfare instead.
+  const presentDrillCorrection = useCallback(
+    (
+      reason: DrillTerminalReason,
+      result: Extract<PlayerMoveApplyResult, { applied: true }>,
+      playedMoveUci: string,
+      suggestionUcis: string[],
+      correctionFen: string,
+    ) => {
+      setDrillFailInfo({
+        playedMoveUci,
+        suggestionUcis,
+        correctionFen,
+        moveIndex: result.moveIndex,
+      });
+      if (reason === "accuracy" || reason === "off_route") {
+        drillCorrectionNonceRef.current += 1;
+        setDrillCorrection({
+          id: drillCorrectionNonceRef.current,
+          reason,
+          playedSan: sanForUciMove(result.fenBefore, playedMoveUci),
+          suggestionSans: suggestionUcis.map((uci) =>
+            sanForUciMove(result.fenBefore, uci),
+          ),
+        });
+      } else {
+        setDrillCorrection(null);
+      }
+      // Nothing may cover the arrows. The game is not over here, so this cannot
+      // drop a genuine game-end card.
+      setEndGameFanfare(null);
+      setViewIndex(result.moveIndex - 1);
+    },
+    [setViewIndex],
+  );
   const [showPostGamePrompt, setShowPostGamePrompt] = useState(false);
   const [analysisMapSnapshot, setAnalysisMapSnapshot] = useState(
     () => analysisStore.getState().analysisMap,
@@ -1202,23 +1250,22 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
           useGameStore.getState().clearOpeningDelta();
           drillFailedMoveIndexRef.current = result.moveIndex;
           setEngineMessage(drillStopEngineMessage(reason));
-          // Announce the stop over the board BEFORE the terminal-board guard: a
-          // drill-failing move that also mates records no gameResult, so there
-          // is no game-end fanfare to defer to and this is the stop that is
-          // hardest to spot (no rewind, no correction arrows).
-          triggerDrillStopFanfare(reason);
           // Preserve the durable drill failure, but do not briefly replace an
           // already-terminal board with its automatic correction presentation.
+          // A drill-failing move that also mates records no gameResult, so there
+          // is no game-end fanfare to defer to; with no rewind and no arrows it
+          // is the stop that is hardest to spot, so it gets the card.
           if (chess.isGameOver()) {
+            triggerDrillStopFanfare(reason);
             return false;
           }
-          setDrillFailInfo({
-            playedMoveUci: route.failure?.played_move_uci ?? result.moveUci,
-            suggestionUcis: route.suggestions.map((suggestion) => suggestion.uci),
-            correctionFen: route.failure?.correction_fen ?? result.fenBefore,
-            moveIndex: result.moveIndex,
-          });
-          setViewIndex(result.moveIndex - 1);
+          presentDrillCorrection(
+            reason,
+            result,
+            route.failure?.played_move_uci ?? result.moveUci,
+            route.suggestions.map((suggestion) => suggestion.uci),
+            route.failure?.correction_fen ?? result.fenBefore,
+          );
           return false;
         }
         if (route.status === "root_reached") {
@@ -1262,8 +1309,8 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     },
     [
       chess,
+      presentDrillCorrection,
       setEngineMessage,
-      setViewIndex,
       stopExpiredDrill,
       triggerDrillStopFanfare,
     ],
@@ -1743,30 +1790,29 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       drillFailedMoveIndexRef.current = result.moveIndex;
       setEngineMessage(drillStopEngineMessage("accuracy"));
       setDrillRecovery(null);
-      // Before the terminal-board guard, for the same reason as the route-check
-      // path above: a mating accuracy failure records no gameResult.
-      triggerDrillStopFanfare("accuracy");
       // Preserve the durable accuracy failure without briefly replacing an
-      // already-terminal board with its automatic correction presentation.
+      // already-terminal board with its automatic correction presentation. It
+      // gets the card for the same reason as the route-check path above.
       if (chess.isGameOver()) {
+        triggerDrillStopFanfare("accuracy");
         return;
       }
-      setDrillFailInfo({
-        playedMoveUci: result.moveUci,
+      presentDrillCorrection(
+        "accuracy",
+        result,
+        result.moveUci,
         // Trusted position best move (or honest worker best move) — never the
         // played move masquerading as best; null yields no suggestion.
-        suggestionUcis: bestMove ? [bestMove] : [],
-        correctionFen: result.fenBefore,
-        moveIndex: result.moveIndex,
-      });
-      setViewIndex(result.moveIndex - 1);
+        bestMove ? [bestMove] : [],
+        result.fenBefore,
+      );
     },
     [
       chess,
       isPostRootMoveStillCurrent,
+      presentDrillCorrection,
       uploadFullMoveHistoryBeforeEnd,
       setEngineMessage,
-      setViewIndex,
       triggerDrillStopFanfare,
     ],
   );
@@ -2163,6 +2209,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     }
     if (drillFailInfo) {
       setDrillFailInfo(null);
+      setDrillCorrection(null);
     }
   }, [
     blunderAlert,
@@ -2675,9 +2722,11 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   // entire drill stop, so the effect above never re-runs for one and cannot
   // clear it. Clear on the falling edge of isStoppedDrill instead — i.e. when
   // the next drill starts. The outcome check keeps a genuine game-end trigger
-  // (which can coexist with isStoppedDrill flipping false) intact.
+  // (which can coexist with isStoppedDrill flipping false) intact. The banner's
+  // correction belongs to the same stop and ends with it.
   useEffect(() => {
     if (!isStoppedDrill) {
+      setDrillCorrection(null);
       setEndGameFanfare((prev) =>
         prev?.announcement.outcome === "drill-stop" ? null : prev,
       );
@@ -2714,6 +2763,13 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   return (
     <AnalysisStoreProvider value={analysisStore}>
       <section className="chess-section" ref={sectionRef}>
+        {/* Always mounted: a live region has to exist before its text changes to
+            be announced, and the stop panel mounts only at the stop. */}
+        <div className="sr-only" role="status">
+          {drillCorrection
+            ? deriveDrillCorrectionAnnouncement(drillCorrection)
+            : ""}
+        </div>
         <div
           className={`chess-layout${hasBelowBoardContent ? ' has-graph' : ''}${hasPostGameBanner ? ' has-banner' : ''}`}
         >
@@ -2844,6 +2900,11 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                     : null
                 }
                 onEndGameFanfareDone={handleEndGameFanfareDone}
+                // Navigating away nulls drillFailInfo, which ends the pulse with
+                // the arrows and cannot replay it.
+                correctionPulseId={
+                  drillFailInfo && drillCorrection ? drillCorrection.id : null
+                }
               />
             </div>
           </div>
@@ -2907,6 +2968,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
               isReviewedDrillReturn) && (
               <DrillStopActions
                 terminalReason={drillTerminalReason}
+                correction={drillCorrection}
                 onAnotherDrill={handleStoppedDrillAgain}
                 onAnotherDrillSettings={handleAgainSettings}
                 drillAgainPending={isDrillDeltaPending}
@@ -2964,6 +3026,8 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
               isRevertDisabled={
                 moveHistory.length === 0 ||
                 chess.isGameOver() ||
+                // A stopped drill is over, and the banner still names the move.
+                isStoppedDrill ||
                 (!isRated &&
                   !isPracticeContinuation &&
                   !canTransitionMoveLine)

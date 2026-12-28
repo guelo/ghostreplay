@@ -144,6 +144,38 @@ describe("DrillStopActions", () => {
     },
   );
 
+  const correction = {
+    id: 1,
+    reason: "accuracy" as const,
+    playedSan: "a3",
+    suggestionSans: ["Nf3"],
+  };
+  const moveLines = (container: HTMLElement) =>
+    [...container.querySelectorAll(".drill-stop-banner__move")].map(
+      (line) => line.textContent,
+    );
+
+  it("shows the correction's moves in place of the detail sentence", () => {
+    const { container } = render(
+      <DrillStopActions {...baseProps} correction={correction} />,
+    );
+
+    expect(screen.getByText("Bad move")).toBeInTheDocument();
+    expect(moveLines(container)).toEqual(["You played a3", "Better move Nf3"]);
+    expect(container.querySelector(".drill-stop-banner__detail")).toBeNull();
+  });
+
+  it("omits the suggestion line when the correction has none", () => {
+    const { container } = render(
+      <DrillStopActions
+        {...baseProps}
+        correction={{ ...correction, suggestionSans: [] }}
+      />,
+    );
+
+    expect(moveLines(container)).toEqual(["You played a3"]);
+  });
+
   it("keeps the region accessible name the e2e locator depends on", () => {
     render(<DrillStopActions {...baseProps} />);
     expect(

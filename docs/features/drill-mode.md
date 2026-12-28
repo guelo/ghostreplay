@@ -125,11 +125,17 @@ move. A natural game end from either active or root-reached state is also a term
 outcome. The terminal reason records how a failure occurred and is not a substitute for the
 session outcome.
 
-A drill that stops on a bad or off-route move announces itself over the board with the
-same brief, skippable fanfare a finished game uses, then clears to reveal the correction
-arrows; the stop panel keeps an icon-led banner naming the reason for as long as the drill
-stays stopped. A drill-failing move that also ends the game still gets the card, because
-that path records no game result and so never reaches the game-end fanfare.
+A drill that stops on a bad or off-route move rewinds the board and immediately shows the
+played move as a red arrow and the better or route moves as green ones. The board's edge
+and the green arrows pulse briefly, unless the player prefers reduced motion. The stop
+panel's icon-led banner names the reason and gives the same moves in chess notation, and
+screen readers get one announcement. The arrows clear when the player navigates; the
+banner stays for as long as the drill stays stopped.
+
+A drill-failing move that also ends the game keeps the final position on the board, with
+no arrows. It gets the same brief, skippable fanfare a finished game uses, because that
+path records no game result and so never reaches the game-end fanfare. Its banner explains
+the reason in a sentence instead of listing moves.
 
 Stopped drills remain unrated and outside normal game history. The former
 "Continue as normal game" action and its API endpoint have been removed. Historical

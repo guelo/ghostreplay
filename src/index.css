@@ -21,12 +21,14 @@
     /* Semantic Base */
     --color-green-500: #38ad71;
     --color-green-600: #16a34a;
+    --color-green-800: #166534;
     --color-yellow-500: #e2cf35;
     --color-yellow-600: #ca8a04;
     --color-orange-500: #f97316;
     --color-red-500: #ef301d;
     --color-red-400: #f87171;
     --color-red-600: #dc2626;
+    --color-red-700: #b91c1c;
     --color-sky-500: #0ea5e9;
     --color-sky-600: #0284c7;
 

@@ -621,6 +621,12 @@ describe("ChessGame start flow", () => {
   });
 });
 
+/** The move lines of the drill-stop banner, in order. */
+const drillCorrectionMoves = () =>
+  [...document.querySelectorAll(".drill-stop-banner__move")].map(
+    (line) => line.textContent,
+  );
+
 describe("ChessGame characterization safeguards", () => {
   beforeEach(() => {
     window.HTMLElement.prototype.scrollIntoView = vi.fn();
@@ -635,6 +641,15 @@ describe("ChessGame characterization safeguards", () => {
     // store's drillState is its own lifecycle sentinel and must still land on
     // "abandoned" — that mapping is what these tests exercise.
     abandonDrillMock.mockResolvedValue({ drill_state: "failed" });
+    // An accuracy stop reads this response before it presents anything, so every
+    // test needs one of its own rather than whatever an earlier test left behind.
+    failDrillMock.mockReset();
+    failDrillMock.mockResolvedValue({
+      session_id: "session-characterization",
+      drill_state: "failed",
+      terminal_reason: "accuracy",
+      opening_score_changes: null,
+    });
     mockCoordinator.clearSession.mockClear();
     useDrillAnalysisStore.getState().clear();
     startDrillMock.mockReset();
@@ -1664,34 +1679,64 @@ describe("ChessGame characterization safeguards", () => {
     expect(uploadSessionMovesMock.mock.calls[0][2]).toEqual(
       expect.objectContaining({ recomputeOpportunity: true }),
     );
-    // g-kfc6w: the stop announces itself over the board with the same card a
-    // finished game uses — a stopped drill has no ended scrim of its own.
-    const fanfare = document.querySelector(".end-game-fanfare--drill-stop");
-    expect(fanfare).not.toBeNull();
-    expect(
-      fanfare?.querySelector(".end-game-fanfare__headline")?.textContent,
-    ).toBe("Bad move");
-    expect(document.querySelector(".chessboard-ended-scrim")).toBeNull();
-
-    // The next drill drops the card. showEndedScrim is false throughout this
-    // test (asserted just above), so the pre-existing game-end clear never
-    // re-runs here and this is the drill-stop clear doing the work.
-    act(() => {
-      useGameStore.setState({ drillState: "root_reached" });
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    // g-pas3x: the arrows are up at once with nothing over them, and the banner
+    // gives the same two moves in chess notation.
     expect(document.querySelector(".end-game-fanfare")).toBeNull();
+    expect(screen.getByTestId("chessboard")).toHaveAttribute(
+      "data-arrow-count",
+      "2",
+    );
+    expect(drillCorrectionMoves()).toEqual(["You played e4", "Better move d4"]);
+    expect(
+      screen.getAllByText("Bad move. You played e4. Better move d4."),
+    ).toHaveLength(1);
   });
 
-  it("drops the drill-stop card when the repeated-mistake spotlight takes over", async () => {
+  it("omits the suggestion when an accuracy stop has no trusted best move", async () => {
+    useGameStore.setState({
+      sessionId: "session-no-best-move",
+      isGameActive: true,
+      playerColor: "white",
+      boardOrientation: "white",
+      drillStrictnessCp: 25,
+      liveFen: STARTING_FEN,
+    });
+    render(<ChessGame />);
+    act(() => {
+      useGameStore.setState({
+        drillOpeningKey: "target-fen",
+        drillState: "root_reached",
+        drillStrictnessCp: 25,
+      });
+    });
+    mockCoordinator.waitForDrillGrade.mockResolvedValueOnce({
+      grade: "fail",
+      bestMove: null,
+      source: "position",
+    });
+
+    await act(async () => {
+      capturedPieceDrop?.({ sourceSquare: "e2", targetSquare: "e4" });
+    });
+
+    await waitFor(() => {
+      expect(useGameStore.getState().drillState).toBe("failed");
+    });
+    expect(screen.getByTestId("chessboard")).toHaveAttribute(
+      "data-arrow-count",
+      "1",
+    );
+    expect(drillCorrectionMoves()).toEqual(["You played e4"]);
+    expect(screen.getByText("Bad move. You played e4.")).toBeInTheDocument();
+  });
+
+  it("shows the correction alongside the repeated-mistake spotlight, with no card", async () => {
     // Reachable by construction: post-root drill opponent moves fall through to
     // the generic ghost-first path, so they can target a due blunder — and a
     // re-committed blunder is exactly the move most likely to also bust the
-    // centipawn limit. The spotlight owns the screen (a fixed, clip-path scrim
-    // that leaves the board bright), so the card must be dropped, not deferred:
-    // a hidden-then-restored trigger replays the full 2.85s window.
+    // centipawn limit. The spotlight's scrim leaves the board bright, so the
+    // correction arrows stay readable under it and no card may cover them, now or
+    // once the spotlight finishes.
     useGameStore.setState({
       sessionId: "session-srs-drill-stop",
       isGameActive: true,
@@ -1789,8 +1834,7 @@ describe("ChessGame characterization safeguards", () => {
       expect(useGameStore.getState().drillState).toBe("failed");
     });
 
-    // The spotlight is up and no card competes with it — not now, and not once
-    // the spotlight finishes either.
+    expect(drillCorrectionMoves()).toEqual(["You played Na3", "Better move Nf3"]);
     expect(document.querySelector(".end-game-fanfare")).toBeNull();
     await act(async () => {
       fireEvent.click(document.querySelector(".srs-fail-scrim") as HTMLElement);
@@ -1857,6 +1901,15 @@ describe("ChessGame characterization safeguards", () => {
     );
     expect(chessboardMountCount).toBe(mountCountBeforeMove);
     expect(useGameStore.getState().drillTerminalReason).toBe("accuracy");
+    // No arrows to protect on a final position, so this stop keeps the card, and
+    // the card's own status is the only announcement.
+    expect(
+      document.querySelector(
+        ".end-game-fanfare--drill-stop .end-game-fanfare__headline",
+      )?.textContent,
+    ).toBe("Bad move");
+    expect(drillCorrectionMoves()).toEqual([]);
+    expect(screen.queryByText(/^Bad move\. You played/)).toBeNull();
   });
 
   it("disables takeback when an active unrated drill stops after accuracy failure", async () => {
@@ -2189,6 +2242,13 @@ describe("ChessGame characterization safeguards", () => {
     expect(useGameStore.getState().drillState).not.toBe("failed");
   });
 
+  /** The move list's button for a move; the stop banner can show the same SAN. */
+  const moveListButton = (san: string): HTMLElement =>
+    screen
+      .getAllByText(san)
+      .map((element) => element.closest("button"))
+      .find((button) => button !== null) as HTMLElement;
+
   const driveOffRouteFail = async () => {
     await startGameAsWhite();
     act(() => {
@@ -2218,19 +2278,55 @@ describe("ChessGame characterization safeguards", () => {
     });
   };
 
-  it("announces a pre-root off-route stop over the board", async () => {
+  it("shows the route correction for a pre-root off-route stop, with no card", async () => {
     await driveOffRouteFail();
 
-    // g-kfc6w: the card headline is the short verdict; the panel banner carries
-    // the longer explanation, so neither string renders twice.
-    const fanfare = document.querySelector(".end-game-fanfare--drill-stop");
-    expect(fanfare).not.toBeNull();
+    expect(document.querySelector(".end-game-fanfare")).toBeNull();
+    expect(drillCorrectionMoves()).toEqual(["You played e4", "Route move d4"]);
     expect(
-      fanfare?.querySelector(".end-game-fanfare__headline")?.textContent,
-    ).toBe("Off route");
-    expect(
-      screen.getByText("That's not how you get to the opening"),
+      screen.getByText("Off route. You played e4. Route move d4."),
     ).toBeInTheDocument();
+  });
+
+  it("disables takeback after an off-route stop", async () => {
+    vi.mocked(mockCoordinator.stopSessionUploads).mockClear();
+    await driveOffRouteFail();
+
+    // Unlike an accuracy stop, nothing stopped the uploads here, so the move line
+    // could still transition: only the stopped drill itself disables the button.
+    expect(mockCoordinator.stopSessionUploads).not.toHaveBeenCalled();
+    expect(mockCoordinator.canTransitionMoveLine()).toBe(true);
+    expect(screen.getByTitle("Revert last move")).toBeDisabled();
+  });
+
+  it("keeps the correction in the banner after navigation clears the arrows and pulses", async () => {
+    await driveOffRouteFail();
+    const pulses = () =>
+      document.querySelectorAll(
+        ".drill-stop-perimeter, .chessboard-square-measure--correction",
+      ).length;
+    expect(pulses()).toBe(2);
+
+    await act(async () => {
+      fireEvent.click(moveListButton("e4"));
+    });
+
+    expect(pulses()).toBe(0);
+    expect(screen.getByTestId("chessboard")).toHaveAttribute(
+      "data-arrow-count",
+      "0",
+    );
+    expect(drillCorrectionMoves()).toEqual(["You played e4", "Route move d4"]);
+    expect(
+      screen.getByText("Off route. You played e4. Route move d4."),
+    ).toBeInTheDocument();
+
+    // Returning to the corrected position does not replay them.
+    await act(async () => {
+      fireEvent.click(screen.getByTitle("Go to starting position"));
+    });
+    expect(useGameStore.getState().viewIndex).toBe(-1);
+    expect(pulses()).toBe(0);
   });
 
   it("replaces drill correction arrows when navigating to an analyzed blunder", async () => {
@@ -2275,7 +2371,7 @@ describe("ChessGame characterization safeguards", () => {
     });
 
     await act(async () => {
-      fireEvent.click(screen.getByText("e4").closest("button") as HTMLElement);
+      fireEvent.click(moveListButton("e4"));
       await Promise.resolve();
     });
 
@@ -2343,6 +2439,18 @@ describe("ChessGame characterization safeguards", () => {
     expect(
       fanfare?.querySelector(".end-game-fanfare__headline")?.textContent,
     ).toBe("Off route");
+    expect(document.querySelector(".chessboard-ended-scrim")).toBeNull();
+
+    // The next drill drops the card. showEndedScrim is false throughout this
+    // test (asserted just above), so the pre-existing game-end clear never
+    // re-runs here and this is the drill-stop clear doing the work.
+    act(() => {
+      useGameStore.setState({ drillState: "root_reached" });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.querySelector(".end-game-fanfare")).toBeNull();
   });
 
   it("keeps a stalemate visible when automatic blunder analysis lands late", async () => {
@@ -3303,10 +3411,7 @@ describe("ChessGame characterization safeguards", () => {
       }),
     );
 
-    // The off-route stop put its card over the board (g-kfc6w).
-    expect(
-      document.querySelector(".end-game-fanfare--drill-stop"),
-    ).not.toBeNull();
+    expect(drillCorrectionMoves()).toEqual(["You played e4", "Route move d4"]);
 
     const again = await screen.findByRole("button", { name: /^again$/i });
     await act(async () => {
@@ -3320,12 +3425,13 @@ describe("ChessGame characterization safeguards", () => {
       expect(useGameStore.getState().drillStrictnessCp).toBe(25);
     });
 
-    // ...and the restarted drill starts clean: the card is dropped on the
-    // falling edge of the stop, so it cannot replay over the new drill.
+    // ...and the restarted drill starts clean: the correction is dropped on the
+    // falling edge of the stop.
     await act(async () => {
       await Promise.resolve();
     });
-    expect(document.querySelector(".end-game-fanfare")).toBeNull();
+    expect(drillCorrectionMoves()).toEqual([]);
+    expect(screen.queryByText(/You played e4\./)).toBeNull();
 
     // A post-root move whose eval loss (delta 30) exceeds the 25cp threshold
     // must still fail the restarted drill.

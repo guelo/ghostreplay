@@ -85,8 +85,9 @@ export type DrillTerminalReason =
  * moves-column banner (`headline` + `detail`), and `engineMessage` (`detail`).
  *
  * `reason` and `detail` are deliberately different strings for the same stop:
- * the fanfare and the banner are on screen at the same time, so sharing a
- * string would make every getByText for it ambiguous.
+ * when the stopping move also ends the game, the fanfare and the banner are on
+ * screen at the same time, so sharing a string would make every getByText for
+ * it ambiguous.
  */
 const DRILL_STOP_COPY = {
   accuracy: {
@@ -133,7 +134,7 @@ export const deriveDrillStopAnnouncement = (
 
 /**
  * Persistent stop-panel banner copy. Always returns something — the panel is
- * the durable record of the stop once the fanfare has cleared.
+ * the durable record of the stop.
  */
 export const deriveDrillStopBanner = (
   reason: DrillTerminalReason,
@@ -147,6 +148,59 @@ export const deriveDrillStopBanner = (
   }
   const copy = DRILL_STOP_COPY[reason];
   return { variant: "fail", headline: copy.headline, detail: copy.detail };
+};
+
+/**
+ * What a stopped drill rewound the board to show: the move that stopped it and
+ * the moves that would have kept it going, in chess notation. Only exists when
+ * the board rewinds — a stop on a final position has no correction (g-pas3x).
+ */
+export type DrillStopCorrection = {
+  /** Unique per stop; a new id starts the board pulses. */
+  id: number;
+  reason: "accuracy" | "off_route";
+  playedSan: string;
+  suggestionSans: string[];
+};
+
+export type DrillCorrectionLine = { label: string; moves: string };
+
+/** Banner lines for a correction. `suggestion` is null when none is known. */
+export const deriveDrillCorrectionLines = ({
+  reason,
+  playedSan,
+  suggestionSans,
+}: DrillStopCorrection): {
+  played: DrillCorrectionLine;
+  suggestion: DrillCorrectionLine | null;
+} => {
+  const suggestionLabel =
+    reason === "accuracy"
+      ? "Better move"
+      : suggestionSans.length === 1
+        ? "Route move"
+        : "Route moves";
+  return {
+    played: { label: "You played", moves: playedSan },
+    suggestion:
+      suggestionSans.length > 0
+        ? { label: suggestionLabel, moves: suggestionSans.join(", ") }
+        : null,
+  };
+};
+
+/** The same stop and moves as one screen-reader announcement. */
+export const deriveDrillCorrectionAnnouncement = (
+  correction: DrillStopCorrection,
+): string => {
+  const { played, suggestion } = deriveDrillCorrectionLines(correction);
+  return [
+    DRILL_STOP_COPY[correction.reason].headline,
+    `${played.label} ${played.moves}`,
+    ...(suggestion ? [`${suggestion.label} ${suggestion.moves}`] : []),
+  ]
+    .map((sentence) => `${sentence}.`)
+    .join(" ");
 };
 
 /**

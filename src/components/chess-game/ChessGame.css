@@ -1008,10 +1008,13 @@
 }
 
 /* Bordered, tinted chip — the .game-status-badge--other recipe, so the reason
-   for the stop stays unmistakable after the board fanfare clears. Fluid: the
+   for the stop stays unmistakable while the drill is stopped. Fluid: the
    moves column floors at 180px in the two-column band. */
 
 .drill-stop-banner {
+    /* Paint above the board's drop shadow, which reaches this far down on phones
+       and would darken the tint behind the text. */
+    position: relative;
     max-width: 100%;
     padding: 0.5rem 0.65rem;
     border: 1px solid;
@@ -1023,7 +1026,10 @@
 .drill-stop-banner--fail {
     border-color: var(--status-other-border);
     border-left-color: var(--status-other);
-    background: var(--status-other-bg);
+    /* --status-other-bg, but opaque: on phones the section behind the banner is
+       transparent and the see-through tint lands on the grey page, which takes
+       the text below 4.5:1. */
+    background: color-mix(in srgb, var(--status-other) 15%, var(--card-bg));
 }
 
 .drill-stop-banner--neutral {
@@ -1063,6 +1069,24 @@
     font-size: 0.8rem;
     color: var(--text-secondary);
     overflow-wrap: anywhere;
+}
+
+/* The correction in chess notation (g-pas3x). Red and green match the board's
+   arrows but are darker, to clear 4.5:1 on the tint; the labels carry the
+   meaning without the colour. */
+
+.drill-stop-banner__move {
+    margin: 0.15rem 0 0;
+    font-size: 0.9rem;
+    overflow-wrap: anywhere;
+}
+
+.drill-stop-banner__move--played {
+    color: var(--color-red-700);
+}
+
+.drill-stop-banner__move--better {
+    color: var(--color-green-800);
 }
 
 .drill-stop-error {
@@ -1252,6 +1276,63 @@
     }
     75% {
         transform: translateX(-2px);
+    }
+}
+
+/* Drill stop (g-pas3x): one amber pulse around the board, then two beats on the
+   green arrows. BoardStage mounts both for DRILL_CORRECTION_PULSE_MS. The ring
+   is box-shadow only, so it can neither resize the board nor cover a square, and
+   it is wider and darker than the reviewing ring that stays on afterwards. */
+
+.drill-stop-perimeter {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    pointer-events: none;
+    opacity: 0;
+    box-shadow:
+        0 0 0 6px var(--status-other),
+        0 0 28px 6px var(--status-other);
+    animation: drill-stop-perimeter-pulse 900ms ease-in-out;
+}
+
+/* The board touches both screen edges here, which clips an outer ring at the
+   sides, so repeat it thinly inside. */
+
+@media (max-width: 659px) {
+    .drill-stop-perimeter {
+        box-shadow:
+            0 0 0 6px var(--status-other),
+            0 0 28px 6px var(--status-other),
+            inset 0 0 0 3px var(--status-other);
+    }
+}
+
+@keyframes drill-stop-perimeter-pulse {
+    50% {
+        opacity: 1;
+    }
+}
+
+/* react-chessboard gives arrows no class, only a stroke: this string is
+   SUGGESTION_ARROW_COLOR in movePresentation.ts. The arrowhead is a marker on
+   the path, so it scales with it. The delay lets the 200ms rewind finish. */
+
+.chessboard-square-measure--correction path[stroke="rgba(52, 211, 153, 0.8)"] {
+    animation: drill-suggestion-pulse 700ms ease-in-out 250ms 2;
+}
+
+@keyframes drill-suggestion-pulse {
+    50% {
+        opacity: 1;
+        stroke-width: 72;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .drill-stop-perimeter,
+    .chessboard-square-measure--correction path[stroke="rgba(52, 211, 153, 0.8)"] {
+        animation: none;
     }
 }
 

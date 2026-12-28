@@ -586,6 +586,77 @@ describe("BoardStage", () => {
     expect(container.querySelector(".end-game-fanfare")).toBeNull();
   });
 
+  describe("drill correction pulse", () => {
+    const arrowsPulse = (container: HTMLElement) =>
+      container.querySelector(".chessboard-square-measure--correction") !== null;
+    const perimeterPulse = (container: HTMLElement) =>
+      container.querySelector(".drill-stop-perimeter") !== null;
+    const stage = (
+      props: ReturnType<typeof makeProps>,
+      correctionPulseId: number | null,
+      boardInstanceKey = 0,
+    ) => (
+      <BoardStage
+        {...props}
+        showStartOverlay={false}
+        isGameActive
+        isReviewingPast
+        isStoppedDrill
+        boardInstanceKey={boardInstanceKey}
+        correctionPulseId={correctionPulseId}
+      />
+    );
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("pulses for a new correction and then stops", () => {
+      const props = makeProps();
+      const { container, rerender } = render(stage(props, null));
+      expect(arrowsPulse(container)).toBe(false);
+      expect(perimeterPulse(container)).toBe(false);
+
+      rerender(stage(props, 1));
+      expect(arrowsPulse(container)).toBe(true);
+      expect(perimeterPulse(container)).toBe(true);
+
+      act(() => vi.advanceTimersByTime(1700));
+      expect(arrowsPulse(container)).toBe(false);
+      expect(perimeterPulse(container)).toBe(false);
+    });
+
+    it("stops at once when the correction leaves the board", () => {
+      const props = makeProps();
+      const { container, rerender } = render(stage(props, null));
+      rerender(stage(props, 1));
+
+      rerender(stage(props, null));
+      expect(arrowsPulse(container)).toBe(false);
+      expect(perimeterPulse(container)).toBe(false);
+    });
+
+    it("lets the arrow pulse finish after a mid-pulse board remount, but never replays it", () => {
+      const props = makeProps();
+      const { container, rerender } = render(stage(props, null));
+      rerender(stage(props, 1));
+
+      act(() => vi.advanceTimersByTime(1000));
+      rerender(stage(props, 1, 1));
+      act(() => vi.advanceTimersByTime(800));
+      expect(arrowsPulse(container)).toBe(true);
+      act(() => vi.advanceTimersByTime(900));
+      expect(arrowsPulse(container)).toBe(false);
+
+      rerender(stage(props, 1, 2));
+      expect(arrowsPulse(container)).toBe(false);
+      expect(perimeterPulse(container)).toBe(false);
+    });
+  });
+
   it("shakes the board when the review nudge nonce increments", () => {
     const props = makeProps();
     const { container, rerender } = render(

@@ -46,6 +46,12 @@ export type MoveArrow = {
   color: string;
 };
 
+const PLAYED_ARROW_COLOR = "rgba(248, 113, 113, 0.8)";
+// react-chessboard exposes no class for arrows, so the drill-stop pulse in
+// ChessGame.css selects the suggestion by this exact stroke string. Change both
+// together; e2e/drill-stop-correction.spec.ts fails if they drift.
+const SUGGESTION_ARROW_COLOR = "rgba(52, 211, 153, 0.8)";
+
 export const shouldRestoreLiveTerminalBoard = (
   chess: Pick<Chess, "isGameOver">,
   blunderAlert: BlunderAlert | null,
@@ -155,12 +161,12 @@ export const deriveBlunderArrows = (
       {
         startSquare: drillFailInfo.playedMoveUci.slice(0, 2),
         endSquare: drillFailInfo.playedMoveUci.slice(2, 4),
-        color: "rgba(248, 113, 113, 0.8)",
+        color: PLAYED_ARROW_COLOR,
       },
       ...drillFailInfo.suggestionUcis.map((uci) => ({
         startSquare: uci.slice(0, 2),
         endSquare: uci.slice(2, 4),
-        color: "rgba(52, 211, 153, 0.8)",
+        color: SUGGESTION_ARROW_COLOR,
       })),
     ];
   }
@@ -170,12 +176,12 @@ export const deriveBlunderArrows = (
       {
         startSquare: reviewFailModal.userMoveUci.slice(0, 2),
         endSquare: reviewFailModal.userMoveUci.slice(2, 4),
-        color: "rgba(248, 113, 113, 0.8)",
+        color: PLAYED_ARROW_COLOR,
       },
       {
         startSquare: reviewFailModal.bestMoveUci.slice(0, 2),
         endSquare: reviewFailModal.bestMoveUci.slice(2, 4),
-        color: "rgba(52, 211, 153, 0.8)",
+        color: SUGGESTION_ARROW_COLOR,
       },
     ];
   }
@@ -186,12 +192,12 @@ export const deriveBlunderArrows = (
     {
       startSquare: blunderAlert.moveUci.slice(0, 2),
       endSquare: blunderAlert.moveUci.slice(2, 4),
-      color: "rgba(248, 113, 113, 0.8)",
+      color: PLAYED_ARROW_COLOR,
     },
     {
       startSquare: blunderAlert.bestMoveUci.slice(0, 2),
       endSquare: blunderAlert.bestMoveUci.slice(2, 4),
-      color: "rgba(52, 211, 153, 0.8)",
+      color: SUGGESTION_ARROW_COLOR,
     },
   ];
 };

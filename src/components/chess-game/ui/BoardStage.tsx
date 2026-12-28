@@ -90,7 +90,14 @@ type BoardStageProps = {
   // Dramatic win/loss/draw fanfare (g-8079): nonce trigger + completion callback.
   endGameFanfareTrigger?: EndGameFanfareTrigger | null;
   onEndGameFanfareDone?: (id: number) => void;
+  // Id of the drill correction on the board (g-pas3x). A new id briefly pulses
+  // the board's perimeter and the suggestion arrows; null stops the pulses.
+  correctionPulseId?: number | null;
 };
+
+// Covers both drill-stop pulses in ChessGame.css: the 900ms perimeter, and the
+// arrows' 250ms delay plus two 700ms beats.
+const DRILL_CORRECTION_PULSE_MS = 1700;
 
 const InlineSpinner = () => (
   <span
@@ -155,6 +162,7 @@ const BoardStage = ({
   onSrsFailDone,
   endGameFanfareTrigger = null,
   onEndGameFanfareDone,
+  correctionPulseId = null,
 }: BoardStageProps) => {
   const boardSquareRef = useRef<HTMLDivElement | null>(null);
 
@@ -209,6 +217,28 @@ const BoardStage = ({
     const timer = window.setTimeout(() => setIsShaking(false), 350);
     return () => window.clearTimeout(timer);
   }, [isShaking, shownNudge]);
+
+  // Drill-stop pulses, armed during render like the shake above. They are
+  // time-limited because boardInstanceKey can remount the board (a late blunder
+  // alert does), and a class that outlived the pulse would replay it on the new
+  // arrows.
+  const [shownPulseId, setShownPulseId] = useState(correctionPulseId);
+  const [isPulsing, setIsPulsing] = useState(false);
+  if (shownPulseId !== correctionPulseId) {
+    setShownPulseId(correctionPulseId);
+    setIsPulsing(correctionPulseId !== null);
+  }
+
+  // A remount INSIDE the window restarts the arrow animation from zero, so
+  // boardInstanceKey restarts the timer too and the pulse gets to finish.
+  useEffect(() => {
+    if (!isPulsing) return;
+    const timer = window.setTimeout(
+      () => setIsPulsing(false),
+      DRILL_CORRECTION_PULSE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [isPulsing, shownPulseId, boardInstanceKey]);
 
   return (
       <div className="chessboard-board-area">
@@ -409,6 +439,13 @@ const BoardStage = ({
           )}
           {showEndedScrim && <div className="chessboard-ended-scrim" />}
           {showFlash && <div className="blunder-flash" />}
+          {isPulsing && (
+            <div
+              key={shownPulseId}
+              className="drill-stop-perimeter"
+              aria-hidden="true"
+            />
+          )}
           {pendingPromotion && !showRevertWarning && !showResignWarning && (
             <PromotionPicker
               targetSquare={pendingPromotion.to}
@@ -420,7 +457,7 @@ const BoardStage = ({
           )}
           <div
             ref={boardSquareRef}
-            className={`chessboard-square-measure${isReviewingPast ? " chessboard-square-measure--reviewing" : ""}${isShaking ? " chessboard-square-measure--nudge" : ""}`}
+            className={`chessboard-square-measure${isReviewingPast ? " chessboard-square-measure--reviewing" : ""}${isShaking ? " chessboard-square-measure--nudge" : ""}${isPulsing ? " chessboard-square-measure--correction" : ""}`}
           >
             <Chessboard
               key={boardInstanceKey}

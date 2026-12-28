@@ -1,12 +1,20 @@
 import { memo } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import type { DrillTerminalReason } from "../domain/status";
-import { deriveDrillStopBanner } from "../domain/status";
+import type {
+  DrillStopCorrection,
+  DrillTerminalReason,
+} from "../domain/status";
+import {
+  deriveDrillCorrectionLines,
+  deriveDrillStopBanner,
+} from "../domain/status";
 import SettingsGearIcon from "./SettingsGearIcon";
 import WarningTriangleIcon from "./WarningTriangleIcon";
 
 type DrillStopActionsProps = {
   terminalReason: DrillTerminalReason;
+  /** The moves behind the board's correction arrows; null when there are none. */
+  correction?: DrillStopCorrection | null;
   onAnotherDrill: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   /** Open the setup overlay to change drill settings (gear button). */
   onAnotherDrillSettings: () => void;
@@ -30,6 +38,7 @@ type DrillStopActionsProps = {
 
 const DrillStopActions = ({
   terminalReason,
+  correction = null,
   onAnotherDrill,
   onAnotherDrillSettings,
   onAnalyze,
@@ -40,11 +49,16 @@ const DrillStopActions = ({
   drillAgainPending = false,
   errorMessage,
 }: DrillStopActionsProps) => {
-  // Bordered, icon-led banner so the reason for the stop survives after the
-  // over-the-board fanfare clears (g-kfc6w). No live region here — the
-  // fanfare's role="status" already announces it, and a second one would read
-  // the stop twice.
+  // Bordered, icon-led banner: the durable reason for the stop (g-kfc6w) and,
+  // when the board rewound to show one, the correction in chess notation
+  // (g-pas3x). No live region here — ChessGame's status element announces a
+  // correction and the fanfare announces a stop on a final position, so another
+  // one would read the stop twice.
   const { variant, headline, detail } = deriveDrillStopBanner(terminalReason);
+  const lines = correction ? deriveDrillCorrectionLines(correction) : null;
+  // A fail headline already names the stop, so the moves replace the longer
+  // explanation instead of adding to it.
+  const showDetail = detail !== null && !(lines && variant === "fail");
 
   return (
     <div
@@ -57,7 +71,17 @@ const DrillStopActions = ({
           {variant === "fail" && <WarningTriangleIcon />}
           <span className="drill-stop-banner__headline">{headline}</span>
         </div>
-        {detail && <p className="drill-stop-banner__detail">{detail}</p>}
+        {showDetail && <p className="drill-stop-banner__detail">{detail}</p>}
+        {lines && (
+          <p className="drill-stop-banner__move drill-stop-banner__move--played">
+            {lines.played.label} <strong>{lines.played.moves}</strong>
+          </p>
+        )}
+        {lines?.suggestion && (
+          <p className="drill-stop-banner__move drill-stop-banner__move--better">
+            {lines.suggestion.label} <strong>{lines.suggestion.moves}</strong>
+          </p>
+        )}
       </div>
       {errorMessage && (
         <p role="alert" className="drill-stop-error">

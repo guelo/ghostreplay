@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   REASON_LABELS,
+  deriveDrillCorrectionAnnouncement,
+  deriveDrillCorrectionLines,
   deriveDrillStopAnnouncement,
   deriveDrillStopBanner,
   deriveEndGameAnnouncement,
   drillStopEngineMessage,
+  type DrillStopCorrection,
   type DrillTerminalReason,
   type GameEndReason,
   type GameResult,
@@ -157,9 +160,54 @@ describe("deriveDrillStopBanner", () => {
   );
 });
 
+describe("drill stop correction", () => {
+  const correction = (
+    overrides: Partial<DrillStopCorrection> = {},
+  ): DrillStopCorrection => ({
+    id: 1,
+    reason: "accuracy",
+    playedSan: "a3",
+    suggestionSans: ["Nf3"],
+    ...overrides,
+  });
+
+  it.each([
+    ["Better move", "Nf3", correction()],
+    ["Route move", "e4", correction({ reason: "off_route", suggestionSans: ["e4"] })],
+    [
+      "Route moves",
+      "e4, d4",
+      correction({ reason: "off_route", suggestionSans: ["e4", "d4"] }),
+    ],
+  ])("labels the suggestion %s %s", (label, moves, value) => {
+    expect(deriveDrillCorrectionLines(value)).toEqual({
+      played: { label: "You played", moves: "a3" },
+      suggestion: { label, moves },
+    });
+  });
+
+  it("has no suggestion line when no move is known", () => {
+    expect(
+      deriveDrillCorrectionLines(correction({ suggestionSans: [] })).suggestion,
+    ).toBeNull();
+  });
+
+  it("announces the stop and the moves in one sentence run", () => {
+    expect(deriveDrillCorrectionAnnouncement(correction())).toBe(
+      "Bad move. You played a3. Better move Nf3.",
+    );
+    expect(
+      deriveDrillCorrectionAnnouncement(
+        correction({ reason: "off_route", suggestionSans: [] }),
+      ),
+    ).toBe("Off route. You played a3.");
+  });
+});
+
 describe("drill stop copy", () => {
-  // The fanfare and the panel banner are on screen at the same time (~2.85s),
-  // so a shared string would make every getByText for it ambiguous.
+  // A stop on a final position has the fanfare and the panel banner on screen at
+  // the same time, so a shared string would make every getByText for it
+  // ambiguous.
   it.each<DrillTerminalReason>(["accuracy", "off_route"])(
     "never renders the same string on the card and in the panel for %s",
     (reason) => {
