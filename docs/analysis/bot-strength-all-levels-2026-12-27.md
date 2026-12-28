@@ -78,9 +78,9 @@ as much per move, on 500 positions.
 - Most neighbouring steps are too small to separate on blunders alone. 1200 and
   1300 are level on both pools, as in the curve report (`g-maia3-1200-1300`).
 - The last column uses average loss on single positions, and top-move levels lie
-  close together on that measure. In full games, top-move 1800 beat the current
-  1800 by about 270 Elo (82.4%), far less than this column suggests. Stage B
-  tests that at other levels. Do not read the column as a game rating.
+  close together on that measure. [Full games](bot-strength-full-games-2026-12-27.md)
+  put the drop at about 100 to 270 Elo, far less than this column suggests. Do not
+  read the column as a game rating.
 
 ## Method and limits
 

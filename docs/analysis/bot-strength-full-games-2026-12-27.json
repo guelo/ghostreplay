@@ -1,0 +1,1512 @@
+{
+  "run": {
+    "opening_engine": "Stockfish 19",
+    "depth": 14,
+    "excluded": 1600,
+    "commit": "1e13597c42d4858b7cfd7cfdae01e297263364b2",
+    "model": "maia3-23m",
+    "weights": "bce6cd1af5f0399ac7eed33fabb7a6a2ef6193662c2740f262bf93af7bfb3569",
+    "top_p": 1.0,
+    "threads": 1,
+    "seed": 20261227,
+    "matches": [
+      [
+        "800",
+        "600",
+        128
+      ],
+      [
+        "1000",
+        "800",
+        128
+      ],
+      [
+        "1100",
+        "1000",
+        128
+      ],
+      [
+        "1200",
+        "1100",
+        128
+      ],
+      [
+        "1300",
+        "1200",
+        128
+      ],
+      [
+        "1400",
+        "1300",
+        128
+      ],
+      [
+        "1500",
+        "1400",
+        128
+      ],
+      [
+        "1600",
+        "1500",
+        128
+      ],
+      [
+        "1700",
+        "1600",
+        128
+      ],
+      [
+        "1800",
+        "1700",
+        128
+      ],
+      [
+        "1900",
+        "1800",
+        128
+      ],
+      [
+        "2000",
+        "1900",
+        128
+      ],
+      [
+        "2200",
+        "2000",
+        128
+      ],
+      [
+        "2400",
+        "2200",
+        128
+      ],
+      [
+        "2600",
+        "2400",
+        128
+      ],
+      [
+        "600@0",
+        "600",
+        64
+      ],
+      [
+        "1100@0",
+        "1100",
+        64
+      ],
+      [
+        "1300@0",
+        "1300",
+        64
+      ],
+      [
+        "1500@0",
+        "1500",
+        64
+      ],
+      [
+        "2000@0",
+        "2000",
+        64
+      ],
+      [
+        "2600@0",
+        "2600",
+        64
+      ]
+    ],
+    "openings_sha256": "ed9950572aa009b69457f02c3ed2b7d22f8ca3a5ab7883c6b6cfc2966dee2581",
+    "options": {
+      "1000": [
+        1000,
+        0.88
+      ],
+      "1100": [
+        1100,
+        0.92
+      ],
+      "1100@0": [
+        1100,
+        0.0
+      ],
+      "1200": [
+        1200,
+        0.96
+      ],
+      "1300": [
+        1300,
+        1.0
+      ],
+      "1300@0": [
+        1300,
+        0.0
+      ],
+      "1400": [
+        1400,
+        1.0
+      ],
+      "1500": [
+        1500,
+        1.0
+      ],
+      "1500@0": [
+        1500,
+        0.0
+      ],
+      "1600": [
+        1600,
+        0.988
+      ],
+      "1700": [
+        1700,
+        0.976
+      ],
+      "1800": [
+        1800,
+        0.964
+      ],
+      "1900": [
+        1900,
+        0.952
+      ],
+      "2000": [
+        2000,
+        0.94
+      ],
+      "2000@0": [
+        2000,
+        0.0
+      ],
+      "2200": [
+        2200,
+        0.78
+      ],
+      "2400": [
+        2400,
+        0.63
+      ],
+      "2600": [
+        2600,
+        0.49
+      ],
+      "2600@0": [
+        2600,
+        0.0
+      ],
+      "600": [
+        600,
+        0.72
+      ],
+      "600@0": [
+        600,
+        0.0
+      ],
+      "800": [
+        800,
+        0.8
+      ]
+    },
+    "judge": "Stockfish 19",
+    "game_nodes": 6000,
+    "playable": -100,
+    "lost": -300
+  },
+  "steps": {
+    "800 vs 600": {
+      "openings": 128,
+      "wdl": [
+        167,
+        31,
+        58
+      ],
+      "score": [
+        0.712891,
+        0.664062,
+        0.761719
+      ],
+      "adjusted": [
+        0.712891,
+        0.639971,
+        0.785811
+      ],
+      "elo": [
+        158,
+        118,
+        202
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "CHECKMATE": 225,
+        "STALEMATE": 17,
+        "THREEFOLD_REPETITION": 9,
+        "INSUFFICIENT_MATERIAL": 5
+      },
+      "decisive_rate": {
+        "800": 0.038942,
+        "600": 0.073366
+      },
+      "totals": {
+        "800": {
+          "moves": 8357,
+          "playable": 6086,
+          "decisive": 237,
+          "mate": 19,
+          "mate1": 8,
+          "all_mate1": 134,
+          "games_with_decisive": 138,
+          "games_with_mate": 17,
+          "games_with_mate1": 8,
+          "games_with_all_mate1": 70
+        },
+        "600": {
+          "moves": 8300,
+          "playable": 4130,
+          "decisive": 303,
+          "mate": 23,
+          "mate1": 8,
+          "all_mate1": 330,
+          "games_with_decisive": 191,
+          "games_with_mate": 20,
+          "games_with_mate1": 7,
+          "games_with_all_mate1": 177
+        }
+      },
+      "label_gap": 200,
+      "label_score": 0.759747
+    },
+    "1000 vs 800": {
+      "openings": 128,
+      "wdl": [
+        138,
+        31,
+        87
+      ],
+      "score": [
+        0.599609,
+        0.537109,
+        0.662109
+      ],
+      "adjusted": [
+        0.599609,
+        0.505859,
+        0.694014
+      ],
+      "elo": [
+        70,
+        26,
+        117
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "CHECKMATE": 225,
+        "THREEFOLD_REPETITION": 9,
+        "STALEMATE": 16,
+        "INSUFFICIENT_MATERIAL": 6
+      },
+      "decisive_rate": {
+        "1000": 0.037067,
+        "800": 0.050748
+      },
+      "totals": {
+        "1000": {
+          "moves": 8507,
+          "playable": 6124,
+          "decisive": 227,
+          "mate": 22,
+          "mate1": 12,
+          "all_mate1": 163,
+          "games_with_decisive": 141,
+          "games_with_mate": 22,
+          "games_with_mate1": 12,
+          "games_with_all_mate1": 94
+        },
+        "800": {
+          "moves": 8477,
+          "playable": 4749,
+          "decisive": 241,
+          "mate": 18,
+          "mate1": 12,
+          "all_mate1": 251,
+          "games_with_decisive": 161,
+          "games_with_mate": 16,
+          "games_with_mate1": 10,
+          "games_with_all_mate1": 145
+        }
+      },
+      "label_gap": 200,
+      "label_score": 0.759747
+    },
+    "1100 vs 1000": {
+      "openings": 128,
+      "wdl": [
+        124,
+        16,
+        116
+      ],
+      "score": [
+        0.515625,
+        0.458984,
+        0.570312
+      ],
+      "adjusted": [
+        0.515625,
+        0.427734,
+        0.599609
+      ],
+      "elo": [
+        11,
+        -29,
+        49
+      ],
+      "verdict": "flat",
+      "endings": {
+        "CHECKMATE": 240,
+        "INSUFFICIENT_MATERIAL": 3,
+        "THREEFOLD_REPETITION": 7,
+        "STALEMATE": 6
+      },
+      "decisive_rate": {
+        "1100": 0.040853,
+        "1000": 0.047744
+      },
+      "totals": {
+        "1100": {
+          "moves": 8714,
+          "playable": 5630,
+          "decisive": 230,
+          "mate": 16,
+          "mate1": 8,
+          "all_mate1": 201,
+          "games_with_decisive": 150,
+          "games_with_mate": 16,
+          "games_with_mate1": 8,
+          "games_with_all_mate1": 119
+        },
+        "1000": {
+          "moves": 8710,
+          "playable": 5718,
+          "decisive": 273,
+          "mate": 27,
+          "mate1": 15,
+          "all_mate1": 191,
+          "games_with_decisive": 162,
+          "games_with_mate": 25,
+          "games_with_mate1": 15,
+          "games_with_all_mate1": 127
+        }
+      },
+      "label_gap": 100,
+      "label_score": 0.640065
+    },
+    "1200 vs 1100": {
+      "openings": 128,
+      "wdl": [
+        104,
+        42,
+        110
+      ],
+      "score": [
+        0.488281,
+        0.433545,
+        0.544922
+      ],
+      "adjusted": [
+        0.488281,
+        0.408203,
+        0.570967
+      ],
+      "elo": [
+        -8,
+        -46,
+        31
+      ],
+      "verdict": "flat",
+      "endings": {
+        "CHECKMATE": 214,
+        "STALEMATE": 22,
+        "THREEFOLD_REPETITION": 14,
+        "INSUFFICIENT_MATERIAL": 5,
+        "FIFTY_MOVES": 1
+      },
+      "decisive_rate": {
+        "1200": 0.04106,
+        "1100": 0.041924
+      },
+      "totals": {
+        "1200": {
+          "moves": 9872,
+          "playable": 6186,
+          "decisive": 254,
+          "mate": 21,
+          "mate1": 10,
+          "all_mate1": 184,
+          "games_with_decisive": 151,
+          "games_with_mate": 16,
+          "games_with_mate1": 7,
+          "games_with_all_mate1": 119
+        },
+        "1100": {
+          "moves": 9874,
+          "playable": 6321,
+          "decisive": 265,
+          "mate": 20,
+          "mate1": 14,
+          "all_mate1": 167,
+          "games_with_decisive": 152,
+          "games_with_mate": 19,
+          "games_with_mate1": 14,
+          "games_with_all_mate1": 110
+        }
+      },
+      "label_gap": 100,
+      "label_score": 0.640065
+    },
+    "1300 vs 1200": {
+      "openings": 128,
+      "wdl": [
+        134,
+        15,
+        107
+      ],
+      "score": [
+        0.552734,
+        0.490234,
+        0.613281
+      ],
+      "adjusted": [
+        0.552734,
+        0.464844,
+        0.643887
+      ],
+      "elo": [
+        37,
+        -7,
+        80
+      ],
+      "verdict": "flat",
+      "endings": {
+        "CHECKMATE": 241,
+        "STALEMATE": 11,
+        "THREEFOLD_REPETITION": 3,
+        "INSUFFICIENT_MATERIAL": 1
+      },
+      "decisive_rate": {
+        "1300": 0.03788,
+        "1200": 0.044525
+      },
+      "totals": {
+        "1300": {
+          "moves": 9255,
+          "playable": 6415,
+          "decisive": 243,
+          "mate": 14,
+          "mate1": 11,
+          "all_mate1": 180,
+          "games_with_decisive": 140,
+          "games_with_mate": 13,
+          "games_with_mate1": 10,
+          "games_with_all_mate1": 112
+        },
+        "1200": {
+          "moves": 9240,
+          "playable": 5525,
+          "decisive": 246,
+          "mate": 20,
+          "mate1": 11,
+          "all_mate1": 229,
+          "games_with_decisive": 168,
+          "games_with_mate": 18,
+          "games_with_mate1": 11,
+          "games_with_all_mate1": 140
+        }
+      },
+      "label_gap": 100,
+      "label_score": 0.640065
+    },
+    "1400 vs 1300": {
+      "openings": 128,
+      "wdl": [
+        129,
+        22,
+        105
+      ],
+      "score": [
+        0.546875,
+        0.484375,
+        0.605469
+      ],
+      "adjusted": [
+        0.546875,
+        0.459629,
+        0.634766
+      ],
+      "elo": [
+        33,
+        -11,
+        74
+      ],
+      "verdict": "flat",
+      "endings": {
+        "INSUFFICIENT_MATERIAL": 2,
+        "STALEMATE": 14,
+        "CHECKMATE": 234,
+        "THREEFOLD_REPETITION": 6
+      },
+      "decisive_rate": {
+        "1400": 0.032746,
+        "1300": 0.046322
+      },
+      "totals": {
+        "1400": {
+          "moves": 9770,
+          "playable": 6871,
+          "decisive": 225,
+          "mate": 21,
+          "mate1": 9,
+          "all_mate1": 177,
+          "games_with_decisive": 151,
+          "games_with_mate": 20,
+          "games_with_mate1": 9,
+          "games_with_all_mate1": 111
+        },
+        "1300": {
+          "moves": 9757,
+          "playable": 5764,
+          "decisive": 267,
+          "mate": 22,
+          "mate1": 14,
+          "all_mate1": 253,
+          "games_with_decisive": 160,
+          "games_with_mate": 20,
+          "games_with_mate1": 14,
+          "games_with_all_mate1": 133
+        }
+      },
+      "label_gap": 100,
+      "label_score": 0.640065
+    },
+    "1500 vs 1400": {
+      "openings": 128,
+      "wdl": [
+        142,
+        20,
+        94
+      ],
+      "score": [
+        0.59375,
+        0.535156,
+        0.646533
+      ],
+      "adjusted": [
+        0.59375,
+        0.514971,
+        0.672529
+      ],
+      "elo": [
+        66,
+        24,
+        105
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "CHECKMATE": 236,
+        "INSUFFICIENT_MATERIAL": 4,
+        "STALEMATE": 12,
+        "THREEFOLD_REPETITION": 3,
+        "FIFTY_MOVES": 1
+      },
+      "decisive_rate": {
+        "1500": 0.031799,
+        "1400": 0.039417
+      },
+      "totals": {
+        "1500": {
+          "moves": 10428,
+          "playable": 7233,
+          "decisive": 230,
+          "mate": 17,
+          "mate1": 11,
+          "all_mate1": 184,
+          "games_with_decisive": 140,
+          "games_with_mate": 15,
+          "games_with_mate1": 9,
+          "games_with_all_mate1": 99
+        },
+        "1400": {
+          "moves": 10407,
+          "playable": 6444,
+          "decisive": 254,
+          "mate": 15,
+          "mate1": 8,
+          "all_mate1": 229,
+          "games_with_decisive": 165,
+          "games_with_mate": 15,
+          "games_with_mate1": 8,
+          "games_with_all_mate1": 144
+        }
+      },
+      "label_gap": 100,
+      "label_score": 0.640065
+    },
+    "1600 vs 1500": {
+      "openings": 128,
+      "wdl": [
+        128,
+        28,
+        100
+      ],
+      "score": [
+        0.554688,
+        0.5,
+        0.609375
+      ],
+      "adjusted": [
+        0.554688,
+        0.474609,
+        0.634766
+      ],
+      "elo": [
+        38,
+        0,
+        77
+      ],
+      "verdict": "flat",
+      "endings": {
+        "CHECKMATE": 228,
+        "STALEMATE": 13,
+        "INSUFFICIENT_MATERIAL": 9,
+        "THREEFOLD_REPETITION": 6
+      },
+      "decisive_rate": {
+        "1600": 0.028123,
+        "1500": 0.036344
+      },
+      "totals": {
+        "1600": {
+          "moves": 10796,
+          "playable": 7396,
+          "decisive": 208,
+          "mate": 19,
+          "mate1": 11,
+          "all_mate1": 170,
+          "games_with_decisive": 141,
+          "games_with_mate": 18,
+          "games_with_mate1": 11,
+          "games_with_all_mate1": 107
+        },
+        "1500": {
+          "moves": 10783,
+          "playable": 6631,
+          "decisive": 241,
+          "mate": 12,
+          "mate1": 6,
+          "all_mate1": 208,
+          "games_with_decisive": 156,
+          "games_with_mate": 12,
+          "games_with_mate1": 6,
+          "games_with_all_mate1": 133
+        }
+      },
+      "label_gap": 100,
+      "label_score": 0.640065
+    },
+    "1700 vs 1600": {
+      "openings": 128,
+      "wdl": [
+        137,
+        30,
+        89
+      ],
+      "score": [
+        0.59375,
+        0.539062,
+        0.648438
+      ],
+      "adjusted": [
+        0.59375,
+        0.507158,
+        0.676436
+      ],
+      "elo": [
+        66,
+        27,
+        106
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "CHECKMATE": 226,
+        "STALEMATE": 17,
+        "THREEFOLD_REPETITION": 6,
+        "INSUFFICIENT_MATERIAL": 7
+      },
+      "decisive_rate": {
+        "1700": 0.022079,
+        "1600": 0.034028
+      },
+      "totals": {
+        "1700": {
+          "moves": 11321,
+          "playable": 8198,
+          "decisive": 181,
+          "mate": 10,
+          "mate1": 6,
+          "all_mate1": 141,
+          "games_with_decisive": 125,
+          "games_with_mate": 10,
+          "games_with_mate1": 6,
+          "games_with_all_mate1": 95
+        },
+        "1600": {
+          "moves": 11299,
+          "playable": 6818,
+          "decisive": 232,
+          "mate": 15,
+          "mate1": 5,
+          "all_mate1": 211,
+          "games_with_decisive": 151,
+          "games_with_mate": 12,
+          "games_with_mate1": 5,
+          "games_with_all_mate1": 142
+        }
+      },
+      "label_gap": 100,
+      "label_score": 0.640065
+    },
+    "1800 vs 1700": {
+      "openings": 128,
+      "wdl": [
+        124,
+        22,
+        110
+      ],
+      "score": [
+        0.527344,
+        0.472656,
+        0.583984
+      ],
+      "adjusted": [
+        0.527344,
+        0.447266,
+        0.61459
+      ],
+      "elo": [
+        19,
+        -19,
+        59
+      ],
+      "verdict": "flat",
+      "endings": {
+        "STALEMATE": 11,
+        "CHECKMATE": 234,
+        "FIFTY_MOVES": 1,
+        "THREEFOLD_REPETITION": 6,
+        "INSUFFICIENT_MATERIAL": 4
+      },
+      "decisive_rate": {
+        "1800": 0.020522,
+        "1700": 0.029858
+      },
+      "totals": {
+        "1800": {
+          "moves": 10400,
+          "playable": 7553,
+          "decisive": 155,
+          "mate": 19,
+          "mate1": 8,
+          "all_mate1": 160,
+          "games_with_decisive": 116,
+          "games_with_mate": 19,
+          "games_with_mate1": 8,
+          "games_with_all_mate1": 110
+        },
+        "1700": {
+          "moves": 10390,
+          "playable": 6196,
+          "decisive": 185,
+          "mate": 12,
+          "mate1": 6,
+          "all_mate1": 176,
+          "games_with_decisive": 136,
+          "games_with_mate": 12,
+          "games_with_mate1": 6,
+          "games_with_all_mate1": 126
+        }
+      },
+      "label_gap": 100,
+      "label_score": 0.640065
+    },
+    "1900 vs 1800": {
+      "openings": 128,
+      "wdl": [
+        136,
+        28,
+        92
+      ],
+      "score": [
+        0.585938,
+        0.527344,
+        0.640625
+      ],
+      "adjusted": [
+        0.585938,
+        0.497393,
+        0.662109
+      ],
+      "elo": [
+        60,
+        19,
+        100
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "CHECKMATE": 228,
+        "INSUFFICIENT_MATERIAL": 6,
+        "STALEMATE": 15,
+        "THREEFOLD_REPETITION": 7
+      },
+      "decisive_rate": {
+        "1900": 0.024877,
+        "1800": 0.031102
+      },
+      "totals": {
+        "1900": {
+          "moves": 11110,
+          "playable": 7919,
+          "decisive": 197,
+          "mate": 3,
+          "mate1": 3,
+          "all_mate1": 134,
+          "games_with_decisive": 122,
+          "games_with_mate": 3,
+          "games_with_mate1": 3,
+          "games_with_all_mate1": 97
+        },
+        "1800": {
+          "moves": 11086,
+          "playable": 6977,
+          "decisive": 217,
+          "mate": 14,
+          "mate1": 3,
+          "all_mate1": 200,
+          "games_with_decisive": 143,
+          "games_with_mate": 13,
+          "games_with_mate1": 3,
+          "games_with_all_mate1": 142
+        }
+      },
+      "label_gap": 100,
+      "label_score": 0.640065
+    },
+    "2000 vs 1900": {
+      "openings": 128,
+      "wdl": [
+        139,
+        22,
+        95
+      ],
+      "score": [
+        0.585938,
+        0.527344,
+        0.644531
+      ],
+      "adjusted": [
+        0.585938,
+        0.500645,
+        0.672529
+      ],
+      "elo": [
+        60,
+        19,
+        103
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "CHECKMATE": 234,
+        "THREEFOLD_REPETITION": 8,
+        "STALEMATE": 11,
+        "INSUFFICIENT_MATERIAL": 2,
+        "FIFTY_MOVES": 1
+      },
+      "decisive_rate": {
+        "2000": 0.020326,
+        "1900": 0.028028
+      },
+      "totals": {
+        "2000": {
+          "moves": 11418,
+          "playable": 8216,
+          "decisive": 167,
+          "mate": 15,
+          "mate1": 5,
+          "all_mate1": 169,
+          "games_with_decisive": 120,
+          "games_with_mate": 15,
+          "games_with_mate1": 5,
+          "games_with_all_mate1": 102
+        },
+        "1900": {
+          "moves": 11395,
+          "playable": 7100,
+          "decisive": 199,
+          "mate": 14,
+          "mate1": 6,
+          "all_mate1": 197,
+          "games_with_decisive": 129,
+          "games_with_mate": 14,
+          "games_with_mate1": 6,
+          "games_with_all_mate1": 144
+        }
+      },
+      "label_gap": 100,
+      "label_score": 0.640065
+    },
+    "2200 vs 2000": {
+      "openings": 128,
+      "wdl": [
+        168,
+        21,
+        67
+      ],
+      "score": [
+        0.697266,
+        0.644531,
+        0.748047
+      ],
+      "adjusted": [
+        0.697266,
+        0.617188,
+        0.775391
+      ],
+      "elo": [
+        145,
+        103,
+        189
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "CHECKMATE": 235,
+        "INSUFFICIENT_MATERIAL": 1,
+        "THREEFOLD_REPETITION": 10,
+        "STALEMATE": 10
+      },
+      "decisive_rate": {
+        "2200": 0.014989,
+        "2000": 0.030308
+      },
+      "totals": {
+        "2200": {
+          "moves": 10610,
+          "playable": 8473,
+          "decisive": 127,
+          "mate": 8,
+          "mate1": 5,
+          "all_mate1": 98,
+          "games_with_decisive": 92,
+          "games_with_mate": 8,
+          "games_with_mate1": 5,
+          "games_with_all_mate1": 70
+        },
+        "2000": {
+          "moves": 10561,
+          "playable": 6005,
+          "decisive": 182,
+          "mate": 20,
+          "mate1": 8,
+          "all_mate1": 212,
+          "games_with_decisive": 128,
+          "games_with_mate": 19,
+          "games_with_mate1": 8,
+          "games_with_all_mate1": 169
+        }
+      },
+      "label_gap": 200,
+      "label_score": 0.759747
+    },
+    "2400 vs 2200": {
+      "openings": 128,
+      "wdl": [
+        157,
+        36,
+        63
+      ],
+      "score": [
+        0.683594,
+        0.626904,
+        0.736328
+      ],
+      "adjusted": [
+        0.683594,
+        0.595049,
+        0.757168
+      ],
+      "elo": [
+        134,
+        90,
+        178
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "INSUFFICIENT_MATERIAL": 11,
+        "CHECKMATE": 220,
+        "THREEFOLD_REPETITION": 13,
+        "STALEMATE": 11,
+        "FIFTY_MOVES": 1
+      },
+      "decisive_rate": {
+        "2400": 0.010331,
+        "2200": 0.021317
+      },
+      "totals": {
+        "2400": {
+          "moves": 11619,
+          "playable": 9389,
+          "decisive": 97,
+          "mate": 9,
+          "mate1": 1,
+          "all_mate1": 84,
+          "games_with_decisive": 74,
+          "games_with_mate": 8,
+          "games_with_mate1": 1,
+          "games_with_all_mate1": 63
+        },
+        "2200": {
+          "moves": 11565,
+          "playable": 6896,
+          "decisive": 147,
+          "mate": 7,
+          "mate1": 4,
+          "all_mate1": 188,
+          "games_with_decisive": 121,
+          "games_with_mate": 7,
+          "games_with_mate1": 4,
+          "games_with_all_mate1": 157
+        }
+      },
+      "label_gap": 200,
+      "label_score": 0.759747
+    },
+    "2600 vs 2400": {
+      "openings": 128,
+      "wdl": [
+        127,
+        41,
+        88
+      ],
+      "score": [
+        0.576172,
+        0.523438,
+        0.630859
+      ],
+      "adjusted": [
+        0.576172,
+        0.501299,
+        0.658203
+      ],
+      "elo": [
+        53,
+        16,
+        93
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "CHECKMATE": 215,
+        "THREEFOLD_REPETITION": 25,
+        "INSUFFICIENT_MATERIAL": 4,
+        "STALEMATE": 12
+      },
+      "decisive_rate": {
+        "2600": 0.010409,
+        "2400": 0.014156
+      },
+      "totals": {
+        "2600": {
+          "moves": 11754,
+          "playable": 9031,
+          "decisive": 94,
+          "mate": 4,
+          "mate1": 1,
+          "all_mate1": 106,
+          "games_with_decisive": 80,
+          "games_with_mate": 4,
+          "games_with_mate1": 1,
+          "games_with_all_mate1": 88
+        },
+        "2400": {
+          "moves": 11736,
+          "playable": 7841,
+          "decisive": 111,
+          "mate": 7,
+          "mate1": 5,
+          "all_mate1": 144,
+          "games_with_decisive": 89,
+          "games_with_mate": 7,
+          "games_with_mate1": 5,
+          "games_with_all_mate1": 128
+        }
+      },
+      "label_gap": 200,
+      "label_score": 0.759747
+    }
+  },
+  "old_vs_now": {
+    "600@0 vs 600": {
+      "openings": 64,
+      "wdl": [
+        82,
+        22,
+        24
+      ],
+      "score": [
+        0.726562,
+        0.65625,
+        0.796875
+      ],
+      "adjusted": [
+        0.726562,
+        0.625,
+        0.8125
+      ],
+      "elo": [
+        170,
+        112,
+        237
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "CHECKMATE": 106,
+        "THREEFOLD_REPETITION": 18,
+        "INSUFFICIENT_MATERIAL": 1,
+        "STALEMATE": 3
+      },
+      "decisive_rate": {
+        "600@0": 0.029942,
+        "600": 0.095117
+      },
+      "totals": {
+        "600@0": {
+          "moves": 3612,
+          "playable": 2939,
+          "decisive": 88,
+          "mate": 8,
+          "mate1": 4,
+          "all_mate1": 53,
+          "games_with_decisive": 58,
+          "games_with_mate": 7,
+          "games_with_mate1": 4,
+          "games_with_all_mate1": 28
+        },
+        "600": {
+          "moves": 3583,
+          "playable": 1577,
+          "decisive": 150,
+          "mate": 11,
+          "mate1": 7,
+          "all_mate1": 167,
+          "games_with_decisive": 91,
+          "games_with_mate": 10,
+          "games_with_mate1": 7,
+          "games_with_all_mate1": 89
+        }
+      }
+    },
+    "1100@0 vs 1100": {
+      "openings": 64,
+      "wdl": [
+        94,
+        16,
+        18
+      ],
+      "score": [
+        0.796875,
+        0.726562,
+        0.859375
+      ],
+      "adjusted": [
+        0.796875,
+        0.699219,
+        0.878906
+      ],
+      "elo": [
+        237,
+        170,
+        314
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "CHECKMATE": 112,
+        "STALEMATE": 9,
+        "THREEFOLD_REPETITION": 7
+      },
+      "decisive_rate": {
+        "1100@0": 0.016583,
+        "1100": 0.053631
+      },
+      "totals": {
+        "1100@0": {
+          "moves": 4021,
+          "playable": 3377,
+          "decisive": 56,
+          "mate": 3,
+          "mate1": 3,
+          "all_mate1": 24,
+          "games_with_decisive": 45,
+          "games_with_mate": 3,
+          "games_with_mate1": 3,
+          "games_with_all_mate1": 20
+        },
+        "1100": {
+          "moves": 3980,
+          "playable": 1790,
+          "decisive": 96,
+          "mate": 7,
+          "mate1": 4,
+          "all_mate1": 136,
+          "games_with_decisive": 77,
+          "games_with_mate": 7,
+          "games_with_mate1": 4,
+          "games_with_all_mate1": 97
+        }
+      }
+    },
+    "1300@0 vs 1300": {
+      "openings": 64,
+      "wdl": [
+        99,
+        13,
+        16
+      ],
+      "score": [
+        0.824219,
+        0.757812,
+        0.882812
+      ],
+      "adjusted": [
+        0.824219,
+        0.738281,
+        0.902344
+      ],
+      "elo": [
+        268,
+        198,
+        351
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "CHECKMATE": 115,
+        "STALEMATE": 8,
+        "THREEFOLD_REPETITION": 5
+      },
+      "decisive_rate": {
+        "1300@0": 0.01354,
+        "1300": 0.051797
+      },
+      "totals": {
+        "1300@0": {
+          "moves": 4222,
+          "playable": 3619,
+          "decisive": 49,
+          "mate": 8,
+          "mate1": 4,
+          "all_mate1": 21,
+          "games_with_decisive": 34,
+          "games_with_mate": 7,
+          "games_with_mate1": 4,
+          "games_with_all_mate1": 16
+        },
+        "1300": {
+          "moves": 4179,
+          "playable": 1892,
+          "decisive": 98,
+          "mate": 8,
+          "mate1": 2,
+          "all_mate1": 121,
+          "games_with_decisive": 80,
+          "games_with_mate": 8,
+          "games_with_mate1": 2,
+          "games_with_all_mate1": 99
+        }
+      }
+    },
+    "1500@0 vs 1500": {
+      "openings": 64,
+      "wdl": [
+        99,
+        8,
+        21
+      ],
+      "score": [
+        0.804688,
+        0.730469,
+        0.871094
+      ],
+      "adjusted": [
+        0.804688,
+        0.707031,
+        0.888037
+      ],
+      "elo": [
+        246,
+        173,
+        332
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "CHECKMATE": 120,
+        "STALEMATE": 4,
+        "THREEFOLD_REPETITION": 4
+      },
+      "decisive_rate": {
+        "1500@0": 0.011352,
+        "1500": 0.042796
+      },
+      "totals": {
+        "1500@0": {
+          "moves": 4689,
+          "playable": 4052,
+          "decisive": 46,
+          "mate": 5,
+          "mate1": 4,
+          "all_mate1": 30,
+          "games_with_decisive": 33,
+          "games_with_mate": 5,
+          "games_with_mate1": 4,
+          "games_with_all_mate1": 22
+        },
+        "1500": {
+          "moves": 4648,
+          "playable": 2103,
+          "decisive": 90,
+          "mate": 6,
+          "mate1": 4,
+          "all_mate1": 130,
+          "games_with_decisive": 75,
+          "games_with_mate": 6,
+          "games_with_mate1": 4,
+          "games_with_all_mate1": 101
+        }
+      }
+    },
+    "2000@0 vs 2000": {
+      "openings": 64,
+      "wdl": [
+        101,
+        10,
+        17
+      ],
+      "score": [
+        0.828125,
+        0.765625,
+        0.882812
+      ],
+      "adjusted": [
+        0.828125,
+        0.740869,
+        0.902344
+      ],
+      "elo": [
+        273,
+        206,
+        351
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "CHECKMATE": 118,
+        "THREEFOLD_REPETITION": 5,
+        "STALEMATE": 2,
+        "INSUFFICIENT_MATERIAL": 3
+      },
+      "decisive_rate": {
+        "2000@0": 0.006874,
+        "2000": 0.034483
+      },
+      "totals": {
+        "2000@0": {
+          "moves": 5046,
+          "playable": 4510,
+          "decisive": 31,
+          "mate": 5,
+          "mate1": 1,
+          "all_mate1": 19,
+          "games_with_decisive": 24,
+          "games_with_mate": 5,
+          "games_with_mate1": 1,
+          "games_with_all_mate1": 18
+        },
+        "2000": {
+          "moves": 5003,
+          "playable": 2436,
+          "decisive": 84,
+          "mate": 4,
+          "mate1": 1,
+          "all_mate1": 112,
+          "games_with_decisive": 64,
+          "games_with_mate": 4,
+          "games_with_mate1": 1,
+          "games_with_all_mate1": 101
+        }
+      }
+    },
+    "2600@0 vs 2600": {
+      "openings": 64,
+      "wdl": [
+        68,
+        27,
+        33
+      ],
+      "score": [
+        0.636719,
+        0.5625,
+        0.710938
+      ],
+      "adjusted": [
+        0.636719,
+        0.535156,
+        0.738281
+      ],
+      "elo": [
+        97,
+        44,
+        156
+      ],
+      "verdict": "stronger",
+      "endings": {
+        "INSUFFICIENT_MATERIAL": 3,
+        "CHECKMATE": 101,
+        "THREEFOLD_REPETITION": 17,
+        "STALEMATE": 6,
+        "FIFTY_MOVES": 1
+      },
+      "decisive_rate": {
+        "2600@0": 0.009572,
+        "2600": 0.013478
+      },
+      "totals": {
+        "2600@0": {
+          "moves": 6231,
+          "playable": 4910,
+          "decisive": 47,
+          "mate": 3,
+          "mate1": 0,
+          "all_mate1": 33,
+          "games_with_decisive": 38,
+          "games_with_mate": 3,
+          "games_with_mate1": 0,
+          "games_with_all_mate1": 33
+        },
+        "2600": {
+          "moves": 6212,
+          "playable": 4155,
+          "decisive": 56,
+          "mate": 1,
+          "mate1": 0,
+          "all_mate1": 71,
+          "games_with_decisive": 46,
+          "games_with_mate": 1,
+          "games_with_mate1": 0,
+          "games_with_all_mate1": 68
+        }
+      }
+    }
+  }
+}
