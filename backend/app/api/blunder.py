@@ -241,7 +241,12 @@ def _upsert_blunder_target(
     eval_loss: int,
     source_session_id: uuid.UUID | None = None,
     opening_fen_raw: str | None = None,
+    created_at: datetime | None = None,
 ) -> tuple[int, bool]:
+    """Add a target, unless the position already has one.
+
+    ``created_at`` starts the first review interval; None means now.
+    """
     existing_blunder = db.query(Blunder).filter(
         Blunder.user_id == user_id,
         Blunder.position_id == position_id,
@@ -260,6 +265,8 @@ def _upsert_blunder_target(
         source_session_id=source_session_id,
         opening_family=opening_family,
     )
+    if created_at is not None:
+        blunder.created_at = created_at
     db.add(blunder)
     db.flush()
     # The ONE insertion point, so auto and manual recording share it. Eager

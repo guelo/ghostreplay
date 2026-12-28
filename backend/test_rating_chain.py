@@ -1,6 +1,6 @@
 """Replaying a player's rated games in date order (g-import-rating).
 
-The importer does not exist yet, so these tests insert imported sessions directly.
+These tests insert imported sessions directly. The importer: test_lichess_import_api.py.
 """
 
 from __future__ import annotations

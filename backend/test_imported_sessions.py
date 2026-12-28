@@ -1,6 +1,6 @@
 """How the existing readers and writers treat a game imported from Lichess (g-import-schema).
 
-The importer does not exist yet, so these tests insert an imported session directly.
+These tests insert an imported session directly. The importer: test_lichess_import_api.py.
 The whole-history purge needs PostgreSQL: test_opportunity_lifecycle_pg.py.
 """
 

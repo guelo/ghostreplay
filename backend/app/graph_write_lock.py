@@ -2,10 +2,10 @@
 
 The shared ghost graph keys Position rows by the ``(user_id, fen_hash)`` unique
 index and Move rows by ``(from_position_id, move_san)``. Several same-user writers
-touch those shared rows — the deferred ``/moves`` evidence worker and both
-blunder-recording paths (auto + manual). Two of them replaying transposing lines
-can insert overlapping positions in *opposite* orders and deadlock on the unique
-indexes (Postgres 40P01). Funnelling every shared-graph writer for one user
+touch those shared rows — the deferred ``/moves`` evidence worker, both
+blunder-recording paths (auto + manual) and the Lichess importer. Two of them
+replaying transposing lines can insert overlapping positions in *opposite* orders
+and deadlock on the unique indexes (Postgres 40P01). Funnelling every shared-graph writer for one user
 through ``pg_advisory_xact_lock(user_id)`` removes that class of deadlock: same-user
 writers queue behind one lock, different users stay fully independent.
 

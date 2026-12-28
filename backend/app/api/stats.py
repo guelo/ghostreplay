@@ -385,11 +385,12 @@ def get_stats_summary(
             ended_sessions.append(session)
 
         # Losses fold checkmate losses + resigns + abandons — all are losses from
-        # the player's view — so W-L-D sums to decided games.
-        if session.result == "checkmate_win":
+        # the player's view — so W-L-D sums to decided games. "win" and "loss" occur only
+        # in imported games, which this population leaves out today.
+        if session.result in ("checkmate_win", "win"):
             wins += 1
             per_color_games[color_key]["wins"] += 1
-        elif session.result in ("checkmate_loss", "resign", "abandon"):
+        elif session.result in ("checkmate_loss", "resign", "abandon", "loss"):
             losses += 1
             per_color_games[color_key]["losses"] += 1
         elif session.result == "draw":

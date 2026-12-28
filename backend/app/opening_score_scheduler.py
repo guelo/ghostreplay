@@ -127,6 +127,7 @@ class OpeningScoreTrigger(str, Enum):
     SESSION_EVIDENCE = "session_evidence"
     SRS_REVIEW = "srs_review"
     BASELINE_RECOVERY = "baseline_recovery"
+    LICHESS_IMPORT = "lichess_import"
 
 
 class ScoreSchedulerState(str, Enum):

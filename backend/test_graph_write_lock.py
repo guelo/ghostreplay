@@ -41,6 +41,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
 import app.api.blunder as blunder_api
+import app.api.imports as imports_api
 import app.api.session as session_api
 import app.graph_write_lock as graph_write_lock
 from app.api.session import SessionMoveInput
@@ -250,11 +251,12 @@ def test_source_scan_shared_graph_writers_acquire_lock_first():
             f"{func.__name__} calls {upsert_name} before acquiring the lock"
         )
 
-    # The two PRODUCTION writers acquire the lock before the shared upsert.
+    # The PRODUCTION writers acquire the lock before the shared upsert.
     _acquire_precedes_upsert(blunder_api._record_target, "_upsert_positions")
     _acquire_precedes_upsert(
         session_api._run_graph_evidence_txn, "_upsert_session_position_graph"
     )
+    _acquire_precedes_upsert(imports_api._write_game, "_upsert_session_position_graph")
 
     # Repo-wide caller allowlist: scan every production .py under app/ and scripts/.
     backend_root = pathlib.Path(inspect.getsourcefile(session_api)).parents[2]
@@ -270,6 +272,7 @@ def test_source_scan_shared_graph_writers_acquire_lock_first():
     }
     assert _callsites(files, "_upsert_session_position_graph", backend_root) == {
         "app/api/session.py::_run_graph_evidence_txn",
+        "app/api/imports.py::_write_game",
         # Sanctioned lock-free admin migration: single-threaded, quiet-window only,
         # MUST NOT run concurrently with live uploads (see the backfill module
         # docstring). Explicitly allowlisted so a NEW *production* caller — which

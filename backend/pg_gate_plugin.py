@@ -212,6 +212,8 @@ REQUIRED_PG_GATE_TESTS = frozenset({
     "test_drill_assignments_migration.py::test_pg_drill_assignments_migration",
     "test_drill_scheduler_pg.py::test_pg_starts_at_once_get_different_targets",
     "test_imported_games_migration.py::test_pg_imported_games_migration",
+    "test_lichess_import_pg.py::test_pg_two_imports_of_one_game_store_it_once",
+    "test_lichess_import_pg.py::test_pg_games_can_be_imported_again_after_a_purge",
     # Compact decision targeting: migration, counter parity and snapshot/upsert races.
     "test_opponent_decision_retention_migration.py::test_pg_backfill_command_refuses_initialized_deadlines",
     "test_opponent_decision_record.py::test_pg_conflicting_decisions_publish_only_winning_fact",
