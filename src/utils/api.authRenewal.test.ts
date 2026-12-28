@@ -467,6 +467,255 @@ describe("the request's own signal", () => {
   })
 })
 
+describe('an unexpired token that the server refuses', () => {
+  const refusal = () => json({ detail: 'Invalid token.' }, 401)
+  /** Accept these tokens only, as a server with a new signing key does. */
+  const acceptOnly = (...tokens: string[]) =>
+    api.mockImplementation((init) => {
+      const { Authorization } = init.headers as Record<string, string>
+      return tokens.includes(Authorization?.replace('Bearer ', ''))
+        ? json({ games: [], mode: 'engine' })
+        : refusal()
+    })
+
+  it('is replaced by one login, and the request is sent again intact', async () => {
+    const oldToken = makeToken(6 * DAY)
+    const newToken = makeToken(7 * DAY)
+    setToken(oldToken)
+    acceptOnly(newToken)
+    login.mockImplementation(() => loggedIn(newToken))
+
+    await uploadSessionMoves(SESSION_ID, [], { uploadKind: 'revert' })
+
+    expect([0, 1].map(bearerOf)).toEqual([oldToken, newToken])
+    expect(api.mock.calls[1][0].body).toBe(api.mock.calls[0][0].body)
+    expect(headersOf(1)['X-Client-Request-ID']).toBe(
+      headersOf(0)['X-Client-Request-ID'],
+    )
+    expect(storedToken()).toBe(newToken)
+    expect(login).toHaveBeenCalledTimes(1)
+    expect(requestEvents()).toEqual([
+      expect.objectContaining({ status: 200, ok: true, attempts: 2 }),
+    ])
+  })
+
+  it('costs one login for concurrent requests, even when a refusal arrives late', async () => {
+    const newToken = makeToken(7 * DAY)
+    setToken(makeToken(6 * DAY))
+    acceptOnly(newToken)
+    login.mockImplementation(() => loggedIn(newToken))
+    const late = deferred<Response>()
+    api.mockReturnValueOnce(late.promise)
+
+    const slow = fetchHistory()
+    await Promise.all([fetchHistory(), getStatsAchievements()])
+    late.resolve(refusal())
+    await slow
+
+    expect(login).toHaveBeenCalledTimes(1)
+    expect(bearerOf(api.mock.calls.length - 1)).toBe(newToken)
+  })
+
+  it('is sent again only once when the new token is refused too', async () => {
+    setToken(makeToken(6 * DAY))
+    acceptOnly()
+    login.mockImplementation(() => loggedIn(makeToken(7 * DAY)))
+
+    const first = await outcomeOf(fetchHistory())
+    // The credentials work, so a write must not be dropped over this.
+    expectUnavailable(first.error)
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(requestEvents()).toEqual([
+      expect.objectContaining({ status: 401, attempts: 2, error_kind: 'http' }),
+    ])
+
+    // Not a login per request either, but it is tried again soon.
+    expectUnavailable((await outcomeOf(fetchHistory())).error)
+    expect(login).toHaveBeenCalledTimes(1)
+    await settle(11 * SECOND)
+    await outcomeOf(fetchHistory())
+    expect(login).toHaveBeenCalledTimes(2)
+  })
+
+  it('is sent again only once even when the second refusal takes long', async () => {
+    setToken(makeToken(6 * DAY))
+    login.mockImplementation(() => loggedIn(makeToken(7 * DAY)))
+    const slowRefusal = () =>
+      new Promise<Response>((resolve) => {
+        setTimeout(() => resolve(refusal()), 11 * SECOND)
+      })
+    api.mockImplementationOnce(refusal).mockImplementation(slowRefusal)
+
+    const request = outcomeOf(fetchHistory())
+    await settle(MINUTE)
+
+    expectUnavailable((await request).error)
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(login).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails retryably when the signing key changes just after a renewal', async () => {
+    const renewed = makeToken(7 * DAY)
+    setToken(makeToken(HOUR))
+    login.mockImplementation(() => loggedIn(renewed))
+    await fetchHistory()
+    await settle()
+    expect(storedToken()).toBe(renewed)
+
+    const newToken = makeToken(7 * DAY)
+    acceptOnly(newToken)
+    login.mockImplementation(() => loggedIn(newToken))
+    await settle(3 * SECOND)
+    expectUnavailable((await outcomeOf(fetchHistory())).error)
+    expect(login).toHaveBeenCalledTimes(1)
+
+    await settle(8 * SECOND)
+    await fetchHistory()
+    expect(storedToken()).toBe(newToken)
+    expect(login).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives up after one login that times out, despite its retries', async () => {
+    setToken(makeToken(6 * DAY))
+    acceptOnly()
+    login.mockImplementation(never)
+
+    const move = outcomeOf(getNextOpponentMove(SESSION_ID, 'fen'))
+    await settle(MINUTE)
+
+    expectUnavailable((await move).error)
+    expect(login).toHaveBeenCalledTimes(1)
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(requestEvents()).toEqual([
+      expect.objectContaining({ status: 401, attempts: 1, error_kind: 'timeout' }),
+    ])
+  })
+
+  it.each([
+    ['the credentials are refused', () => json({ detail: 'Invalid credentials' }, 401)],
+    ['they belong to another account', () => loggedIn(makeToken(7 * DAY, '2'), 2)],
+  ])('stays in place when %s, without a login per request', async (_l, answer) => {
+    const oldToken = makeToken(6 * DAY)
+    setToken(oldToken)
+    acceptOnly()
+    login.mockImplementation(answer)
+
+    const first = await outcomeOf(fetchHistory())
+    await settle(4 * MINUTE)
+    const second = await outcomeOf(fetchHistory())
+
+    expect(first.error).toMatchObject({ status: 401 })
+    expect(second.error).toMatchObject({ status: 401 })
+    expect(login).toHaveBeenCalledTimes(1)
+    // Two requests and one login: nothing was sent again or registered.
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(store).toEqual({
+      [AUTH_STORAGE_KEYS.credentials]: CREDENTIALS,
+      [AUTH_STORAGE_KEYS.token]: oldToken,
+    })
+  })
+
+  it('fails retryably while login is unavailable, and recovers at once', async () => {
+    const newToken = makeToken(7 * DAY)
+    setToken(makeToken(6 * DAY))
+    acceptOnly(newToken)
+    login.mockImplementationOnce(offline)
+
+    expectUnavailable((await outcomeOf(fetchHistory())).error)
+    expect(store[AUTH_STORAGE_KEYS.credentials]).toBe(CREDENTIALS)
+    expect(requestEvents()).toEqual([
+      expect.objectContaining({ status: 401, attempts: 1, error_kind: 'http' }),
+    ])
+
+    login.mockImplementation(() => loggedIn(newToken))
+    await fetchHistory()
+    expect(storedToken()).toBe(newToken)
+  })
+
+  it("uses the request's own retries while login is unavailable", async () => {
+    const newToken = makeToken(7 * DAY)
+    setToken(makeToken(6 * DAY))
+    acceptOnly(newToken)
+    login
+      .mockImplementationOnce(offline)
+      .mockImplementationOnce(offline)
+      .mockImplementation(() => loggedIn(newToken))
+
+    const move = getNextOpponentMove(SESSION_ID, 'fen')
+    await settle(2 * SECOND)
+
+    await expect(move).resolves.toMatchObject({ mode: 'engine' })
+    expect(login).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps those retries for the request that is sent again', async () => {
+    setToken(makeToken(6 * DAY))
+    login.mockImplementation(() => loggedIn(makeToken(7 * DAY)))
+    api
+      .mockImplementationOnce(refusal)
+      .mockImplementationOnce(() => json({}, 503))
+      .mockImplementationOnce(() => json({}, 503))
+      .mockImplementation(() => json({ mode: 'engine' }))
+
+    const move = getNextOpponentMove(SESSION_ID, 'fen')
+    await settle(5 * SECOND)
+
+    await expect(move).resolves.toEqual({ mode: 'engine' })
+    expect(login).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['uses', 'the same account', '1', 2],
+    ['does not use', 'another account', '2', 1],
+  ])('%s a token stored meanwhile for %s', async (_l, _account, sub, sends) => {
+    setToken(makeToken(6 * DAY))
+    const otherToken = makeToken(7 * DAY, sub)
+    acceptOnly(otherToken)
+    const answer = deferred<Response>()
+    api.mockReturnValueOnce(answer.promise)
+
+    const request = outcomeOf(fetchHistory())
+    setToken(otherToken)
+    answer.resolve(refusal())
+    const { error } = await request
+
+    expect(api).toHaveBeenCalledTimes(sends)
+    if (sends === 1) expect(error).toMatchObject({ status: 401 })
+    else expect(error).toBeUndefined()
+    expect(login).not.toHaveBeenCalled()
+    expect(storedToken()).toBe(otherToken)
+  })
+
+  it('stops waiting for the login at the deadline of the request', async () => {
+    setToken(makeToken(6 * DAY))
+    acceptOnly()
+    login.mockImplementation(never)
+
+    const request = outcomeOf(getStatsActivity())
+    await settle(5 * SECOND)
+
+    expect((await request).error).toMatchObject({ name: 'TimeoutError' })
+    expect(requestEvents()).toEqual([
+      expect.objectContaining({ error_kind: 'timeout' }),
+    ])
+  })
+
+  it.each([
+    ['no credentials', () => delete store[AUTH_STORAGE_KEYS.credentials]],
+    ['no token', () => delete store[AUTH_STORAGE_KEYS.token]],
+    ['an undecodable token', () => setToken('not-a-jwt')],
+  ])('leaves the 401 as it is with %s', async (_label, arrange) => {
+    setToken(makeToken(6 * DAY))
+    arrange()
+    acceptOnly()
+
+    const { error } = await outcomeOf(fetchHistory())
+
+    expect(error).toMatchObject({ status: 401 })
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('a wrong local clock', () => {
   it('logs in once per 5 min when new tokens look expired, until the clock is fixed', async () => {
     // The clock is days fast, so even a token just issued looks expired.

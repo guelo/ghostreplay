@@ -486,7 +486,9 @@ there is no cross-tab branch merge protocol.
   updated afterwards, and null means unknown. Issued
   access tokens have a seven-day lifetime. The browser renews one by signing in
   again with the stored credentials: in the background during its last day, or
-  before the next request once it has expired. Server-side refresh tokens are
+  before the next request once it has expired. If the server refuses an unexpired
+  token, as after a signing-key rotation, the browser signs in the same way and
+  sends the request once more. Server-side refresh tokens are
   intentionally deferred. The exact lifecycle is owned by the browser
   [auth context](src/contexts/AuthContext.tsx) and
   [API client](src/utils/api.ts), the backend

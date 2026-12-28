@@ -567,6 +567,8 @@ const RENEWAL_WINDOW_MS = 24 * 60 * 60 * 1000
 const EXPIRY_MARGIN_MS = 60_000
 const UNAVAILABLE_THROTTLE_MS = 10_000
 const SETTLED_THROTTLE_MS = 5 * 60_000
+/** A token refused this soon after its login does not earn another login yet. */
+const REFUSED_NEW_TOKEN_THROTTLE_MS = 10_000
 
 export type RenewalResult =
   /** The new token is stored. */
@@ -580,14 +582,17 @@ export type RenewalResult =
   | { status: 'superseded' }
   /** There are no credentials, or the server refused them. */
   | { status: 'rejected' }
-  /** The login got no usable answer; the credentials may still be good. */
+  /**
+   * The login got no usable answer, or the server refused the token from a login
+   * moments ago. Either may pass; the credentials may still be good.
+   */
   | { status: 'unavailable'; error: unknown; timedOut: boolean }
 
 type RenewalListener = (response: AuthResponse) => void
 
 let renewalInFlight: Promise<RenewalResult> | null = null
 let renewalListener: RenewalListener | null = null
-/** The last outcome `ensureFreshToken` saw, valid only while `token` is stored. */
+/** The last outcome a request or claim saw, valid only while `token` is stored. */
 let lastRenewal: {
   token: string | null
   status: RenewalResult['status']
@@ -668,15 +673,21 @@ export const renewAccessToken = (): Promise<RenewalResult> => {
   return renewalInFlight
 }
 
-const isRenewalThrottled = (token: string, expired: boolean): boolean => {
+/** Why a token needs replacing: by the local clock, or because the server said so. */
+type RenewalReason = 'expiring' | 'expired' | 'refused'
+
+const isRenewalThrottled = (token: string, reason: RenewalReason): boolean => {
   if (!lastRenewal || lastRenewal.token !== token) return false
   const elapsed = Date.now() - lastRenewal.at
   // Negative: the clock was set back, so the saved time says nothing.
   if (elapsed < 0) return false
   if (lastRenewal.status === 'unavailable') {
-    // With an expired token the login replaces the request rather than adding to
-    // it, so another try costs nothing and recovers as soon as the network does.
-    return !expired && elapsed < UNAVAILABLE_THROTTLE_MS
+    // Without a usable token the request cannot succeed anyway, so another try
+    // costs little and recovers as soon as the network does.
+    return reason === 'expiring' && elapsed < UNAVAILABLE_THROTTLE_MS
+  }
+  if (lastRenewal.status === 'renewed' && reason === 'refused') {
+    return elapsed < REFUSED_NEW_TOKEN_THROTTLE_MS
   }
   return elapsed < SETTLED_THROTTLE_MS
 }
@@ -732,7 +743,7 @@ export const ensureFreshToken = (
   if (!(remainingMs <= RENEWAL_WINDOW_MS)) return undefined
 
   const expired = remainingMs < EXPIRY_MARGIN_MS
-  if (isRenewalThrottled(token, expired)) return undefined
+  if (isRenewalThrottled(token, expired ? 'expired' : 'expiring')) return undefined
 
   const renewal = renewAndRemember()
   if (expired) return raceAbort(renewal, signal)
@@ -741,12 +752,43 @@ export const ensureFreshToken = (
 }
 
 /**
+ * Replace a token the server answered with a 401 although it has not expired, as
+ * after a change of the signing key. Resolves with undefined when there is
+ * nothing to do: the stored token is already another one, its credentials were
+ * refused recently, or `signal` aborted. Afterwards, compare what is stored with
+ * `token` to see whether sending again makes sense.
+ */
+export const replaceRefusedToken = async (
+  token: string,
+  signal?: AbortSignal | null,
+): Promise<RenewalResult | undefined> => {
+  if (signal?.aborted) return undefined
+  if (localStorage.getItem(AUTH_STORAGE_KEYS.token) !== token) return undefined
+  // Without a readable account, a login could switch accounts unnoticed.
+  if (!readTokenPayload(token)) return undefined
+  if (isRenewalThrottled(token, 'refused')) {
+    if (lastRenewal?.status !== 'renewed') return undefined
+    // The credentials just worked, so this is not final: the signing key may be
+    // changing right now.
+    return {
+      status: 'unavailable',
+      error: new Error('Could not renew sign-in. Try again in a few seconds.'),
+      timedOut: false,
+    }
+  }
+  return raceAbort(renewAndRemember(), signal)
+}
+
+const bearerTokenOf = (init: RequestInit): string =>
+  (init.headers as Record<string, string>).Authorization.replace(/^Bearer /, '')
+
+/**
  * `init` with the token stored now, provided it belongs to the account the
  * request was made for: one account's write is never sent as another's.
  */
 const withStoredToken = (init: RequestInit): RequestInit => {
   const headers = init.headers as Record<string, string>
-  const original = readTokenPayload(headers.Authorization.replace(/^Bearer /, ''))
+  const original = readTokenPayload(bearerTokenOf(init))
   const token = localStorage.getItem(AUTH_STORAGE_KEYS.token)
   const stored = token ? readTokenPayload(token) : null
   if (!original || !stored || stored.sub !== original.sub) return init
@@ -786,8 +828,17 @@ const requestJson = async <T>(
   // Span the whole logical request (across retries and token renewal) so
   // duration/attempts reflect what the caller actually waited for.
   const start = performance.now()
+  const renewalUnavailable = () =>
+    new ApiError(`${fallbackMessage}: could not renew sign-in`, {
+      status: 0,
+      code: 'auth_renewal_unavailable',
+      retryable: true,
+    })
+  // Replacing a refused token earns one more attempt, on top of the retries.
+  let lastAttempt = retries
+  let resentWithNewToken = false
 
-  for (let attempt = 0; attempt <= retries; attempt += 1) {
+  for (let attempt = 0; attempt <= lastAttempt; attempt += 1) {
     const attempts = attempt + 1
 
     let attemptInit = requestInit
@@ -798,7 +849,7 @@ const requestJson = async <T>(
         // Sending the expired token would earn a 401, which callers treat as
         // final. A login that timed out is not retried: the caller has waited
         // long enough.
-        if (attempt < retries && !renewal.timedOut) {
+        if (attempt < lastAttempt && !renewal.timedOut) {
           await delay(RETRY_BASE_DELAY_MS * 2 ** attempt)
           continue
         }
@@ -812,11 +863,7 @@ const requestJson = async <T>(
           errorKind: renewal.timedOut ? 'timeout' : 'network',
           telemetry,
         })
-        throw new ApiError(`${fallbackMessage}: could not renew sign-in`, {
-          status: 0,
-          code: 'auth_renewal_unavailable',
-          retryable: true,
-        })
+        throw renewalUnavailable()
       }
       // A retry needs this even when it did not wait: another request may have
       // renewed the token during the backoff.
@@ -830,7 +877,7 @@ const requestJson = async <T>(
       // Network-level failure (offline, DNS, CORS, timeout) — the server never
       // answered. Retry transient ones; report only the final outcome. A
       // deliberate cancellation is not an outcome, so it is never reported.
-      if (attempt < retries) {
+      if (attempt < lastAttempt) {
         await delay(RETRY_BASE_DELAY_MS * 2 ** attempt)
         continue
       }
@@ -913,7 +960,35 @@ const requestJson = async <T>(
       }
       throw bodyError
     }
-    if (attempt < retries && apiError.retryable) {
+    let errorKind: ApiRequestErrorKind = 'http'
+    if (response.status === 401 && isAuthenticated) {
+      // The server checks the token before it runs a route, so nothing has
+      // happened yet and sending a write again cannot repeat it.
+      const refused = bearerTokenOf(attemptInit)
+      // One replacement per request, however long the second answer took.
+      const renewal = resentWithNewToken
+        ? undefined
+        : await replaceRefusedToken(refused, init.signal)
+      if (resentWithNewToken || renewal?.status === 'unavailable') {
+        // As with an expired token: not the final 401, so callers keep the write.
+        const timedOut = renewal?.status === 'unavailable' && renewal.timedOut
+        if (attempt < lastAttempt && !timedOut) {
+          await delay(RETRY_BASE_DELAY_MS * 2 ** attempt)
+          continue
+        }
+        apiError = renewalUnavailable()
+        // The status stays: the server did answer this request.
+        if (timedOut) errorKind = 'timeout'
+      } else if (
+        // Once the signal has aborted, the next fetch rejects with its reason.
+        init.signal?.aborted ||
+        bearerTokenOf(withStoredToken(attemptInit)) !== refused
+      ) {
+        resentWithNewToken = true
+        lastAttempt += 1
+        continue
+      }
+    } else if (attempt < lastAttempt && apiError.retryable) {
       await delay(RETRY_BASE_DELAY_MS * 2 ** attempt)
       continue
     }
@@ -924,7 +999,7 @@ const requestJson = async <T>(
       ok: false,
       durationMs: performance.now() - start,
       attempts,
-      errorKind: 'http',
+      errorKind,
       requestId: readRequestId(response),
       telemetry,
     })

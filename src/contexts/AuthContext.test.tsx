@@ -814,6 +814,63 @@ describe('AuthContext', () => {
       expect(result.current.isLoading).toBe(false)
     })
 
+    it('claims with a new token when the server refuses the stored one', async () => {
+      storeSession(tokenFor(1, WEEK))
+      const { result } = await boot()
+      const newToken = tokenFor(1, 2 * WEEK)
+      login.mockImplementation(() => loggedIn(1, newToken))
+      claim
+        .mockImplementationOnce(() => respond({ detail: 'Invalid or expired token' }, 401))
+        .mockImplementation(() => loggedIn(1, tokenFor(1, WEEK, false)))
+
+      await act(() => result.current.claimAccount('claimed', 'secret-2'))
+
+      expect(claim).toHaveBeenCalledTimes(2)
+      expect(claim.mock.calls[1][0].headers).toMatchObject({
+        Authorization: `Bearer ${newToken}`,
+      })
+      expect(result.current.user?.isAnonymous).toBe(false)
+    })
+
+    it.each([
+      ['is refused', () => respond({ detail: 'Nope' }, 401), 'Invalid or expired token'],
+      ['is unavailable', () => Promise.reject(new TypeError('Failed to fetch')), 'Failed to fetch'],
+    ])('claims once and keeps the account when that login %s', async (_l, answer, message) => {
+      storeSession(tokenFor(1, WEEK))
+      const { result } = await boot()
+      const before = { ...mockLocalStorage }
+      login.mockImplementation(answer)
+      claim.mockImplementation(() => respond({ detail: 'Invalid or expired token' }, 401))
+
+      await act(async () => {
+        await expect(
+          result.current.claimAccount('claimed', 'secret-2'),
+        ).rejects.toThrow(message)
+      })
+
+      expect(claim).toHaveBeenCalledTimes(1)
+      expect(mockLocalStorage).toEqual(before)
+      expect(result.current.user?.id).toBe(1)
+    })
+
+    it('does not claim again after another tab switched accounts', async () => {
+      storeSession(tokenFor(1, WEEK))
+      const { result } = await boot()
+      claim.mockImplementation(() => {
+        storeSession(tokenFor(2, WEEK))
+        return respond({ detail: 'Invalid or expired token' }, 401)
+      })
+
+      await act(async () => {
+        await expect(
+          result.current.claimAccount('claimed', 'secret-2'),
+        ).rejects.toThrow(/different account/)
+      })
+
+      expect(claim).toHaveBeenCalledTimes(1)
+      expect(login).not.toHaveBeenCalled()
+    })
+
     it("refuses to claim another tab's account", async () => {
       storeSession(tokenFor(1, WEEK))
       const { result } = await boot()

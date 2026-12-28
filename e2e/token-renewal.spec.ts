@@ -49,3 +49,35 @@ test('a tab left open past token expiry keeps working without a reload', async (
     expiredToken,
   )
 })
+
+test('a page load recovers when the server refuses an unexpired token', async ({
+  page,
+  loginAs,
+}) => {
+  await loginAs(page, 'due')
+  // Runs after the fixture's script: a token signed with a key the server no
+  // longer uses.
+  await page.addInitScript((key) => {
+    const [header, body] = localStorage.getItem(key)!.split('.')
+    localStorage.setItem(key, `${header}.${body}.${'A'.repeat(43)}`)
+  }, TOKEN_KEY)
+
+  const logins: string[] = []
+  const refused: string[] = []
+  page.on('response', (response) => {
+    if (!response.url().startsWith(`${apiURL}/api/`)) return
+    if (response.status() === 401) refused.push(response.url())
+    if (response.url().endsWith('/api/auth/login') && response.request().method() === 'POST') {
+      logins.push(response.url())
+    }
+  })
+
+  await page.goto('/blunders')
+
+  await expect(page.getByRole('option').first()).toBeVisible()
+  expect(refused.length).toBeGreaterThan(0)
+  expect(logins).toHaveLength(1)
+  expect(
+    await page.evaluate((key) => localStorage.getItem(key)!.split('.')[2], TOKEN_KEY),
+  ).not.toBe('A'.repeat(43))
+})

@@ -12,6 +12,7 @@ import {
   ensureFreshToken,
   onNextTokenRenewal,
   renewAccessToken,
+  replaceRefusedToken,
   requestAuth,
   resolveApiEndpointBaseUrl,
   type AuthResponse,
@@ -106,6 +107,41 @@ const userFromLogin = (response: AuthResponse): User => ({
   username: response.username,
   isAnonymous: readTokenPayload(response.token)?.is_anonymous ?? true,
 })
+
+/**
+ * The stored token, provided it still belongs to `userId`: another tab may have
+ * signed in as someone else, and a claim must not rename that account.
+ */
+const readTokenOf = (userId: number): string => {
+  const token = localStorage.getItem(AUTH_STORAGE_KEYS.token)
+  const payload = token ? readTokenPayload(token) : null
+  if (!token || !payload || Number(payload.sub) !== userId) {
+    throw new Error(
+      'This browser is now signed in to a different account. ' +
+        'Reload the page before registering.',
+    )
+  }
+  return token
+}
+
+/** Claim, once more with a new token if the server refuses the stored one. */
+const claimAs = async (
+  userId: number,
+  newUsername: string,
+  newPassword: string,
+): Promise<AuthResponse> => {
+  const token = readTokenOf(userId)
+  try {
+    return await apiClaim(token, newUsername, newPassword)
+  } catch (err) {
+    if (!(err instanceof AuthError) || err.status !== 401) throw err
+    const renewal = await replaceRefusedToken(token)
+    if (renewal?.status === 'unavailable') throw renewal.error
+    const newToken = readTokenOf(userId)
+    if (newToken === token) throw err
+    return apiClaim(newToken, newUsername, newPassword)
+  }
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AuthState>({
@@ -310,17 +346,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const renewal = await ensureFreshToken()
         if (renewal?.status === 'unavailable') throw renewal.error
-        // Read once, and check the account: another tab may have signed in as
-        // someone else, and this must not rename that account.
-        const token = localStorage.getItem(AUTH_STORAGE_KEYS.token)
-        const payload = token ? readTokenPayload(token) : null
-        if (!token || !payload || Number(payload.sub) !== userId) {
-          throw new Error(
-            'This browser is now signed in to a different account. ' +
-              'Reload the page before registering.',
-          )
-        }
-        const response = await apiClaim(token, newUsername, newPassword)
+        const response = await claimAs(userId, newUsername, newPassword)
         storeCredentials({ username: newUsername, password: newPassword })
         onNextTokenRenewal(null)
         localStorage.setItem(AUTH_STORAGE_KEYS.token, response.token)
