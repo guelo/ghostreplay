@@ -86,6 +86,30 @@ its output directory at startup.
 All of these resolve in exactly one place, `e2e/env.ts`; never re-derive a
 default at a call site.
 
+## Retries and Traces
+
+With `CI=1` a failed test is retried twice, and the first retry records a trace.
+On Node 26, Playwright 1.59 and earlier cannot save it: their zip reader never
+finishes an entry over 64KB, so the first retry passes its body and then hangs
+until the test timeout (g-e2e-retry-hang).
+
+An outdated install fails sooner in the pre-push hook, which turns deprecations
+into errors: Playwright crashes before any test starts with
+`DEP0205: module.register() is deprecated`. Compare
+`npx --no-install playwright --version` with `package-lock.json`, then check
+`ls -ld node_modules` **before reinstalling**. Worktrees often symlink it to the
+main checkout, and `npm ci` through that link empties the shared folder for every
+checkout using it.
+
+- **A real directory:** run `npm ci` here. If other worktrees link to it, wait
+  until nothing is using it.
+- **A symlink:** run `npm ci` in the main checkout, once that has the new lockfile
+  and nothing is using its `node_modules`. To upgrade only this worktree instead,
+  remove just the link with `rm node_modules` (no trailing slash, no `-r`), then
+  run `npm ci` here.
+
+Then run `npx playwright install chromium`.
+
 ## Screenshot Gallery (`e2e/screenshots/`)
 
 `npm run test:e2e:screens` captures a fixed first-pass inventory of UI states

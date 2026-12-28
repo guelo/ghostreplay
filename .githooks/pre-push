@@ -193,17 +193,12 @@ run_gate \
   true \
   env NODE_OPTIONS="$NODE_OPTIONS --disable-warning=ExperimentalWarning" npm run test:scripts:run -- --no-color
 
-# Playwright's own config loader calls the deprecated module.register()
-# (DEP0205, node_modules/playwright/lib/common/esmLoaderHost.js) on Node >=26,
-# so --throw-deprecation crashes the run before any test starts. Drop it for
-# this gate only and suppress that specific warning. Any other deprecation,
-# including one from our own e2e code, still fails the gate.
 run_gate \
   "Frontend end-to-end tests" \
   "Frontend end-to-end tests (screenshot gallery excluded)" \
   "$output_dir/frontend-e2e-tests.out" \
   true \
-  env NODE_OPTIONS="${NODE_OPTIONS//--throw-deprecation/} --disable-warning=DEP0205" npm run test:e2e:run
+  npm run test:e2e:run
 
 if [ -x backend/.venv/bin/python ]; then
   run_gate \
