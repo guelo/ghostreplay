@@ -1611,6 +1611,94 @@ describe("ChessGame characterization safeguards", () => {
     localStorage.removeItem("ghostreplay_drill_prefs");
   });
 
+  describe("perfect streak records", () => {
+    const line = ["e4", "e5", "Nf3", "Nc6", "Bb5", "a6", "Ba4", "Nf6", "O-O"];
+    const game = new Chess();
+    const history = line.map((san) => {
+      const move = game.move(san);
+      return { san, fen: game.fen(), uci: `${move.from}${move.to}` };
+    });
+    const bestMoves = new Map(
+      [0, 2, 4, 6, 8].map((moveIndex): [number, AnalysisResult] => [
+        moveIndex,
+        {
+          id: `analysis-${moveIndex}`,
+          move: history[moveIndex].uci,
+          bestMove: history[moveIndex].uci,
+          bestEval: 20,
+          playedEval: 20,
+          currentPositionEval: 20,
+          playedEvalMate: null,
+          currentPositionEvalMate: null,
+          moveIndex,
+          delta: 0,
+          classification: "best",
+          blunder: false,
+          recordable: false,
+        },
+      ]),
+    );
+
+    const startSession = async (isDrill: boolean) => {
+      await act(async () => {
+        gameAnalysisStore.getState().clearAll();
+        useGameStore.setState({
+          sessionId: isDrill ? "session-drill" : "session-game",
+          isGameActive: true,
+          playerColor: "white",
+          boardOrientation: "white",
+          moveHistory: [],
+          liveFen: STARTING_FEN,
+          drillOpeningKey: isDrill ? "target-fen" : null,
+          drillState: isDrill ? "root_reached" : null,
+        });
+      });
+    };
+    const showPlies = async (plies: number) => {
+      await act(async () => {
+        gameAnalysisStore.setState({ analysisMap: bestMoves });
+        useGameStore.setState({
+          moveHistory: history.slice(0, plies),
+          liveFen: history[plies - 1].fen,
+        });
+      });
+    };
+
+    beforeEach(() => {
+      getStatsAchievementsMock.mockResolvedValue({
+        perfect_streak: { personal_best: 2 },
+      });
+    });
+
+    it("leaves the best unchanged for the next game after a drill streak", async () => {
+      await startSession(true);
+      render(<ChessGame />);
+      await act(async () => {});
+      await showPlies(7);
+      await showPlies(9);
+      expect(screen.queryByText(/New record/)).not.toBeInTheDocument();
+
+      await startSession(false);
+      await showPlies(1);
+      expect(
+        screen.getByLabelText("Perfect streak 1, best 2"),
+      ).toBeInTheDocument();
+    });
+
+    it("sets a record in a normal game", async () => {
+      await startSession(false);
+      render(<ChessGame />);
+      await act(async () => {});
+      await showPlies(7);
+      await showPlies(9);
+
+      expect(screen.getByText("New record: 5")).toBeInTheDocument();
+      expect(
+        screen.getByLabelText("Perfect streak 5, best 5"),
+      ).toBeInTheDocument();
+    });
+  });
+
   it("stops a post-root drill when player analysis exceeds strictness", async () => {
     useGameStore.setState({
       sessionId: "session-characterization",
