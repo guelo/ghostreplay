@@ -510,6 +510,23 @@ describe("useOpeningsTree — following a score rebuild (g-score-freshness)", ()
     expect(result.current.scoresUpdating).toBe(false);
   });
 
+  it("names the scores on screen, and checks for newer ones on request", async () => {
+    const { result, rerender } = await mount();
+    const shown = result.current.scoreSnapshot;
+    expect(shown?.batchComputedAt).toBe(result.current.batchComputedAt);
+
+    server.batch = NEW;
+    act(() => result.current.checkScores());
+    await advance(0);
+    expect(result.current.scoreSnapshot?.batchComputedAt).toBe(NEW);
+
+    // The old color's tree stays on screen until the other color's arrives.
+    getOpeningTreeMock.mockReturnValueOnce(new Promise(() => {}));
+    rerender(route([], "black"));
+    await advance(0);
+    expect(result.current.scoreSnapshot).toBeNull();
+  });
+
   it("fetches the other color again after a tab return", async () => {
     const { rerender } = await mount();
     rerender(route([], "black"));

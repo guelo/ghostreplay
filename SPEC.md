@@ -102,8 +102,11 @@ evidence or score-boundary protocol.
 ### Openings and drills
 
 The openings area separates White and Black repertoires, lets a player explore
-a scored opening tree, and can start a drill from a selected branch. A drill is
-unrated and remains outside normal game history and statistics. After stopping,
+a scored opening tree, and can start a drill from a selected branch. On
+`/openings`, "Why this score?" on the selected card explains that score in words. It
+[recomputes the score](backend/app/opening_score_explain.py) from the player's games
+only when asked, and gives no details unless the result matches the published one.
+A drill is unrated and remains outside normal game history and statistics. After stopping,
 Analyze opens transient review and finalizes the drill through abandon without
 creating a rating event or saved game. For registered openings, opponent guidance
 continues after the target position along score-relevant reference or routing

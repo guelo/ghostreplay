@@ -104,6 +104,9 @@ interface OpeningTreeNodeCardProps {
    *  card. Kept as an injected node so the card stays router-free. */
   footerAction?: ReactNode;
 
+  /** Expanded: optional detail about the score, between the metrics and the footer. */
+  scoreDetails?: ReactNode;
+
   /** When true, this card's score is still being computed server-side, so the
    *  score + grade slot renders a loading placeholder instead of "—" (g-a5v3).
    *
@@ -666,6 +669,7 @@ function OpeningTreeNodeCard({
   ariaLabel,
   onCollapse,
   footerAction,
+  scoreDetails,
   scorePending,
   scoreChange,
   scoreChangePhase,
@@ -739,6 +743,7 @@ function OpeningTreeNodeCard({
         scoreChangePhase={scoreChangePhase}
         bestStreak={bestStreak}
       />
+      {scoreDetails}
       {footerAction && (
         // Raised above the collapse overlay (z-index) so it stays clickable; its
         // clicks are stopped so tapping it never collapses the card.

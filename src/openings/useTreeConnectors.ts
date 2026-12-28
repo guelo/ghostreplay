@@ -143,12 +143,14 @@ export function useTreeConnectors({
     window.addEventListener("resize", schedule);
     // capture: true so vertical scrolls inside individual columns also fire.
     scroller?.addEventListener("scroll", schedule, true);
-    // The active column's expanded card embeds a board that can resize after
-    // mount. jsdom lacks ResizeObserver, so guard before constructing it.
+    // Selected cards can grow in place ("Why this score?"), which moves their center
+    // without resizing the canvas. jsdom lacks ResizeObserver, so guard before
+    // constructing it.
     let ro: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(schedule);
       if (canvasRef.current) ro.observe(canvasRef.current);
+      for (const el of selectedNodeElsRef.current.values()) ro.observe(el);
     }
 
     return () => {

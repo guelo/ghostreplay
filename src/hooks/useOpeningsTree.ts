@@ -3,6 +3,7 @@ import {
   getOpeningTree,
   getOpeningTreeStatus,
   type OpeningPlayerColor,
+  type OpeningScoreSnapshot,
   type TreeResponse,
 } from "../utils/api";
 import { buildTreeView, type TreeView } from "../openings/treeView";
@@ -53,6 +54,11 @@ export interface UseOpeningsTreeResult {
   batchComputedAt: string | null;
   /** The displayed scores still miss the player's latest games. */
   scoresUpdating: boolean;
+  /** The published scores on screen. Null without any, and while the tree on screen
+   *  is still the other color's. */
+  scoreSnapshot: OpeningScoreSnapshot | null;
+  /** Ask whether newer scores exist and, if so, follow them until they are shown. */
+  checkScores: () => void;
   retry: () => void;
 }
 
@@ -727,6 +733,15 @@ export function useOpeningsTree(
   // using a previous route's line.
   const isCurrent = render.routeKey === currentRouteKey;
 
+  const shown = render.response;
+  const scoreSnapshot =
+    shown?.batch_computed_at && shown.player_color === playerColor
+      ? {
+          modelVersion: shown.model_version,
+          batchComputedAt: shown.batch_computed_at,
+        }
+      : null;
+
   return {
     view,
     pageStatus: render.pageStatus,
@@ -737,6 +752,8 @@ export function useOpeningsTree(
     batchComputedAt: render.response?.batch_computed_at ?? null,
     scoresUpdating:
       render.response !== null && render.response === outdatedResponse,
+    scoreSnapshot,
+    checkScores,
     retry,
   };
 }

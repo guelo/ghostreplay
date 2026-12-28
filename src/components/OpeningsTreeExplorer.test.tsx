@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "../test/utils";
+import { act, fireEvent, render, screen, waitFor } from "../test/utils";
 import type { UseOpeningsTreeResult } from "../hooks/useOpeningsTree";
 import type {
   DisplayNode,
@@ -10,6 +10,8 @@ import type { OpeningTreeNodeView } from "./OpeningTreeNodeCard";
 const mocks = vi.hoisted(() => ({
   useOpeningsTree: vi.fn(),
   retry: vi.fn(),
+  checkScores: vi.fn(),
+  getScoreExplanation: vi.fn(),
 }));
 
 vi.mock("../contexts/useAuth", () => ({
@@ -21,6 +23,12 @@ vi.mock("../contexts/useAuth", () => ({
 
 vi.mock("../hooks/useOpeningsTree", () => ({
   useOpeningsTree: (...args: unknown[]) => mocks.useOpeningsTree(...args),
+}));
+
+vi.mock("../utils/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../utils/api")>()),
+  getScoreExplanation: (...args: unknown[]) =>
+    mocks.getScoreExplanation(...args),
 }));
 
 vi.mock("../openings/useTreeConnectors", () => ({
@@ -215,6 +223,11 @@ function hookResult(
     isSettled: true,
     batchComputedAt: "2026-07-30T00:00:00Z",
     scoresUpdating: false,
+    scoreSnapshot: {
+      modelVersion: "sm-test",
+      batchComputedAt: "2026-07-30T00:00:00Z",
+    },
+    checkScores: mocks.checkScores,
     retry: mocks.retry,
     ...overrides,
   };
@@ -395,5 +408,196 @@ describe("OpeningsTreeExplorer", () => {
       .getAllByTestId("explorer-board")
       .map((board) => board.dataset.boardId);
     expect(new Set(boardIds).size).toBe(boardIds.length);
+  });
+});
+
+describe("Why this score?", () => {
+  const toggle = () => screen.getByRole("button", { name: /why this score/i });
+  const explorer = (color: "white" | "black" = "white") => (
+    <OpeningsTreeExplorer
+      route={{ playerColor: color, moves: [], opening: null }}
+      onSelectLine={vi.fn()}
+      expandedAction={{ label: "Start Drill", onSelect: vi.fn() }}
+      explainScores
+    />
+  );
+  const concentratedOn = (san: string) => ({
+    status: "ok",
+    fading: null,
+    turn: {
+      side: "opponent",
+      replies: {
+        listed_by_book: true,
+        book_transposes: false,
+        counted: 5,
+        unpractised: 4,
+        met_outside_book: 0,
+        met_transposing: 0,
+        repeating: 0,
+      },
+      practised: [{ san, games: 9, met_here: true, quality: "good" }],
+      practised_in_one_game: 0,
+      practised_by_other_orders: 0,
+      unexplored_beyond: false,
+    },
+  });
+  const newerSnapshot = {
+    modelVersion: "sm-test",
+    batchComputedAt: "2026-07-31T00:00:00Z",
+  };
+
+  beforeEach(() => {
+    mocks.checkScores.mockReset();
+    mocks.getScoreExplanation.mockReset();
+    mocks.getScoreExplanation.mockResolvedValue(concentratedOn("c5"));
+    mocks.useOpeningsTree.mockReset();
+    mocks.useOpeningsTree.mockReturnValue(hookResult());
+  });
+
+  it("is not offered unless the page asks for it", () => {
+    renderWithAction();
+    expect(
+      screen.queryByRole("button", { name: /why this score/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("requests the shown score only once opened, also while moves are loading", async () => {
+    mocks.useOpeningsTree.mockReturnValue(
+      hookResult({ appendStatus: "loading", isSettled: false }),
+    );
+    render(explorer());
+    expect(mocks.getScoreExplanation).not.toHaveBeenCalled();
+
+    fireEvent.click(toggle());
+
+    expect(await screen.findByText(/concentrated on 1… c5/)).toBeVisible();
+    expect(mocks.getScoreExplanation).toHaveBeenCalledTimes(1);
+    expect(mocks.getScoreExplanation.mock.calls[0][0]).toEqual({
+      playerColor: "white",
+      fen: E4_FEN,
+      modelVersion: "sm-test",
+      batchComputedAt: "2026-07-30T00:00:00Z",
+    });
+    expect(screen.getByRole("button", { name: "Start Drill" })).toBeEnabled();
+  });
+
+  it("answers for a card without a score without a request", () => {
+    mocks.useOpeningsTree.mockReturnValue(hookResult({ view: rootOnlyView }));
+    render(explorer());
+    fireEvent.click(toggle());
+    expect(screen.getByText(/no score yet/i)).toBeVisible();
+    expect(mocks.getScoreExplanation).not.toHaveBeenCalled();
+  });
+
+  it("drops a late answer after the selection changed, and starts closed", async () => {
+    let answer: (value: unknown) => void = () => {};
+    mocks.getScoreExplanation.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const { rerender } = render(explorer());
+    fireEvent.click(toggle());
+    const { signal } = mocks.getScoreExplanation.mock.calls[0][1];
+
+    mocks.useOpeningsTree.mockReturnValue(
+      hookResult({ view: expandedLineView(["d2d4", "g8f6"], A46_FEN) }),
+    );
+    rerender(explorer());
+    expect(signal.aborted).toBe(true);
+    await act(async () => answer(concentratedOn("c5")));
+
+    expect(toggle()).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(/concentrated/)).not.toBeInTheDocument();
+    expect(mocks.getScoreExplanation).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes the card when the scores changed, then explains the new ones", async () => {
+    mocks.getScoreExplanation.mockResolvedValueOnce({
+      status: "changed",
+      turn: null,
+      fading: null,
+    });
+    const { rerender } = render(explorer());
+    fireEvent.click(toggle());
+    expect(await screen.findByText(/newer scores are on the way/i)).toBeVisible();
+    expect(mocks.checkScores).toHaveBeenCalledTimes(1);
+
+    mocks.useOpeningsTree.mockReturnValue(
+      hookResult({ scoreSnapshot: newerSnapshot }),
+    );
+    rerender(explorer());
+
+    expect(await screen.findByText(/concentrated on 1… c5/)).toBeVisible();
+    expect(mocks.getScoreExplanation.mock.calls[1][0]).toMatchObject(
+      newerSnapshot,
+    );
+    expect(mocks.checkScores).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the answer, or the running request, when closed and reopened", async () => {
+    let answer: (value: unknown) => void = () => {};
+    mocks.getScoreExplanation.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    render(explorer());
+    fireEvent.click(toggle());
+    fireEvent.click(toggle());
+    fireEvent.click(toggle());
+    await act(async () => answer(concentratedOn("c5")));
+    expect(screen.getByText(/concentrated on 1… c5/)).toBeVisible();
+
+    fireEvent.click(toggle());
+    fireEvent.click(toggle());
+    expect(screen.getByText(/concentrated on 1… c5/)).toBeVisible();
+    expect(mocks.getScoreExplanation).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks nothing about newer scores while closed, and asks again after a failure", async () => {
+    mocks.getScoreExplanation.mockRejectedValueOnce(new Error("offline"));
+    const { rerender } = render(explorer());
+    fireEvent.click(toggle());
+    await screen.findByText(/couldn’t load/i);
+    fireEvent.click(toggle());
+    fireEvent.click(toggle());
+    expect(await screen.findByText(/concentrated on 1… c5/)).toBeVisible();
+    expect(mocks.getScoreExplanation).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(toggle());
+    mocks.useOpeningsTree.mockReturnValue(
+      hookResult({ scoreSnapshot: newerSnapshot }),
+    );
+    rerender(explorer());
+    expect(mocks.getScoreExplanation).toHaveBeenCalledTimes(2);
+  });
+
+  it("tells apart loading, unavailable, no evidence and a failed request", async () => {
+    const shows = async (outcome: Promise<unknown>, text: RegExp) => {
+      mocks.getScoreExplanation.mockReturnValueOnce(outcome);
+      const { unmount } = render(explorer());
+      fireEvent.click(toggle());
+      expect(screen.getByText(/looking through your games/i)).toBeVisible();
+      expect(await screen.findByText(text)).toBeVisible();
+      return unmount;
+    };
+    const status = (value: string) =>
+      Promise.resolve({ status: value, turn: null, fading: null });
+
+    (await shows(status("unavailable"), /aren’t available/))();
+    (await shows(status("no_evidence"), /no recorded practice/))();
+    await shows(Promise.reject(new Error("offline")), /couldn’t load/i);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(/concentrated on 1… c5/)).toBeVisible();
+    expect(mocks.checkScores).not.toHaveBeenCalled();
+  });
+
+  it("is withheld while the tree on screen has no scores of this color", () => {
+    mocks.useOpeningsTree.mockReturnValue(hookResult({ scoreSnapshot: null }));
+    render(explorer("black"));
+    expect(
+      screen.queryByRole("button", { name: /why this score/i }),
+    ).not.toBeInTheDocument();
   });
 });

@@ -2724,6 +2724,100 @@ export const getOpeningTreeStatus = async (
   )
 }
 
+/** Which published scores a tree shows: the two `TreeResponse` fields that name them. */
+export interface OpeningScoreSnapshot {
+  modelVersion: string
+  batchComputedAt: string
+}
+
+export type MoveQuality = "good" | "mixed" | "poor"
+
+/** The opponent's replies in one position, by what the score does with them. Where the
+ *  book lists replies, only those count; elsewhere every reply met in a game does. */
+export interface ReplyFacts {
+  listed_by_book: boolean
+  /** The tree offers moves here that the book only knows by another move order. */
+  book_transposes: boolean
+  counted: number
+  /** Counted, but with no recorded response, by any move order. */
+  unpractised: number
+  /** Met in games, but not counted because the book lists others. */
+  met_outside_book: number
+  met_transposing: number
+  /** Left out because they are part of a repetition. */
+  repeating: number
+}
+
+/** Facts about a scored position where the opponent moves next. */
+export interface OpponentTurnFacts {
+  side: "opponent"
+  replies: ReplyFacts
+  /** The most practised replies, at most three. `met_here` is false when every game
+   *  reached the position after the reply by another move order. */
+  practised: {
+    san: string
+    games: number
+    met_here: boolean
+    quality: MoveQuality | null
+  }[]
+  practised_in_one_game: number
+  practised_by_other_orders: number
+  unexplored_beyond: boolean
+}
+
+/** Facts about a scored position where the player moves next. */
+export interface PlayerTurnFacts {
+  side: "player"
+  graded: number
+  quality: MoveQuality | null
+  small_sample: boolean
+  /** The player's most played moves, at most three. */
+  moves: {
+    san: string
+    graded: number
+    quality: MoveQuality | null
+    prepared: boolean
+    replies: ReplyFacts
+  }[]
+  prepared_moves: number
+  /** Prepared moves whose continuations are left out because they repeat. */
+  repeating_moves: number
+  book_continues: boolean
+  /** The tree offers moves here that the book only knows by another move order. */
+  book_transposes: boolean
+  revisits: "low" | "partial" | "high" | null
+  above_best_move: boolean
+}
+
+export interface ScoreExplanation {
+  /** `changed`: newer scores exist or are being built. `unavailable`: these are the
+   *  latest scores, but the server could not reproduce this one. */
+  status: "ok" | "changed" | "unavailable" | "no_evidence"
+  /** Set exactly when `status` is `ok`. */
+  turn: OpponentTurnFacts | PlayerTurnFacts | null
+  /** What time away did to the score; null while scores do not fade. */
+  fading: "unchanged" | "reduced" | null
+}
+
+/** The facts behind one score on screen. The server replays the player's games for it,
+ *  so call it only when the player asks. */
+export const getScoreExplanation = async (
+  params: OpeningScoreSnapshot & { playerColor: OpeningPlayerColor; fen: string },
+  options?: { signal?: AbortSignal },
+): Promise<ScoreExplanation> => {
+  const search = new URLSearchParams({
+    player_color: params.playerColor,
+    fen: params.fen,
+    model_version: params.modelVersion,
+    batch_computed_at: params.batchComputedAt,
+  })
+  return requestJson<ScoreExplanation>(
+    `${API_BASE_URL}/api/openings/score-explanation?${search}`,
+    { method: 'GET', headers: getAuthHeaders(), signal: options?.signal },
+    { fallbackMessage: 'Failed to load score details' },
+  )
+}
+
 export interface OpeningScoreDeltaPollResponse {
   opening_score_changes: OpeningScoreDeltaItem[] | null
   is_fresh: boolean

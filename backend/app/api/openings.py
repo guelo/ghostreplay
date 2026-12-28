@@ -61,6 +61,11 @@ from app.opening_rootcalc import (
 from app.opening_roots import OpeningRoots, get_opening_roots
 from app.opening_roots_transport import opening_roots_response
 from app.opening_score_delta import OpeningScoreDeltaItem, read_opening_score_delta
+from app.opening_score_explain import (
+    ExplanationBusy,
+    ScoreExplanation,
+    explain_position_score,
+)
 from app.opening_streaks import load_opening_streak_records
 from app.security import TokenPayload, get_current_user
 from app.tree_eval import lookup_move_evals, lookup_root_eval
@@ -1642,6 +1647,45 @@ def get_opening_score_delta(
     return OpeningScoreDeltaPollResponse(
         opening_score_changes=items or None, is_fresh=is_fresh
     )
+
+
+@router.get("/score-explanation", response_model=ScoreExplanation)
+def get_score_explanation(
+    player_color: Literal["white", "black"] = Query(...),
+    fen: str = Query(..., max_length=128),
+    model_version: str = Query(..., max_length=64),
+    batch_computed_at: datetime = Query(...),
+    db: Session = Depends(get_db),
+    user: TokenPayload = Depends(get_current_user),
+) -> ScoreExplanation:
+    """The facts behind one Opening Score that the client is showing.
+
+    ``model_version`` and ``batch_computed_at`` are the fields of the same names on the
+    ``/tree`` response the score came from. The answer describes that batch or says, in
+    ``status``, why it cannot. Costs an evidence replay and a scoped scoring run, so the
+    client asks only when the player opens the explanation.
+    """
+    try:
+        normalized = normalize_fen(fen)
+    except (ValueError, IndexError):
+        raise HTTPException(status_code=422, detail="Invalid FEN") from None
+    try:
+        return explain_position_score(
+            db,
+            user.user_id,
+            player_color,
+            normalized,
+            graph=get_opening_graph(),
+            roots=get_opening_roots(),
+            model_version=model_version,
+            batch_computed_at=batch_computed_at,
+        )
+    except ExplanationBusy:
+        raise HTTPException(
+            status_code=503,
+            detail="Score details are busy. Try again in a moment.",
+            headers={"Retry-After": "5"},
+        ) from None
 
 
 @router.get("/tree", response_model=TreeResponse)

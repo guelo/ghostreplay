@@ -83,6 +83,7 @@ function SelectedOpeningsExplorer({
       onCanonicalLine={canonicalizeLine}
       expandedAction={expandedAction}
       streakRecords={streakRecords}
+      explainScores
     />
   );
 }

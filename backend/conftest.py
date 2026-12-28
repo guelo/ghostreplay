@@ -915,6 +915,9 @@ def _explicit_empty_score_routing_snapshot():
     ), patch(
         "app.api.openings.load_strict_densified_edges",
         return_value=EMPTY_DENSIFIED_EDGES,
+    ), patch(
+        "app.opening_score_explain.load_strict_densified_edges",
+        return_value=EMPTY_DENSIFIED_EDGES,
     ):
         yield
 

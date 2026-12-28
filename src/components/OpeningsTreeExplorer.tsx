@@ -11,6 +11,7 @@ import type { Square } from "chess.js";
 import { Chessboard } from "react-chessboard";
 import type { PieceDropHandlerArgs, SquareHandlerArgs } from "react-chessboard";
 import AccountBoundary from "./AccountBoundary";
+import OpeningScoreExplanation from "./OpeningScoreExplanation";
 import OpeningTreeNodeCard from "./OpeningTreeNodeCard";
 import { formatMoveLabel } from "../openings/format";
 import {
@@ -18,6 +19,7 @@ import {
   moveLabelAt,
   resolveDrop,
   type DisplayColumn,
+  type DisplayNode,
 } from "../openings/treeView";
 import { useTreeConnectors } from "../openings/useTreeConnectors";
 import {
@@ -52,6 +54,8 @@ export type OpeningsTreeExplorerProps = {
   };
   /** Best streak per opening key; null while unknown. Omit to leave it out. */
   streakRecords?: OpeningStreakRecords | null;
+  /** Offer "Why this score?" on the expanded card. */
+  explainScores?: boolean;
 };
 
 /** Narrow a raw board coordinate to a chess.js Square (`a1`–`h8`). */
@@ -70,6 +74,7 @@ function TreeColumnView({
   expandedLineValidation,
   expandedActionReasonId,
   streakRecords,
+  renderScoreDetails,
 }: {
   column: DisplayColumn;
   columnIndex: number;
@@ -89,6 +94,7 @@ function TreeColumnView({
   expandedLineValidation: DrillLineValidation | null;
   expandedActionReasonId: string;
   streakRecords?: OpeningStreakRecords | null;
+  renderScoreDetails?: (node: DisplayNode) => React.ReactNode;
 }) {
   // The column hosting the expanded (deepest selected) card is the active one.
   const isActive = column.nodes.some((node) => node.isExpanded);
@@ -147,6 +153,7 @@ function TreeColumnView({
                   ? undefined
                   : (streakRecords?.get(node.view.drillOpeningKey) ?? null)
               }
+              scoreDetails={renderScoreDetails?.(node)}
               // The synthesized root has no target FEN, so it never receives an
               // expanded action. Callers choose the label and behavior.
               footerAction={
@@ -276,6 +283,7 @@ function AccountTree({
   onCanonicalLine,
   expandedAction,
   streakRecords,
+  explainScores = false,
 }: OpeningsTreeExplorerProps) {
   const { playerColor, moves, opening } = route;
   const instanceId = useId().replace(/:/g, "");
@@ -293,6 +301,8 @@ function AccountTree({
     isSettled,
     batchComputedAt,
     scoresUpdating,
+    scoreSnapshot,
+    checkScores,
     retry,
   } = useOpeningsTree({ playerColor, moves, opening });
 
@@ -609,6 +619,26 @@ function AccountTree({
     clearMoveHints();
   };
 
+  const renderScoreDetails =
+    explainScores && view && scoreSnapshot
+      ? (node: DisplayNode) => {
+          // The start position's node has no FEN of its own. It is expanded only while
+          // the board shows it.
+          const fen = node.childFen ?? view.board.fen;
+          return (
+            <OpeningScoreExplanation
+              // Another position or color starts closed.
+              key={`${playerColor} ${fen}`}
+              fen={fen}
+              playerColor={playerColor}
+              node={node.view}
+              snapshot={scoreSnapshot}
+              onOutdated={checkScores}
+            />
+          );
+        }
+      : undefined;
+
   const colorLabel = playerColor === "white" ? "White" : "Black";
   const lastMove = view?.board.lastMove ?? null;
   const lastMoveStyles: Record<string, React.CSSProperties> = lastMove
@@ -904,6 +934,7 @@ function AccountTree({
                         expandedLineValidation={expandedLineValidation}
                         expandedActionReasonId={expandedActionReasonId}
                         streakRecords={streakRecords}
+                        renderScoreDetails={renderScoreDetails}
                       />
                     ))}
 
