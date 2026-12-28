@@ -951,7 +951,7 @@
 
 .chess-elo-slider {
     width: 100%;
-    accent-color: var(--accent);
+    accent-color: var(--brand-primary);
     cursor: pointer;
     height: 6px;
 }
