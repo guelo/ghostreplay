@@ -30,8 +30,12 @@ So there are two things to watch, and they fail on different timescales:
 ## Running the check
 
 Requires the Railway CLI, logged in, in a directory linked to the `ghostreplay`
-project (`railway link`). It needs no database credentials, no venv, and no
-`DATABASE_URL`: it reads the volume through Railway, not through Postgres.
+project (`railway link`), and an SSH key registered with Railway
+(`railway ssh keys add --key ~/.ssh/<key>.pub`): the CLI lists volume files over
+SSH, so a login and a link alone exit 2 with `SSH authentication failed`. For
+cron the key must have no passphrase, because there is no SSH agent to unlock it.
+It needs no database credentials, no venv, and no `DATABASE_URL`: it reads the
+volume through Railway, not through Postgres.
 
 ```bash
 cd /path/to/ghostreplay            # any directory linked to the project
@@ -123,8 +127,11 @@ stand up an SMTP relay for one job, the run reports to a cron monitor
 # Daily production Postgres volume + top-file check (g-stop-pgss-bloat).
 # The ping URL's last path segment is the exit status: 0 succeeds the check,
 # 1 (alerting) and 2 (refused) fail it immediately. The report is the body.
-17 7 * * * cd /path/to/linked-checkout && out=$(python3 backend/scripts/monitor_pg_volume.py 2>&1); curl -fsS -m 10 --retry 3 --data-raw "$out" "https://hc-ping.com/<uuid>/$?" >/dev/null
+17 7 * * * PATH=/dir/of/railway:/usr/local/bin:/usr/bin:/bin; export PATH; cd /path/to/linked-checkout && out=$(python3 backend/scripts/monitor_pg_volume.py 2>&1); curl -fsS -m 10 --retry 3 --data-raw "$out" "https://hc-ping.com/<uuid>/$?" >/dev/null
 ```
+
+Set `PATH` as shown: cron's default usually omits the directory holding
+`railway`, and the check then exits 2 every day.
 
 `$?` immediately after the assignment is the script's own status: a command
 substitution passes its exit code through the assignment. Verified under
@@ -151,8 +158,12 @@ If an MTA is ever configured on that host, the mail-only form is
 `MAILTO=<address>` plus `... || echo "$out"`, which stays quiet on a healthy day
 because cron mails only when a job writes output. It still cannot notice silence.
 
-**Status: not installed.** Tracked by `g-volume-alert-cron`. The host is outside
-this repo and needs an operator with shell access.
+**Status: installed 2026-12-27** in user `miguel`'s crontab on valtron, running
+from `/home/miguel/ghostreplay-monitor`. It must stay in that user's crontab, not
+root's: the Railway login, project link and SSH key belong to that user. That
+checkout does not update itself, so `git pull` there after changing the script.
+The nightly dump, in root's crontab, pings a second check (see
+`docs/backups.md`). Check URLs are recorded in `g-volume-alert-cron`.
 
 ### 2. Railway disk-usage monitor — **Pro plan only**
 
@@ -242,7 +253,8 @@ and whether a migration left a bloated table. Resize before any `VACUUM FULL` or
 `REINDEX`: both need free space to run.
 
 **Exit 2** — the monitoring is broken, not the volume. Usually the CLI is logged
-out, or the directory is no longer linked. The refusal message carries the CLI's
+out, the directory is no longer linked, or the host's SSH key is no longer
+registered with Railway (`railway ssh keys list`). The refusal message carries the CLI's
 own stderr. Two refusals mean the check's assumptions have expired rather than
 its credentials: `no such file or directory` on a watched path (the PGDATA layout
 moved — find the new path and update `WATCHES`) and `answered in an unexpected

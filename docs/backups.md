@@ -20,5 +20,10 @@ pg_restore \
 
 Volume headroom for that same database has its own read-only check: see
 `backend/scripts/MONITOR_PG_VOLUME.md` for the daily volume/top-file check that
-belongs on this host next to the dump job. It is not installed yet — the cron
-entry and its alert are tracked by `g-volume-alert-cron`.
+runs on this host next to the dump job.
+
+The dump runs from root's crontab at 03:15 Pacific and logs to
+/var/log/ghostreplay-postgres-backup.log. It then pings a Healthchecks.io check
+with its exit status, so a failed or missed backup sends an email. The email
+carries only the status; the reason is in the log. The check URL is recorded in
+`g-volume-alert-cron`.
