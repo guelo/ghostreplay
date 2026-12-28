@@ -35,6 +35,15 @@ from app.drill_steering import (
     safe_san_for_uci,
     validate_drill_line,
 )
+from app.drill_variations import (
+    NO_HISTORY,
+    ClearKind,
+    VariationHistory,
+    add_missing_clears,
+    after_clear,
+    classify_clear,
+    load_variation_histories,
+)
 from app.fen import active_color, fen_hash, normalize_fen
 from app.models import (
     DrillVariationClear,
@@ -183,9 +192,41 @@ class DrillClearRequest(BaseModel):
     reply: Annotated[DrillClearReply | None, BeforeValidator(_reply_or_none)] = None
 
 
+class DrillVariationProgress(BaseModel):
+    """A position's accomplishment and its independent retry flag."""
+
+    # Capped at a clear.
+    best_run: int
+    clear_count: int
+    missed_last_time: bool
+
+
+class DrillClearOutcome(BaseModel):
+    """What one clear meant, judged against the drills that started before this one."""
+
+    position_fen: str
+    # False when an earlier request had already saved it. Never celebrate those.
+    is_new: bool
+    kind: ClearKind
+    # Since the previous clear. NULL for a first clear, or when a time is unknown.
+    elapsed_seconds: int | None
+    progress: DrillVariationProgress
+
+
 class DrillClearResponse(BaseModel):
     session_id: uuid.UUID
     drill_cleared_at: datetime
+    # The drill's own target. NULL on the later moves of a drill already cleared.
+    finish: DrillClearOutcome | None
+    # The book reply three player moves back; NULL when it was not one.
+    variation: DrillClearOutcome | None
+
+
+class DrillProgressResponse(BaseModel):
+    session_id: uuid.UUID
+    # Every position with history in the player's earlier drills of this colour, the
+    # drill target included. A position that is absent is new.
+    variations: dict[str, DrillVariationProgress]
 
 
 class DrillRouteCheckRequest(BaseModel):
@@ -744,6 +785,38 @@ def get_drill(
     return _contract(session)
 
 
+def _progress(history: VariationHistory) -> DrillVariationProgress:
+    return DrillVariationProgress(
+        best_run=history.best_run,
+        clear_count=history.clear_count,
+        missed_last_time=history.missed_last_time,
+    )
+
+
+@router.get("/{session_id}/progress", response_model=DrillProgressResponse)
+def get_drill_progress(
+    session_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    user: TokenPayload = Depends(get_current_user),
+) -> DrillProgressResponse:
+    """The player's history before this drill. Read once per drill, never per move."""
+    session = _get_drill_or_404(db, session_id)
+    _ensure_owner(session, user)
+    if session.session_mode != DRILL_SESSION_MODE:
+        raise HTTPException(status_code=400, detail="Session is not a drill")
+    histories = load_variation_histories(
+        db,
+        routing_view(get_opening_graph()),
+        user_id=session.user_id,
+        player_color=session.player_color,
+        before=session,
+    )
+    return DrillProgressResponse(
+        session_id=session_id,
+        variations={position: _progress(h) for position, h in histories.items()},
+    )
+
+
 @router.post("/{session_id}/clear", response_model=DrillClearResponse)
 @records_session_activity
 def clear_drill(
@@ -785,18 +858,24 @@ def clear_drill(
         )
 
     now = utcnow()
-    if session.drill_cleared_at is None:
+    finish_is_new = session.drill_cleared_at is None
+    if finish_is_new:
         session.drill_cleared_at = now
+    variation_is_new = False
+    variation_cleared_at: datetime | None = now
     position_fen = _cleared_variation(session, request)
     if position_fen is not None:
         # The session lock serializes writers, so the unique key is only a backstop.
         already_saved = db.execute(
-            select(DrillVariationClear.id).where(
+            select(DrillVariationClear.cleared_at).where(
                 DrillVariationClear.session_id == session.id,
                 DrillVariationClear.position_fen == position_fen,
             )
         ).first()
-        if already_saved is None:
+        if already_saved is not None:
+            variation_cleared_at = already_saved.cleared_at
+        else:
+            variation_is_new = True
             db.add(
                 DrillVariationClear(
                     session_id=session.id,
@@ -809,7 +888,86 @@ def clear_drill(
             )
     cleared_at = session.drill_cleared_at
     db.commit()
-    return DrillClearResponse(session_id=session_id, drill_cleared_at=cleared_at)
+
+    # After the commit, so reading history can neither lose the clear nor hold the lock.
+    # The clear is saved either way: without its history the player only misses the detail.
+    finish = variation = None
+    try:
+        db.refresh(session)
+        target = session.drill_opening_key
+        reports_finish = finish_is_new or request.cleared_ply == earliest_clear_ply(
+            root_ply, session.player_color
+        )
+        # A target that is itself a book reply is both, and is read once.
+        histories = {
+            position: _history_before(db, session, position)
+            for position in {target if reports_finish else None, position_fen}
+            if position is not None
+        }
+        if reports_finish:
+            finish = _clear_outcome(
+                session, target, histories[target], cleared_at, is_new=finish_is_new
+            )
+        if position_fen is not None:
+            variation = _clear_outcome(
+                session,
+                position_fen,
+                histories[position_fen],
+                variation_cleared_at,
+                is_new=variation_is_new,
+            )
+    except Exception:
+        logger.exception("drill_clear_history_failed session_id=%s", session_id)
+        db.rollback()
+        finish = variation = None
+    return DrillClearResponse(
+        session_id=session_id,
+        drill_cleared_at=cleared_at,
+        finish=finish,
+        variation=variation,
+    )
+
+
+def _history_before(
+    db: Session, session: GameSession, position_fen: str
+) -> VariationHistory:
+    return load_variation_histories(
+        db,
+        routing_view(get_opening_graph()),
+        user_id=session.user_id,
+        player_color=session.player_color,
+        before=session,
+        position=position_fen,
+    ).get(position_fen, NO_HISTORY)
+
+
+def _clear_outcome(
+    session: GameSession,
+    position_fen: str,
+    history: VariationHistory,
+    cleared_at: datetime | None,
+    *,
+    is_new: bool,
+) -> DrillClearOutcome:
+    kind, elapsed = classify_clear(history, cleared_at)
+    return DrillClearOutcome(
+        position_fen=position_fen,
+        is_new=is_new,
+        kind=kind,
+        elapsed_seconds=int(elapsed.total_seconds()) if elapsed is not None else None,
+        progress=_progress(
+            after_clear(history, resolve_drill_threshold(session), cleared_at)
+        ),
+    )
+
+
+def _save_accepted_ply(
+    db: Session, session: GameSession, accepted_ply: int | None
+) -> None:
+    """Record where the run ended, then any clear on the line that no request saved."""
+    session.drill_accepted_ply = saved_accepted_ply(db, session, accepted_ply)
+    if session.drill_accepted_ply is not None:
+        add_missing_clears(db, routing_view(get_opening_graph()), session)
 
 
 def _cleared_variation(session: GameSession, request: DrillClearRequest) -> str | None:
@@ -864,7 +1022,7 @@ def fail_drill(
     )
     session.drill_state = "failed"
     session.drill_terminal_reason = "accuracy"
-    session.drill_accepted_ply = saved_accepted_ply(db, session, request.accepted_ply)
+    _save_accepted_ply(db, session, request.accepted_ply)
     session.drill_miss_loss_cp = request.drill_miss_loss_cp
     shadow_terminal_at = utcnow()
     shadow_terminal_claimed = claim_opening_boundary_shadow_terminal(
@@ -1115,7 +1273,7 @@ def natural_end_drill(
     )
     # After reconciliation, so a row restored from the PGN counts as saved.
     db.flush()
-    session.drill_accepted_ply = saved_accepted_ply(db, session, request.accepted_ply)
+    _save_accepted_ply(db, session, request.accepted_ply)
     session.terminal_line_reconciled = line_fence.acknowledged
     if reconcile_result.derived_rows:
         # Match /api/game/end's durable audit marker. Once the missing rows are
@@ -1196,7 +1354,7 @@ def abandon_drill(
         )
         if session.drill_state != "failed":
             session.drill_state = "abandoned"
-            session.drill_accepted_ply = saved_accepted_ply(
+            _save_accepted_ply(
                 db, session, request.accepted_ply if request is not None else None
             )
         session.status = "ended"

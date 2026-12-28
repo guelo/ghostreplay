@@ -61,7 +61,7 @@ def earliest_clear_ply(root_ply: int, player_color: str) -> int:
     return first + 2 * (CLEAR_RUN - 1)
 
 
-def _run_from_line(
+def run_from_line(
     plies: set[int], root_ply: int, player_color: str, *, natural_end: bool
 ) -> int:
     """The run of a drill that saved no accepted ply.
@@ -130,7 +130,7 @@ def load_drill_history(
         if drill.drill_accepted_ply is not None:
             run = accepted_moves_through(root_ply, drill.drill_accepted_ply, player_color)
         else:
-            run = _run_from_line(
+            run = run_from_line(
                 plies_by_session[drill.id],
                 root_ply,
                 player_color,

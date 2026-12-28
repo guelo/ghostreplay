@@ -6,6 +6,7 @@ import threading
 import uuid
 from unittest.mock import patch
 
+import chess
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -242,7 +243,16 @@ def test_expiry_before_replay_preserves_state_and_exact_identity(
     response, _ = _record_target(db_session, sid, None, fingerprint)
     replay = _post(client, auth_headers, str(sid), AFTER_E4_FEN, moves=["e2e4"])
     assert replay.status_code == 200, replay.text
-    assert replay.json() == response.model_dump(mode="json")
+    # A live drill is also told which book reply this is. That is worked out as the
+    # response is served, so the stored decision does not carry it.
+    book_reply_fen = None
+    if state in {"active", "root_reached"}:
+        after = chess.Board(AFTER_E4_FEN)
+        after.push_uci(response.move.uci)
+        book_reply_fen = game.normalize_fen(after.fen())
+    assert replay.json() == {
+        **response.model_dump(mode="json"), "book_reply_fen": book_reply_fen,
+    }
     clock[0] = DEADLINE
     assert_expired(_post(client, auth_headers, str(sid), AFTER_E4_FEN, moves=["e2e4"]))
     db_session.expire_all()

@@ -22,6 +22,7 @@ from app.centipawn_loss import centipawn_loss
 from app.db import get_db
 from app.drill_steering import (
     post_root_structural_moves,
+    reference_opening_reply,
     replay_history_fen,
     replay_line_move,
     route_map_for_target,
@@ -787,6 +788,14 @@ class NextOpponentMoveResponse(BaseModel):
             "a stored payload that always had it. Root confirmation sends it back."
         ),
     )
+    book_reply_fen: str | None = Field(
+        None,
+        description=(
+            "In an unconverted drill, the normalized position after this move when it is "
+            "a book reply: the variation it starts. NULL for any other move. Filled in as "
+            "the response is served and never stored with the decision."
+        ),
+    )
 
 
 @router.post("/start", response_model=GameStartResponse, status_code=201)
@@ -1447,6 +1456,12 @@ def get_next_opponent_move(
             retention_suppression=retention_suppression,
         )
         _log_slow(served.mode, served.decision_source, has_target)
+        if is_active_drill:
+            reply = reference_opening_reply(
+                routing_view(get_opening_graph()), request.fen, served.move.uci
+            )
+            if reply is not None:
+                return served.model_copy(update={"book_reply_fen": reply.resulting_fen})
         return served
 
     # Fetch and validate session
