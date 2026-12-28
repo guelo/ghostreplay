@@ -120,6 +120,10 @@ class Replies:
     met_transposing: int
     # Left out because they are part of a repetition.
     repeating: int
+    # Games that ended here after a sound move, and how many of them the score counts as
+    # games played on well. Both 0 unless the score pools the replies past the book.
+    finished: int
+    finished_counted: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -400,7 +404,7 @@ def _san(calculator: _SharedCalculator, fen: str, child: str) -> str:
 
 
 def _unpractised(calculator: _SharedCalculator, replies: dict[str, float]) -> list[str]:
-    """Replies that earn nothing: no move of the player is recorded at or after them."""
+    """Replies after which no move of the player is recorded, there or further on."""
     return [r for r in replies if not calculator._subtree_passes_readiness_gate(r)]
 
 
@@ -421,6 +425,10 @@ def _replies(calculator: _SharedCalculator, fen: str) -> Replies:
         calculator._precut_weights[fen]
     )
     transposing = left_out.intersection(calculator._book.routing_children.get(fen, ()))
+    finished = finished_counted = 0.0
+    if calculator._pools_replies(fen):
+        finished, _ = calculator._clean_finishes(fen)
+        finished_counted = min(finished, calculator.config.past_book_finished_cap)
     return Replies(
         listed_by_book=bool(calculator._reference_children(fen)),
         book_transposes=_book_transposes(calculator, fen),
@@ -429,6 +437,9 @@ def _replies(calculator: _SharedCalculator, fen: str) -> Replies:
         met_outside_book=len(left_out - transposing),
         met_transposing=len(transposing),
         repeating=_repeating(calculator, fen),
+        # A move that sometimes failed counts its games in part.
+        finished=round(finished),
+        finished_counted=round(finished_counted),
     )
 
 
@@ -461,13 +472,16 @@ def _opponent_turn(calculator: _SharedCalculator, fen: str) -> OpponentTurn:
 
 
 def _unexplored_share(calculator: _SharedCalculator, fen: str) -> float:
-    """Of what the opponent can play after the player's next move, the share by weight
-    that has no practice. All of it when the player has no prepared move yet."""
+    """Of the book replies to the player's next move, the share by weight that has no
+    practice. All of it when the player has no prepared move yet. A move the book lists
+    no reply to leaves nothing to explore."""
     moves = calculator._get_weights(fen)
     if not moves:
         return 1.0 if calculator._book_continues(fen) else 0.0
     share = 0.0
     for move, weight in moves.items():
+        if not calculator._reference_children(move):
+            continue
         replies = calculator._get_weights(move)
         share += weight * sum(
             replies[reply] for reply in _unpractised(calculator, replies)

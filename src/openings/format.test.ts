@@ -14,7 +14,7 @@ import {
 } from './format'
 import user14Synthetic from './__fixtures__/user14_synthetic.json'
 
-// The g-xnv7 grade/tone boundaries remain frozen through sm-v2-7
+// The g-xnv7 grade/tone boundaries remain frozen through sm-v2-8
 // (2026-07-09 final grid: pooled p50≈10, p75≈21, p95≈44). These tests pin the
 // boundaries so any future shift is a deliberate, reviewed change.
 describe('getPriorityLabel', () => {
@@ -53,9 +53,9 @@ describe('getPriorityTone', () => {
   })
 })
 
-describe('sm-v2-7 synthetic product regression', () => {
+describe('sm-v2-8 synthetic product regression', () => {
   it('renders the regenerated score on frozen bands', () => {
-    expect(user14Synthetic.model_version).toBe('sm-v2-7')
+    expect(user14Synthetic.model_version).toBe('sm-v2-8')
     expect(user14Synthetic.root_coverage_fraction).toBeGreaterThan(0)
     expect(user14Synthetic.root_coverage_fraction).toBeLessThan(1)
     expect(user14Synthetic.coverage_implied_score).toBeCloseTo(

@@ -2791,6 +2791,10 @@ export interface ReplyFacts {
   met_transposing: number
   /** Left out because they are part of a repetition. */
   repeating: number
+  /** Games that ended here after a sound move, and how many of them the score counts as
+   *  games played on well. Both 0 where the book lists replies. */
+  finished: number
+  finished_counted: number
 }
 
 /** Facts about a scored position where the opponent moves next. */

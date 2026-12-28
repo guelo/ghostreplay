@@ -1063,7 +1063,7 @@ def run_breadth() -> None:
 
 # ----------------------------------------------------------------------------- fold
 
-# sm-v2-7 serves 3; the others show the trade.
+# 3 is served; the others show the trade.
 VISIT_KS = (None, 1.0, 2.0, 3.0, 5.0, 8.0)
 # A mature 1.e4 e5 2.Nf3 line, then drills of something never played: a new opponent
 # reply, a new user move at either user-turn row, a user move the shipped book does not
@@ -1298,6 +1298,11 @@ def pooled_config(cap: float) -> RootCalcConfig:
     return RootCalcConfig(past_book_replies="pooled", past_book_finished_cap=cap)
 
 
+def uniform_config() -> RootCalcConfig:
+    """What sm-v2-7 served past the book, on the other served axes."""
+    return RootCalcConfig(past_book_replies="uniform", past_book_finished_cap=None)
+
+
 def past_book_series(
     shape: str, earlier: int, later: int, config: RootCalcConfig
 ) -> list[dict[str, float]]:
@@ -1332,7 +1337,7 @@ def past_book_series(
 def run_past_book(later: int = 10) -> None:
     """Games that go on after the book has ended, one after the other."""
     print(f"served axes, shipped book: reported score before, then after 1..{later} later games")
-    configs = {"uniform": RootCalcConfig()}
+    configs = {"uniform": uniform_config()}
     configs |= {f"pooled/{cap:g}": pooled_config(cap) for cap in PAST_BOOK_CAPS}
     for shape in PAST_BOOK_SHAPES:
         for earlier in (10, 40):

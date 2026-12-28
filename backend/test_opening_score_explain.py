@@ -112,6 +112,8 @@ def _replies(counted: int, unpractised: int, **other) -> dict:
         "met_outside_book": 0,
         "met_transposing": 0,
         "repeating": 0,
+        "finished": 0,
+        "finished_counted": 0,
         **other,
     }
 
@@ -298,6 +300,28 @@ def test_past_the_book_only_the_replies_met_count(ask, db_session):
 
     assert turn["replies"] == _replies(2, 0, listed_by_book=False)
     assert turn["practised_in_one_game"] == 1
+
+
+def test_games_that_ended_with_the_book_are_reported_up_to_the_cap(ask, db_session):
+    line = ("e4", "e6", "d4")
+    _play(db_session, line, 12)
+    _play(db_session, (*line, "d5", "Nc3"), 1, loss=300)
+    recompute_opening_scores(db_session, USER, "white")
+
+    # 2.d4 failed in one game of 13, so its finished games count for a little less.
+    expected = _replies(1, 0, listed_by_book=False, finished=11, finished_counted=10)
+    assert _facts(ask(_fen(*line)))["replies"] == expected
+    # The same facts, under the player's move that leads there.
+    (move,) = _facts(ask(_fen(*line[:-1])))["moves"]
+    assert move["replies"] == expected
+
+
+def test_replies_past_the_book_are_not_unexplored_book_replies(ask, db_session):
+    line = ("e4", "e6", "d4")
+    _play(db_session, (*line, "d5", "Nc3", "Bb4"), 3)
+    recompute_opening_scores(db_session, USER, "white")
+
+    assert _facts(ask(_fen(*line)))["unexplored_beyond"] is False
 
 
 # 1.e4 e6 2.d4 c5 is in the book only as 1.e4 c5 2.d4 e6.

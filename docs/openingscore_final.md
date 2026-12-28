@@ -416,7 +416,8 @@ Let `S(n)` be the raw recursive score before normalization.
 The formulas below are the sm-v2-6 form. sm-v2-7 keeps the same terms and changes three:
 each user node is normalized on its own (`branch_norm = "ratio"`), `branch_covered_e` ramps
 from 0 to 1 with sessions, and a user node with no prepared move is charged when its book
-continues. Each is described after *Perfect normalization*.
+continues. sm-v2-8 also pools the replies at an opponent node the book lists none for. Each
+is described after *Perfect normalization*.
 
 Use:
 
@@ -787,41 +788,41 @@ falls at either, though its step sizes differ.
 
 ##### Known limit: playing on past the book
 
-A perfect game can still lower rows when the opponent plays a reply at a position where the
-book has none, even with one prepared move at every position. Where the book lists replies,
-only those are averaged. Where it lists none, every reply met so far gets an equal share, so
-a reply met once counts as much as one met 40 times. If it is the first reply there, it
-replaces the full credit of a finished line, so playing the same line further is enough.
+**Mostly fixed in sm-v2-8** by the pooling described next. This is what it fixed.
+
+Up to sm-v2-7 a perfect game could lower rows when the opponent played a reply at a position
+where the book has none, even with one prepared move at every position. Where the book lists
+replies, only those are averaged. Where it lists none, every reply met so far got an equal
+share, so a reply met once counted as much as one met 40 times. If it was the first reply
+there, it replaced the full credit of a finished line, so playing the same line further was
+enough.
 
 The `Petrov's Defense: Millennium Attack` row (`1.e4 e5 2.Nf3 Nf6 3.Nxe5 d6 4.Nf3 Nxe4
 5.Bd3`, where the book ends), after one more perfect game. Earlier games all went
 `5...d5 6.O-O`:
 
-| the extra game | earlier games | sm-v2-6 | sm-v2-7 |
-| --- | --- | --- | --- |
-| meets `5...Nc5` | 10 | 75.0 -> 51.3 | 75.0 -> 46.2 |
-| meets `5...Nc5` | 40 | 92.2 -> 59.9 | 92.2 -> 54.8 |
-| same moves, then `6...Be7 7.Re1` | 40 | 92.2 -> 52.9 | 92.2 -> 58.5 |
+| the extra game | earlier games | sm-v2-6 | sm-v2-7 | sm-v2-8 |
+| --- | --- | --- | --- | --- |
+| meets `5...Nc5` | 10 | 75.0 -> 51.3 | 75.0 -> 46.2 | 75.0 -> 76.7 |
+| meets `5...Nc5` | 40 | 92.2 -> 59.9 | 92.2 -> 54.8 | 92.2 -> 92.3 |
+| same moves, then `6...Be7 7.Re1` | 40 | 92.2 -> 52.9 | 92.2 -> 58.5 | 92.2 -> 82.8 |
 
-- **It is not new.** With the new reply this row falls about 5 points more than under
-  sm-v2-6, because the readiness ramp gives a reply met once 63% credit. Most rows above it
-  fall less.
-- **It reaches displayed grades.** In the 40-game `5...Nc5` case the row after `3.Nxe5` goes
-  from 29.2 to 27.2, B to C.
-- **It recovers with practice.** Six more games against `5...Nc5` bring the row after
-  `3.Nxe5` back to a B.
+- **It reached displayed grades.** In the 40-game `5...Nc5` case the row after `3.Nxe5` went
+  from 29.2 to 27.2, B to C, and needed six more games against `5...Nc5` to get back. Under
+  sm-v2-8 it goes to 29.3.
+- **The last row still falls**, by 9.4 points instead of 33.7. See *What is left* below.
 - **`sweep` and `flip` cannot see it**, because their lines stop where the book does. In a
-  simulation of one-move-per-position players playing only perfect games, no row fell in 522
-  games that stopped with the book. In 1,044 that could play on, 214 lowered a row, and each
-  of them had just met a new reply where the book has none.
+  simulation of one-move-per-position players playing only perfect games under sm-v2-7, no
+  row fell in 522 games that stopped with the book. In 1,044 that could play on, 214 lowered
+  a row, and each of them had just met a new reply where the book has none.
 
-Accepted for sm-v2-7 and tracked in `g-past-book-drag`. Pinned by
-`test_playing_on_past_the_book_still_lowers_rows` in `backend/test_opening_cache.py`.
+Pinned by `test_a_perfect_game_past_the_book_barely_moves_rows` in
+`backend/test_opening_cache.py`.
 
-##### Candidate: pooling the replies past the book — **not served**
+##### Pooling the replies past the book — **served from sm-v2-8**
 
-`past_book_replies="pooled"` (default `"uniform"`) replaces the score of an opponent position
-the book lists no reply for. The book does not say which replies matter there, so they are
+`past_book_replies="pooled"` (`"uniform"` up to sm-v2-7) replaces the score of an opponent
+position the book lists no reply for. The book does not say which replies matter there, so they are
 scored as one thing, playing on from this position. With `n_j` sessions through reply `j` and
 `e` clean finishes at the position, at most `past_book_finished_cap` of them:
 
@@ -835,7 +836,9 @@ continuation_j = S(child_j) / mastery(child_j)
 
 - **A clean finish** is a session that ended there after a move that passed. A session whose last
   move lost 50 centipawns or more, such as a game resigned right after a blunder, ends there too
-  but counts for nothing.
+  but counts for nothing. A move graded only by shared analysis has no pass or fail, so its
+  quality is held to roughly the same limit. Quality follows win chance, so the limit is about 55
+  centipawns in an equal position and about 100 when already five pawns up.
 - **A reply's observations** are taken per move the player made there, each by the share of that
   move's sessions that came through this position. The rest reached it by another move order.
 
@@ -849,14 +852,16 @@ past-book`):
 | perfect, new reply | 92.2 -> 54.8 / 63.4 / 69.3 / 73.3 / 76.2 | 92.2 -> 92.3 / 92.5 / 92.7 / 92.8 / 93.0 |
 | perfect, same line further | 92.2 -> 58.5 / 65.6 / 70.6 / 74.0 / 76.5 | 92.2 -> 82.8 / 83.5 / 84.2 / 84.8 / 85.4 |
 | perfect, new reply, both lines further | 89.0 -> 50.0 / 56.7 / 62.2 / 66.2 / 69.2 | 89.0 -> 88.4 / 88.2 / 88.1 / 88.2 / 88.3 |
-| perfect, where 20 games by another move order played a different move badly | 92.2 -> 54.3 / 55.7 / 57.0 / 58.3 / 59.5 | 92.2 -> 92.4 / 92.5 / 92.7 / 92.8 / 93.0 |
+| perfect, where 20 games by another move order played a different move badly | 92.2 -> 54.3 / 55.7 / 57.0 / 58.3 / 59.5 | 92.2 -> 92.3 / 92.5 / 92.7 / 92.8 / 93.0 |
 | perfect, where those 20 games played the same move badly | 92.2 -> 54.3 / 55.7 / 57.0 / 58.3 / 59.5 | 92.2 -> 90.1 / 88.4 / 87.0 / 85.8 / 84.7 |
 | bad (quality 0.2), new reply | 92.2 -> 49.1 / 50.3 / 50.8 / 51.1 / 51.3 | 92.2 -> 90.0 / 88.0 / 86.1 / 84.4 / 82.8 |
 
 The last line is a second fault of `"uniform"`: after the first bad game, more bad games
 against the same reply raise the row, because each one opens the readiness ramp further.
 
-**The cap is a trade-off to settle in calibration.** Finished games keep the first perfect game
+**The cap is a trade-off, decided at 10** (2026-12-28, `g-pool-past-book`). On the frozen
+cohort caps 5, 10 and 20 regrade the same share of rows, so the choice rests on the tables
+below. Finished games keep the first perfect game
 past them cheap, but they also hide a player who handles what comes next badly. Book-end row,
 40 earlier games:
 
@@ -869,7 +874,7 @@ past them cheap, but they also hide a player who handles what comes next badly. 
 | `"uniform"` | 92.2 -> 58.5 | 17.5 | 6.0 / 11.8 |
 
 With a cap, the cost of the first perfect game further along the same line does not shrink as
-practice grows, and getting back takes only a little less than today:
+practice grows, and getting back takes only a little less than under `"uniform"`:
 
 | `past_book_finished_cap` | cost after 10 games | after 40 | after 100 | perfect games to get back to 92.2 (after 40) |
 | --- | --- | --- | --- | --- |
@@ -879,7 +884,7 @@ practice grows, and getting back takes only a little less than today:
 | no limit | 6.2 | 3.0 | 1.4 | 19 |
 | `"uniform"` | 26.4 | 33.7 | 35.5 | 37 |
 
-What is left, all pinned in `test_opening_rootcalc.py`:
+**What is left**, all pinned in `test_opening_rootcalc.py`:
 
 - **The first game past a finished line still costs once**, by the amounts above. A finished
   line keeps full credit until someone plays past it.
@@ -897,7 +902,8 @@ What is left, all pinned in `test_opening_rootcalc.py`:
 move lost 50 or more, so a drill with a lower limit can fail on a move that passes here. After 20
 drills failed on a 30 centipawn loss at 5.Ng5, then one bad game past it, that row shows 69.7 at cap
 10, against 6.0 under `"uniform"`. A full fix records in the evidence that the drill failed. That
-changes the frozen calibration data, so decide it before the data is frozen again.
+changes the calibration artifact and needs another model version. Accepted for sm-v2-8 on
+2026-12-28 and tracked in `g-drill-fail-finish`.
 
 Simulated players with one move per position, 60 games each over the same book end, against
 four replies of unequal frequency, with a fifth of the games bad in half of the runs. Counted
@@ -917,7 +923,8 @@ pieces back into earlier positions. The simulation was a throwaway script.
 
 What it costs: a reply the player handles badly weighs only as much as it is met, and the row
 above no longer shows it as sharply. The reply's own row still does. Scores past the book rise
-for players who meet many replies, so turning it on shifts displayed scores.
+for players who meet many replies, so sm-v2-8 shifts some displayed scores. On the frozen cohort
+few rows change grade, nearly all of them upward.
 
 Rejected, measured on the same rows with throwaway subclasses:
 
@@ -927,19 +934,21 @@ Rejected, measured on the same rows with throwaway subclasses:
 - **Pooling without counting finished games.** Playing the same line further still costs 33.7.
 - **Not scoring anything past the book.** Nothing falls, but mistakes there stop counting.
 
-Turning it on needs a model version bump and the calibration run, and `GridCell` has no
-`past_book_replies` or `past_book_finished_cap` axis yet. The calibration should sweep caps 5,
-10 and 20. The score explanations (`src/openings/explainScore.ts`) also need new wording for
-replies past the book met once: under `"pooled"` more games against that one reply are not
-worth more than games against another.
+In the calibration grid, arm 6 carries `"uniform"` and caps 5 and 20 beside the served cell. No
+synthetic diagnostic goes past its book, so all of them score arm 6 like arm 5; only a cohort
+and `sign_test_opening_score.py past-book` can tell them apart. The score explanations
+(`src/openings/explainScore.ts`) do not suggest more games against a reply past the book met
+once, because they are worth no more than games against another. They do say how many games ended
+there and how many of those count.
 
 #### Status
 
-sm-v2-7 serves `branch_norm="ratio"` at the inherited `branch_share`,
-`frontier_credit="unprepared_charged"` at 0.0 and `readiness_ramp="sessions"` at `k = 1`.
-Why these constants, and what they cost, is under *sm-v2-7 constants* below. In the
-calibration grid, arm 3 sweeps `branch_share`, arm 4 carries every frontier credit tabulated
-above with and without the ramp at `k = 1.96`, and arm 5 is the served cell.
+sm-v2-8 serves `branch_norm="ratio"` at the inherited `branch_share`,
+`frontier_credit="unprepared_charged"` at 0.0 and `readiness_ramp="sessions"` at `k = 1`, all
+from sm-v2-7, and `past_book_replies="pooled"` at a cap of 10. Why the first three, and what
+they cost, is under *sm-v2-7 constants* below. In the calibration grid, arm 3 sweeps `branch_share`, arm 4 carries every frontier credit tabulated
+above with and without the ramp at `k = 1.96`, arm 5 is the served cell, and arm 6 its
+alternatives past the book.
 
 The opponent guard grades arms 3 and 4 on a third shape, a position with two prepared moves
 (`mix_guard_opp_score`). It fires on a **drop** only, so a pass says nothing about how far
@@ -965,7 +974,7 @@ evidence the replies carry. Drop against the reference, limit 12:
 | each met by 4 | 10.48 | 13.01, fires |
 | each met by 8 | 8.74 | 11.03 |
 
-Arms 3 and 4 live in the **reporting** grid only. They are deliberately absent from
+Arms 3, 4 and 6 live in the **reporting** grid only. They are deliberately absent from
 `RELEASE_ARMS`, so they are never on the selector path: the two producers there score
 `selector_required_cells()`, and `_check_required_cells` demands exactly that set.
 Arm 5 is on it. The selector's `_opp_guard` therefore reads the deep and mix operands as
@@ -1414,8 +1423,10 @@ frontier_credit          = "unprepared_charged"
 frontier_unprepared_credit = 0.0
 readiness_ramp           = "sessions"
 readiness_ramp_k         = 1
+past_book_replies        = "pooled"
+past_book_finished_cap   = 10
 coverage_depth_decay     = 0.79
-SCORE_MODEL_VERSION      = "sm-v2-7"
+SCORE_MODEL_VERSION      = "sm-v2-8"
 ```
 
 The shared named-root/tree-position reporting funnel applies
@@ -1454,8 +1465,8 @@ book the two versions differ by only about 0.3.
   one Italian line drilled perfectly ten times goes from 20.8 to 5.4, against 20.6 at 0.5.
 
 **Accepted exceptions.** A further move at a position with a prepared one still lowers the
-row (*Decision* above), and so does a new reply met past the end of the book (*Known limit*
-above). A player's-turn row can score further above its strongest child than
+row (*Decision* above), and so did a new reply met past the end of the book until sm-v2-8
+(*Known limit* above). A player's-turn row can score further above its strongest child than
 under sm-v2-6: synthetic User-14 has 1.e4 at 48.4 against the Caro-Kann at 26.7, from 46.9
 against 34.4. The real check fails as well. `select-candidates` therefore returns
 `no_ship`, and the release rests on the recorded decision to override it.
@@ -1561,7 +1572,7 @@ recompute per `(user, color)` before the new batch becomes the fast path. Newly
 captured session baselines carry
 `{schema_version, model_version, root_calc_config_fingerprint,
 routing_edge_fingerprint, evidence_derivation_fingerprint, scores}`
-(baseline schema 3). Legacy, malformed, non-sm-v2-7, non-current-config,
+(baseline schema 3). Legacy, malformed, non-sm-v2-8, non-current-config,
 routing-incompatible, or evidence-incompatible baselines cannot be
 subtracted from current scores; their after-scores may render, but
 before/delta/new claims are suppressed. The model version protects scorer
@@ -1576,7 +1587,7 @@ shows its new score without a delta instead of reporting the re-score as play.
 `A ≥ 44`, `B ≥ 29`, `C ≥ 8`, `D ≥ 2`, `F < 2`; tones `alert < 5`,
 `watch < 29` (`src/openings/format.ts`, pinned by `src/openings/format.test.ts`).
 
-These are the g-xnv7 boundaries, intentionally kept unchanged through sm-v2-7.
+These are the g-xnv7 boundaries, intentionally kept unchanged through sm-v2-8.
 Their original percentile interpretation belongs to the sm-v2-3 distribution;
 it is not claimed for the new user-turn-folded distribution. Representative
 post-release data owns any later recalibration.
@@ -1589,7 +1600,7 @@ post-release data owns any later recalibration.
 >
 > Grade/tone are display of an unchanged stored score, so this re-centre does
 > **not** bump `QUALITY_VERSION`. The score-model semantic change itself is
-> represented by `SCORE_MODEL_VERSION = sm-v2-7` (with the served coverage decay
+> represented by `SCORE_MODEL_VERSION = sm-v2-8` (with the served coverage decay
 > in `RootCalcConfig`).
 > The cohort is still volume-dominated by one user, so the central tendency is
 > useful but the fine 5-band *shape* should be revisited when more high-observation

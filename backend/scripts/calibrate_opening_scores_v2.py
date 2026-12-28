@@ -2,7 +2,7 @@
 """Historical opening-score v2 calibration tooling and synthetic regression.
 
 The report and release-selection paths preserve the evidence used to develop v2,
-but are not authority for the explicit sm-v2-7 product semantics. The
+but are not authority for the explicit sm-v2-8 product semantics. The
 ``cutoff-readiness`` mode writes a private, non-authoritative population-readiness
 assessment, and ``emit-user14-fixture`` regenerates the shared synthetic regression
 without reading a database.
@@ -749,13 +749,13 @@ INHERITED_BRANCH_SHARE = RootCalcConfig.gamma / (1.0 + RootCalcConfig.gamma)
 class GridCell:
     """One point of the readiness-fold calibration grid.
 
-    Thirteen behavioral axes. The two existing positional fields (lcb_z, coverage_fold)
+    Fifteen behavioral axes. The two existing positional fields (lcb_z, coverage_fold)
     stay first so every current 2-arg ``GridCell(lcb_z, coverage_fold)`` call keeps
-    compiling; the eleven additions default to their identity values, so a bare 2-arg
-    cell is a no-fold cell (threshold=1, p=0, keep, sums, charge, step).
+    compiling; the thirteen additions default to their identity values, so a bare 2-arg
+    cell is a no-fold cell (threshold=1, p=0, keep, sums, charge, step, uniform).
     ``__post_init__`` canonicalizes the INERT axes — report_fold_scope (inert when
-    report_fold_p == 0), report_fold_visit_k (likewise), branch_share (inert under branch_norm == "sums") and the
-    frontier axes wherever nothing reads them — so GridCell's native
+    report_fold_p == 0), report_fold_visit_k (likewise), branch_share (inert under branch_norm == "sums"),
+    past_book_finished_cap (inert under "uniform") and the frontier axes wherever nothing reads them — so GridCell's native
     ``eq``/``hash`` IS the behavioral key: ``set[GridCell]`` dedupe and
     ``dict[GridCell, PairScore]`` scoring maps collapse behaviorally-equal cells with
     zero call-site discipline. report_self_term IS a genuine behavioral axis
@@ -776,6 +776,8 @@ class GridCell:
     readiness_ramp: str = "step"
     readiness_ramp_k: float | None = None
     report_fold_visit_k: float | None = None
+    past_book_replies: str = "uniform"
+    past_book_finished_cap: float | None = None
 
     def __post_init__(self) -> None:
         # Inert-axis canonicalization: with no report fold (p == 0) the scope selects
@@ -815,6 +817,10 @@ class GridCell:
             object.__setattr__(self, "frontier_unprepared_credit", None)
         if self.readiness_ramp != "sessions":
             object.__setattr__(self, "readiness_ramp_k", None)
+        # "uniform" counts no finished games, so it reads no cap (g-pool-past-book).
+        # "pooled" where the config does not support it is left alone, so it raises.
+        if self.past_book_replies == "uniform":
+            object.__setattr__(self, "past_book_finished_cap", None)
 
     @property
     def config(self) -> RootCalcConfig:
@@ -832,6 +838,8 @@ class GridCell:
             readiness_ramp=self.readiness_ramp,
             readiness_ramp_k=self.readiness_ramp_k,
             report_fold_visit_k=self.report_fold_visit_k,
+            past_book_replies=self.past_book_replies,
+            past_book_finished_cap=self.past_book_finished_cap,
         )
 
     @property
@@ -884,10 +892,10 @@ ORIGINAL_CELL = GridCell(
 
 
 def _cell_axes(cell: GridCell) -> dict[str, object]:
-    """The THIRTEEN behavioral axes as JSON primitives (never a raw GridCell).
+    """The FIFTEEN behavioral axes as JSON primitives (never a raw GridCell).
 
     The single module-level helper both the cohort grid report rows and the diagnostic
-    CellRows use, so every serialized row identifies its cell by all thirteen axes and no
+    CellRows use, so every serialized row identifies its cell by all fifteen axes and no
     two swept cells collide. Reports are emitted via ``json.dumps(..., default=str)``,
     under which a raw GridCell would serialize as its dataclass repr STRING and hide
     the axes; ``_cell_axes`` makes the axes survive that (``default=str`` becomes only
@@ -907,6 +915,8 @@ def _cell_axes(cell: GridCell) -> dict[str, object]:
         "readiness_ramp": cell.readiness_ramp,
         "readiness_ramp_k": cell.readiness_ramp_k,
         "report_fold_visit_k": cell.report_fold_visit_k,
+        "past_book_replies": cell.past_book_replies,
+        "past_book_finished_cap": cell.past_book_finished_cap,
     }
 
 
@@ -936,7 +946,7 @@ def _cfg_fp(cell_or_config: "GridCell | RootCalcConfig") -> str:
 # demo — matching the anchor-first cells order) and sort + dedupe every merged tuple by
 # it at the ONE point roles_by_cell is built, so every downstream read is already
 # stable. An unknown label raises KeyError (fail-closed, like grade_rank).
-ROLE_ORDER = ("original", "current", "arm1", "arm2", "arm3", "arm4", "arm5", "b1", "demo")
+ROLE_ORDER = ("original", "current", "arm1", "arm2", "arm3", "arm4", "arm5", "arm6", "b1", "demo")
 _ROLE_RANK = {role: i for i, role in enumerate(ROLE_ORDER)}
 
 
@@ -1086,8 +1096,8 @@ def arm3_cells(
     An ``Arm`` is defined by a report-fold p-sweep -- its validator pins role to
     arm1|arm2, ties scope to the role, and requires the cells' p values to BE
     ``REPORT_FOLD_P_GRID`` -- while arm 3 sweeps lambda at a FIXED p. So arm 3 is scored
-    and graded by the grid and the diagnostics only. The shipped sm-v2-7 cell reaches the
-    selector as its own one-cell arm; see ``SM_V2_7_DEFAULT_CELL``.
+    and graded by the grid and the diagnostics only. The shipped sm-v2-8 cell reaches the
+    selector as its own one-cell arm; see ``SM_V2_8_DEFAULT_CELL``.
     """
     return tuple(
         GridCell(
@@ -1106,9 +1116,9 @@ def arm3_cells(
 
 # The arm-3 member at the lambda sm-v2-7 ships, the inherited share — never a free
 # constant. It isolates the normalisation: no frontier credit and no ramp. The cell that
-# ships is SM_V2_7_DEFAULT_CELL below.
+# ships is SM_V2_8_DEFAULT_CELL below.
 SM_V2_7_CANDIDATE_CELL = arm3_cells()[0]
-# The served sm-v2-7 model, spelled out so it keeps its meaning after a later flip.
+# The sm-v2-7 model. A comparator now.
 SM_V2_7_DEFAULT_CELL = replace(
     SM_V2_7_CANDIDATE_CELL,
     frontier_credit="unprepared_charged",
@@ -1116,6 +1126,10 @@ SM_V2_7_DEFAULT_CELL = replace(
     readiness_ramp="sessions",
     readiness_ramp_k=1.0,
     report_fold_visit_k=3.0,
+)
+# The served sm-v2-8 model, spelled out so it keeps its meaning after a later flip.
+SM_V2_8_DEFAULT_CELL = replace(
+    SM_V2_7_DEFAULT_CELL, past_book_replies="pooled", past_book_finished_cap=10.0
 )
 
 
@@ -1159,6 +1173,31 @@ def arm4_cells() -> tuple[GridCell, ...]:
     return tuple(cell for cell in cells if cell != SM_V2_7_CANDIDATE_CELL)
 
 
+# ARM-6 — "past the book" (g-pool-past-book): the caps on finished games that sm-v2-8's
+# 10 was chosen from.
+PAST_BOOK_FINISHED_CAP_GRID = (5.0, 10.0, 20.0)
+
+
+def arm6_cells() -> tuple[GridCell, ...]:
+    """The served cell's alternatives past the book: sm-v2-7, then the other caps.
+
+    Its comparator is that served cell, arm 5, which is therefore left out here. Like
+    arms 3 and 4 it is graded in the report and absent from ``RELEASE_ARMS``.
+
+    No synthetic scenario goes past the end of its book, so every diagnostic scores these
+    cells the same as arm 5: a pass there says nothing about pooling. The
+    ``past-book`` mode of ``sign_test_opening_score.py`` and a cohort measure it.
+    """
+    pooled = (
+        replace(SM_V2_8_DEFAULT_CELL, past_book_finished_cap=cap)
+        for cap in PAST_BOOK_FINISHED_CAP_GRID
+    )
+    return (
+        SM_V2_7_DEFAULT_CELL,
+        *(cell for cell in pooled if cell != SM_V2_8_DEFAULT_CELL),
+    )
+
+
 # B1 — "drop_user self-term": keep the gate, NO fold (fold+drop_user is disqualified),
 # drop the user self-mastery term. A single literal — never swept over the p-grid.
 B1_CELL = GridCell(
@@ -1199,7 +1238,7 @@ def build_arm_grid(p_grid: tuple[float, ...] = REPORT_FOLD_P_GRID) -> ArmGrid:
 
     Emits exactly ``{ORIGINAL_CELL, CURRENT_SM_V2_3_CELL, ARM-1×p_grid, ARM-2×p_grid,
     SM_V2_6_DEFAULT_CELL (ARM-3's comparator; already an ARM-2 cell at the default
-    p_grid), ARM-3×BRANCH_SHARE_GRID, ARM-4, SM_V2_7_DEFAULT_CELL (ARM-5), B1}``, deduped by native identity
+    p_grid), ARM-3×BRANCH_SHARE_GRID, ARM-4, SM_V2_8_DEFAULT_CELL (ARM-5), ARM-6, B1}``, deduped by native identity
     (inert-axis canonicalization collapses any accidental p=0 / scope overlap onto an
     anchor), ordered anchors-first. role is
     carried OUTSIDE the cell in ``roles_by_cell``: when one deduped cell earns more than
@@ -1220,7 +1259,8 @@ def build_arm_grid(p_grid: tuple[float, ...] = REPORT_FOLD_P_GRID) -> ArmGrid:
         (SM_V2_6_DEFAULT_CELL, "arm2"),
         *[(cell, "arm3") for cell in arm3_cells()],
         *[(cell, "arm4") for cell in arm4_cells()],
-        (SM_V2_7_DEFAULT_CELL, "arm5"),
+        (SM_V2_8_DEFAULT_CELL, "arm5"),
+        *[(cell, "arm6") for cell in arm6_cells()],
         (B1_CELL, "b1"),
     ]
     cells: list[GridCell] = []
@@ -1490,7 +1530,7 @@ def build_cell_report(
     REFERENCE cell (CURRENT_SM_V2_3_CELL) omits deltas — deltas against itself are all
     zero and carry no signal; ORIGINAL_CELL now EMITS deltas like any non-reference
     cell, so its continuity column carries a real delta-vs-current. Each row's cell
-    identity is the full THIRTEEN-axis ``_cell_axes(cell)`` dict, not a flat two-field pair
+    identity is the full FIFTEEN-axis ``_cell_axes(cell)`` dict, not a flat two-field pair
     (which would collide across the arm p-cells and B1), plus explicit ``is_original``
     / ``is_reference`` booleans so a consumer can identify each anchor unambiguously.
     """
@@ -3760,7 +3800,7 @@ def _opp_behavior_key(cell: GridCell) -> tuple[object, ...]:
     # Axes that determine an OPPONENT node's reported score: LCB + gate (+ threshold)
     # + the report fold ONLY when it reaches opponent reports (scope="all"). A
     # scope="user" fold and drop_user never touch opponent reports -> excluded here.
-    # branch_norm/branch_share and the frontier axes are TRAVERSAL axes, not report-stage
+    # branch_norm/branch_share, the frontier and the past-book axes are TRAVERSAL axes, not report-stage
     # transforms: they change the recursion itself, so unlike a scope="user" report fold
     # they do reach opponent rows and belong in this key. Without them an arm-3 cell would
     # share CURRENT's key and be skipped by the applicable() filters entirely.
@@ -3777,6 +3817,8 @@ def _opp_behavior_key(cell: GridCell) -> tuple[object, ...]:
         cell.readiness_ramp,
         cell.readiness_ramp_k,
         cell.report_fold_visit_k if opp_fold_p else None,
+        cell.past_book_replies,
+        cell.past_book_finished_cap,
     )
 
 
@@ -3796,6 +3838,8 @@ def _user_behavior_key(cell: GridCell) -> tuple[object, ...]:
         cell.readiness_ramp,
         cell.readiness_ramp_k,
         cell.report_fold_visit_k,
+        cell.past_book_replies,
+        cell.past_book_finished_cap,
     )
 
 
@@ -3838,7 +3882,7 @@ def _diagnostic_rows(
 
     ``operands(cell)`` returns the per-cell operand fields (mapped 1:1 into
     DiagnosticCellResult downstream); ``applicable(cell)`` is Filter 2 on the
-    diagnostic's RELEVANT turn. CellRow["cell"] is the twelve-axis primitive dict (never a
+    diagnostic's RELEVANT turn. CellRow["cell"] is the fifteen-axis primitive dict (never a
     raw GridCell), so every operand survives ``json.dumps`` WITHOUT relying on
     ``default=str``.
     """
@@ -6621,8 +6665,8 @@ class Arm:
                     f"{cell.report_fold_scope!r} != arm scope {self.scope!r}"
                 )
         if self.role == "arm5":
-            if self.cells != (SM_V2_7_DEFAULT_CELL,):
-                raise ValueError("Arm 'arm5' must hold SM_V2_7_DEFAULT_CELL and nothing else")
+            if self.cells != (SM_V2_8_DEFAULT_CELL,):
+                raise ValueError("Arm 'arm5' must hold SM_V2_8_DEFAULT_CELL and nothing else")
         elif tuple(cell.report_fold_p for cell in self.cells) != REPORT_FOLD_P_GRID:
             raise ValueError(
                 f"Arm {self.role!r}: swept p-grid "
@@ -6638,15 +6682,16 @@ class Arm:
 
 ARM1 = Arm(role="arm1", scope="all", cells=arm1_cells(REPORT_FOLD_P_GRID), fold_symmetry_check_count=7)
 ARM2 = Arm(role="arm2", scope="user", cells=arm2_cells(REPORT_FOLD_P_GRID), fold_symmetry_check_count=5)
-# ARM-5 is the served sm-v2-7 cell on its own: a point, not a sweep.
-ARM5 = Arm(role="arm5", scope="user", cells=(SM_V2_7_DEFAULT_CELL,), fold_symmetry_check_count=5)
+# ARM-5 is the served sm-v2-8 cell on its own: a point, not a sweep.
+ARM5 = Arm(role="arm5", scope="user", cells=(SM_V2_8_DEFAULT_CELL,), fold_symmetry_check_count=5)
 # The pinned release policy. NOT caller-controlled: the arm sequence sets BOTH the
 # enumeration order (ARM-1 preferred; each later arm a lazy fallback) AND the required-cell
 # set. ARM-5 is last and still always reached: every ARM-1 and ARM-2 cell fails
 # parent_le_child_raw, which reads only the synthetic User-14 scenario, so no cohort can
-# change that. The served cell fails it too, so a run returns no_ship: sm-v2-7 shipped on
-# the user's recorded override (g-sm-v2-7-release, g-user-parent-gap), not on a win here.
-# ARM-3 and ARM-4 are graded in the report only; see arm3_cells and arm4_cells.
+# change that. The served cell fails it too, so a run returns no_ship: sm-v2-7 and sm-v2-8
+# shipped on the user's recorded decisions (g-sm-v2-7-release, g-user-parent-gap,
+# g-pool-past-book), not on a win here.
+# ARM-3, ARM-4 and ARM-6 are graded in the report only; see their cell builders.
 RELEASE_ARMS: tuple[Arm, ...] = (ARM1, ARM2, ARM5)
 
 
@@ -6664,7 +6709,7 @@ def selector_required_cells() -> tuple[GridCell, ...]:
 
     The reporting grid and the selector's required-cell set are NOT the same thing.
     ``build_arm_grid().cells`` is the REPORTING grid and may carry cells no release arm
-    claims — ARM-3 and ARM-4, graded in the report but deliberately absent from
+    claims — ARM-3, ARM-4 and ARM-6, graded in the report but deliberately absent from
     ``RELEASE_ARMS``. ``_check_required_cells`` demands EXACT equality with
     ``_required_cells(RELEASE_ARMS)``, so a producer that scores the grid instead makes
     select-candidates refuse every artifact with a binding error (exit 4). Both producers
@@ -7906,7 +7951,7 @@ def select_candidate(inputs: SelectionInputs) -> SelectionResult:
 
 # The settled repo-relative fixture path, computed from __file__ (NOT the process CWD,
 # so it is stable regardless of where the CLI is invoked). The explicit
-# --emit-user14-fixture mode binds the builder+writer to SM_V2_7_DEFAULT_CELL and
+# --emit-user14-fixture mode binds the builder+writer to SM_V2_8_DEFAULT_CELL and
 # SCORE_MODEL_VERSION; ordinary report/candidate-selection paths never write the checked-in file.
 DEFAULT_USER14_FIXTURE_PATH = (
     Path(__file__).resolve().parents[2]
@@ -8064,10 +8109,10 @@ def render_text(report: dict[str, object]) -> str:
 
 
 def _cell_label(entry: dict[str, object]) -> str:
-    """Compact thirteen-axis label from a report/diagnostic row's nested ``cell`` dict.
+    """Compact fifteen-axis label from a report/diagnostic row's nested ``cell`` dict.
 
     Reads ``entry["cell"]`` (the ``_cell_axes`` primitive dict) so the arm p-cells and
-    the arm-3 and arm-4 cells that share lcb_z/coverage_fold are distinguishable in text,
+    the arm-3, arm-4 and arm-6 cells that share lcb_z/coverage_fold are distinguishable in text,
     not only in --json. ``GridCell.label`` stays the two-axis short form.
     """
     cell = entry["cell"]
@@ -8090,6 +8135,8 @@ def _cell_label(entry: dict[str, object]) -> str:
         label += f",ramp={cell['readiness_ramp']}/{cell['readiness_ramp_k']:g}"
     if cell["report_fold_visit_k"] is not None:
         label += f",foldk={cell['report_fold_visit_k']:g}"
+    if cell["past_book_replies"] != "uniform":
+        label += f",past={cell['past_book_replies']}/{cell['past_book_finished_cap']:g}"
     return label
 
 
@@ -9511,7 +9558,7 @@ def build_cutoff_readiness_report(
             and baseline["policy"] == _readiness_policy_payload()
             and baseline_identity["scored_model_version"] == SCORE_MODEL_VERSION
             and baseline_identity["config_fingerprint"]
-            == _cfg_fp(SM_V2_7_DEFAULT_CELL)
+            == _cfg_fp(SM_V2_8_DEFAULT_CELL)
         )
         if baseline_claims_current_contract:
             try:
@@ -9800,7 +9847,7 @@ def validate_cutoff_readiness_report(payload: object) -> dict[str, object]:
         raise ReadinessReportSchemaError(
             "the current report was not scored under the running model version"
         )
-    if identity["config_fingerprint"] != _cfg_fp(SM_V2_7_DEFAULT_CELL):
+    if identity["config_fingerprint"] != _cfg_fp(SM_V2_8_DEFAULT_CELL):
         raise ReadinessReportSchemaError(
             "the current report was not scored under the running default-cell config"
         )
@@ -10394,7 +10441,7 @@ def _build_cutoff_readiness_from_artifact(
         loaded_pair = loaded_by_id.get(scored.pair_id)
         if loaded_pair is None or loaded_pair.subject_id != scored.subject_id:
             raise ReadinessReportError("the scored and loaded pair manifests disagree")
-        cell_score = scored.grid.get(SM_V2_7_DEFAULT_CELL)
+        cell_score = scored.grid.get(SM_V2_8_DEFAULT_CELL)
         if cell_score is None:
             raise ReadinessReportError("the current default cell is absent from the scored grid")
         pairs.append(CutoffReadinessPair(
@@ -10415,7 +10462,7 @@ def _build_cutoff_readiness_from_artifact(
         artifact_as_of=cohort.as_of,
         captured_model_version=cohort.provenance.captured_model_version,
         scored_model_version=cohort.model_version,
-        config_fingerprint=_cfg_fp(SM_V2_7_DEFAULT_CELL),
+        config_fingerprint=_cfg_fp(SM_V2_8_DEFAULT_CELL),
         scorer_source_digest_value=cohort.scorer_source_digest,
         pairs=pairs,
         baseline_report=baseline_report,
@@ -10748,7 +10795,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     )
     subparsers.add_parser(
         "emit-user14-fixture",
-        help="Write the deterministic sm-v2-7 synthetic User-14 product regression.",
+        help="Write the deterministic sm-v2-8 synthetic User-14 product regression.",
     )
 
     if argv and argv[0] == "select-release":
@@ -11151,7 +11198,7 @@ def main(argv: list[str] | None = None, *, session_factory=None):
     if args.mode == "cutoff-readiness":
         return _run_cutoff_readiness(args)
     if args.mode == "emit-user14-fixture":
-        payload = build_user14_fixture(SM_V2_7_DEFAULT_CELL, SCORE_MODEL_VERSION)
+        payload = build_user14_fixture(SM_V2_8_DEFAULT_CELL, SCORE_MODEL_VERSION)
         write_user14_fixture(payload)
         return 0
 

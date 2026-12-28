@@ -434,6 +434,8 @@ describe("Why this score?", () => {
         met_outside_book: 0,
         met_transposing: 0,
         repeating: 0,
+        finished: 0,
+        finished_counted: 0,
       },
       practised: [{ san, games: 9, met_here: true, quality: "good" }],
       practised_in_one_game: 0,

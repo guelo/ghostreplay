@@ -1170,11 +1170,13 @@ def test_sm_v2_3_config_and_model_version_recomputes_once(db_session):
             frontier_unprepared_credit=None,
             readiness_ramp="step",
             readiness_ramp_k=None,
+            past_book_replies="uniform",
+            past_book_finished_cap=None,
         )
     )
     current_config_fp = root_calc_config_fingerprint()
     assert old_config_fp != current_config_fp
-    assert oc.SCORE_MODEL_VERSION == "sm-v2-7"
+    assert oc.SCORE_MODEL_VERSION == "sm-v2-8"
     _live_batch(db_session, first).registry_fingerprint = (
         first.registry_fingerprint.replace(current_config_fp, old_config_fp).replace(
             oc.SCORE_MODEL_VERSION, "sm-v2-3"
@@ -1193,16 +1195,16 @@ def test_sm_v2_3_config_and_model_version_recomputes_once(db_session):
     )
 
 
-def test_sm_v2_6_batch_recomputes_once_under_sm_v2_7(db_session):
+def test_sm_v2_7_batch_recomputes_once_under_sm_v2_8(db_session):
     """The version bump alone invalidates an otherwise current-config batch."""
     _seed_black_opening_session(db_session)
     first = _rebuilt_batch(db_session, 123, "black", reason="cache_miss")
     assert first is not None
-    assert oc.SCORE_MODEL_VERSION == "sm-v2-7"
+    assert oc.SCORE_MODEL_VERSION == "sm-v2-8"
     assert root_calc_config_fingerprint() in first.registry_fingerprint
 
     _live_batch(db_session, first).registry_fingerprint = (
-        first.registry_fingerprint.replace(oc.SCORE_MODEL_VERSION, "sm-v2-6")
+        first.registry_fingerprint.replace(oc.SCORE_MODEL_VERSION, "sm-v2-7")
     )
     db_session.commit()
 
@@ -1292,18 +1294,18 @@ def test_cache_schema_version_bump_invalidates_edgeless_batch(db_session, monkey
 # ---------------------------------------------------------------------------
 # Report-fold config compatibility at the cache boundary.
 #
-# The sm-v2-7 default embeds its active config fingerprint. A batch
+# The sm-v2-8 default embeds its active config fingerprint. A batch
 # stamped under any non-default report-stage shape is registry drift and
 # recomputes once.
 # ---------------------------------------------------------------------------
 
 # root_calc_config_fingerprint(RootCalcConfig()) — the production default config fp,
 # embedded verbatim in the registry fingerprint.
-GOLDEN = "b9f5106b82aeea85b4ec82ee6a82bc91426c9b1a13a0d428ba7acc5aeb8ba797"
+GOLDEN = "45865db87f2ddb0222adf3df38dabeba7a569b962bb07d019c12e583ff3c5089"
 
 
 def test_registry_fingerprint_composes_golden_config():
-    # Pin the exact sm-v2-7 registry composition, with GOLDEN as the config-fp segment.
+    # Pin the exact sm-v2-8 registry composition, with GOLDEN as the config-fp segment.
     graph = _make_graph()
     roots = _make_roots()
     assert root_calc_config_fingerprint() == GOLDEN
@@ -2543,6 +2545,27 @@ def test_replayed_evidence_names_a_session_for_everything_the_ramps_count(db_ses
     assert traversed and all(edge.session_ids for edge in traversed)
 
 
+def test_replayed_evidence_has_every_quality_on_its_move_too(db_session):
+    """Pooling past the book reads quality per move and refuses a position whose moves do
+    not add up to it, so a builder that recorded only one of the two would fail the
+    player's recompute. test_opening_history.py holds the other builder equal to this."""
+    _seed_black_opening_session(db_session)
+    overlay = _real_overlay_evidence(db_session, 123, "black", _make_graph())
+
+    moves: dict[str, list[float]] = {}
+    for edge in overlay.edges.values():
+        if edge.quality_count:
+            total = moves.setdefault(edge.parent_fen, [0, 0.0])
+            total[0] += edge.quality_count
+            total[1] += edge.quality_sum
+    graded = {
+        fen: [node.quality_count, pytest.approx(node.quality_sum)]
+        for fen, node in overlay.nodes.items()
+        if node.quality_count
+    }
+    assert graded and moves == graded
+
+
 _MILLENNIUM_ATTACK = ("e4", "e5", "Nf3", "Nf6", "Nxe5", "d6", "Nf3", "Nxe4", "Bd3")
 _USUAL_REPLY = (*_MILLENNIUM_ATTACK, "d5", "O-O")
 
@@ -2571,21 +2594,25 @@ def _play_perfect_games(db_session, sans, count: int) -> None:
 @pytest.mark.parametrize(
     ("extra_game", "book_end_after", "after_nxe5"),
     [
-        ((*_MILLENNIUM_ATTACK, "Nc5", "O-O"), 54.8, 27.2),
-        ((*_USUAL_REPLY, "Be7", "Re1"), 58.5, 27.4),
+        # sm-v2-7 took these two rows to 54.8 and 27.2.
+        ((*_MILLENNIUM_ATTACK, "Nc5", "O-O"), 92.3, 29.3),
+        # KNOWN LIMIT: the first game past a finished line still costs once (sm-v2-7:
+        # 58.5 and 27.4).
+        ((*_USUAL_REPLY, "Be7", "Re1"), 82.8, 28.8),
         # Control: an unlisted reply where the book does continue costs nothing.
         (("e4", "e5", "Nf3", "Nf6", "Nxe5", "h6", "d4"), 92.2, 29.2),
     ],
     ids=["a new reply", "the same line, further", "book continues"],
 )
-def test_playing_on_past_the_book_still_lowers_rows(
+def test_a_perfect_game_past_the_book_barely_moves_rows(
     db_session, extra_game, book_end_after, after_nxe5
 ):
-    """KNOWN LIMIT (g-past-book-drag): one perfect game lowers rows, with one prepared
-    move at every position, when it meets a new reply where the book has none.
+    """g-past-book-drag, with one prepared move at every position: a perfect game against
+    a new reply past the book no longer lowers rows, and one further along the same line
+    costs a fraction of what it did.
 
-    Shipped book and real session rows. If a change removes the fall, update the limit in
-    docs/openingscore_final.md too.
+    Shipped book and real session rows. "Known limit: playing on past the book" in
+    docs/openingscore_final.md quotes these figures.
     """
     graph, roots = get_opening_graph(), get_opening_roots()
     board = chess.Board()

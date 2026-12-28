@@ -83,6 +83,17 @@ function unlistedSentence(replies: ReplyFacts, after?: string): string {
     : `${book}, so the score uses the ${plural(replies.counted, "one reply", `${replies.counted} replies`)} you’ve met.`;
 }
 
+/** Games that ended where the book does, which the score counts beside the replies met. */
+function finishedSentence(replies: ReplyFacts, after?: string): string | null {
+  const { finished, finished_counted: counted } = replies;
+  // Also when the server is older than this client and does not send the counts.
+  if (!counted) return null;
+  const ended = `${finished} of your games ended ${after ? `after ${after}` : "here, after a sound move"}.`;
+  return counted < finished
+    ? `${ended} The score counts ${counted} of them, the most it can, as ${plural(counted, "a game", "games")} played on well.`
+    : `${ended} The score counts ${plural(counted, "it as a game", "them as games")} played on well.`;
+}
+
 const present = (lines: (string | null)[]) =>
   lines.filter((line): line is string => line !== null);
 
@@ -92,7 +103,11 @@ function explainOpponentTurn(turn: OpponentTurnFacts, label: Label): string[] {
   const { counted, unpractised: untouched, listed_by_book: inBook } = turn.replies;
   const practisedCount = counted - untouched;
 
-  if (!inBook) lines.push(unlistedSentence(turn.replies));
+  if (!inBook) {
+    lines.push(
+      ...present([unlistedSentence(turn.replies), finishedSentence(turn.replies)]),
+    );
+  }
 
   const [most, second] = practised;
   const concentrated =
@@ -136,7 +151,9 @@ function explainOpponentTurn(turn: OpponentTurnFacts, label: Label): string[] {
     }
   }
 
-  const once = turn.practised_in_one_game;
+  // Where the book lists no replies, the score pools them, so more games against one
+  // reply earn no more than games against any other.
+  const once = inBook ? turn.practised_in_one_game : 0;
   if (once > 0) {
     lines.push(
       `You’ve practised the ${plural(once, "position", "positions")} after ${once} ${plural(once, "reply", "replies")} in only one game${once === 1 ? "" : " each"}. More games there would earn more credit.`,
@@ -201,7 +218,12 @@ function continuationSentences(
   } else {
     main = `After ${name}, ${untouched} of ${opponent}’s ${counted} book replies ${plural(untouched, "is", "are")} still unexplored.`;
   }
-  return present([main, leftOut, repeatingSentence(replies, name)]);
+  return present([
+    main,
+    finishedSentence(replies, name),
+    leftOut,
+    repeatingSentence(replies, name),
+  ]);
 }
 
 function bookEndSentence(turn: PlayerTurnFacts, followed: boolean): string {

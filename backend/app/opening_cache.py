@@ -84,13 +84,20 @@ _VALID_PLAYER_COLORS = {"white", "black"}
 # independently stamps root_calc_config_fingerprint(), so a config-only retune can
 # keep this version without allowing cross-config delta subtraction.
 #
+# sm-v2-8: where the book lists no reply, the evidence behind all the replies met is
+# scored together, and up to ten games that ended there after a sound move count as clean
+# (past_book_replies="pooled"). Before, each reply met got an equal share, so one perfect
+# game against a new reply could lower rows (g-past-book-drag). Two limits are accepted:
+# the first game past a finished line still costs once, and a drill that failed on a loss
+# under 50 cp counts as clean (g-drill-fail-finish).
+#
 # sm-v2-7: the score channel is normalised at every position instead of once at the
 # root (branch_norm="ratio"), an unprepared position no longer keeps its continuation
 # credit, and both the opponent coverage gate and the user-turn report fold ramp over
 # distinct sessions instead of switching on at the first visit. Displayed Coverage is
 # unchanged. This stops a strong drill from lowering a row, with two accepted
 # exceptions: drilling a further move where one is already prepared, and meeting a new
-# reply where the book has none (g-past-book-drag).
+# reply where the book has none (g-past-book-drag, fixed in sm-v2-8).
 #
 # sm-v2-4: user-turn reported rows additionally fold their whole pre-fold
 # quality by sqrt(coverage); opponent-turn rows retain the recursive coverage
@@ -111,7 +118,7 @@ _VALID_PLAYER_COLORS = {"white", "black"}
 # (recompute_opening_scores_if_needed) would serve them with no direct rows. The
 # bump changes registry_fingerprint -> registry drift -> exactly one recompute per
 # (user, color) on first read after deploy, backfilling position rows.
-SCORE_MODEL_VERSION = "sm-v2-7"
+SCORE_MODEL_VERSION = "sm-v2-8"
 
 # Persisted-read-model schema version. Bump when the SET of persisted batch
 # read-model tables/columns changes (NOT the scoring math — that is

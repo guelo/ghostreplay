@@ -1,9 +1,9 @@
 {
   "black_root_score": 48.374150435090435,
   "caro_child_score": 26.742891618746924,
-  "config_fingerprint": "b9f5106b82aeea85b4ec82ee6a82bc91426c9b1a13a0d428ba7acc5aeb8ba797",
+  "config_fingerprint": "45865db87f2ddb0222adf3df38dabeba7a569b962bb07d019c12e583ff3c5089",
   "coverage_implied_score": 86.27388094239905,
-  "model_version": "sm-v2-7",
+  "model_version": "sm-v2-8",
   "report_fold_p": 0.5,
   "root_coverage_fraction": 0.7443410055922693,
   "root_fold_coverage_fraction": 0.7443182532863244,

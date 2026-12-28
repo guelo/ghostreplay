@@ -99,6 +99,8 @@ def _played_line_overlay(sans: list[str], player_color: str) -> EvidenceOverlay:
         if active_color(parent) == player_color:
             edge.live_attempts += 1
             edge.live_passes += 1
+            edge.quality_sum += 0.9
+            edge.quality_count += 1
             node = overlay.nodes.setdefault(parent, NodeEvidence(parent))
             node.live_attempts += 1
             node.live_passes += 1
@@ -264,8 +266,8 @@ def _quality(
     )
 
 
-# The traversal and fold axes sm-v2-7 turned on, at their sm-v2-6 values. "sums" needs
-# all of them spelled: the served frontier credit and readiness ramp are "ratio"-only.
+# The traversal and fold axes sm-v2-7 and sm-v2-8 turned on, at their sm-v2-6 values.
+# "sums" needs all of them spelled, because most of the served values are "ratio"-only.
 _SM_V2_6_AXES = dict(
     branch_norm="sums",
     report_fold_visit_k=None,
@@ -273,11 +275,13 @@ _SM_V2_6_AXES = dict(
     frontier_unprepared_credit=None,
     readiness_ramp="step",
     readiness_ramp_k=None,
+    past_book_replies="uniform",
+    past_book_finished_cap=None,
 )
 
 
 def _sm_v2_6_config(**overrides) -> RootCalcConfig:
-    """The served defaults with the sm-v2-7 axes put back to sm-v2-6."""
+    """The served defaults with the later axes put back to sm-v2-6."""
     return RootCalcConfig(**{**_SM_V2_6_AXES, **overrides})
 
 
@@ -1145,6 +1149,11 @@ def test_observed_continuations_cross_raw_middlegame_but_book_edges_stop():
         observed_middle, observed_continuation, "continuation"
     )
     overlay.nodes[observed_continuation] = _quality(observed_continuation, 1.0)
+    moved = "8/8/8/8/8/4k3/8/3K4 b - -"  # the move that quality was measured on
+    overlay.edges[(observed_continuation, moved)] = _played_edge(
+        observed_continuation, moved, "moved", traversal_count=1, quality_sum=1.0,
+        quality_count=overlay.nodes[observed_continuation].quality_count,
+    )
 
     score = compute_root_score(root, "white", graph, overlay, roots, debug=True)
     debug_fens = {node.fen for node in score.debug_nodes}
@@ -1801,6 +1810,11 @@ def test_position_rows_stop_at_book_middlegame_boundary():
         observed_middle, observed_continuation, "continuation"
     )
     overlay.nodes[observed_continuation] = _quality(observed_continuation, 1.0)
+    moved = "8/8/8/8/8/4k3/8/3K4 b - -"  # the move that quality was measured on
+    overlay.edges[(observed_continuation, moved)] = _played_edge(
+        observed_continuation, moved, "moved", traversal_count=1, quality_sum=1.0,
+        quality_count=overlay.nodes[observed_continuation].quality_count,
+    )
 
     rows = _position_rows(_calculator(graph, overlay, roots))
 
@@ -1963,7 +1977,9 @@ def test_config_fingerprint_includes_readiness_fold_fields():
     assert RootCalcConfig().coverage_fold == "gate"
     assert RootCalcConfig().coverage_live_threshold == 1
     assert base != root_calc_config_fingerprint(RootCalcConfig(lcb_z=0.0))
-    assert base != root_calc_config_fingerprint(RootCalcConfig(coverage_fold="gate_x_cov"))
+    assert root_calc_config_fingerprint(_UNIFORM) != root_calc_config_fingerprint(
+        replace(_UNIFORM, coverage_fold="gate_x_cov")  # not supported with "pooled"
+    )
     assert base != root_calc_config_fingerprint(RootCalcConfig(coverage_live_threshold=2))
 
 
@@ -2166,9 +2182,10 @@ def test_position_score_hard_zero_for_all_gate_failing_opponent_turn():
 # a change here is a cache-invalidating fingerprint change and must be intentional.
 # ---------------------------------------------------------------------------
 
-# root_calc_config_fingerprint(RootCalcConfig()) — the sm-v2-7 production default.
-GOLDEN = "b9f5106b82aeea85b4ec82ee6a82bc91426c9b1a13a0d428ba7acc5aeb8ba797"
-# The sm-v2-6 default, still byte-stable now that it is only a comparator.
+# root_calc_config_fingerprint(RootCalcConfig()) — the sm-v2-8 production default.
+GOLDEN = "45865db87f2ddb0222adf3df38dabeba7a569b962bb07d019c12e583ff3c5089"
+# The sm-v2-7 and sm-v2-6 defaults, still byte-stable now that they are only comparators.
+SM_V2_7_GOLDEN = "b9f5106b82aeea85b4ec82ee6a82bc91426c9b1a13a0d428ba7acc5aeb8ba797"
 SM_V2_6_GOLDEN = "301c3130cad49253aa87df8f68f578ab7a320c5bc3401170ff5498d7986c1090"
 # The literal historical sm-v2-3 config remains byte-stable for comparisons.
 SM_V2_3_GOLDEN = (
@@ -3394,7 +3411,7 @@ def test_user14_clock_invariant(user14_scenario):
     assert at_other.coverage == pytest.approx(at_synth.coverage)
 
 
-def test_checked_in_user14_fixture_matches_sm_v2_7_and_behavior():
+def test_checked_in_user14_fixture_matches_sm_v2_8_and_behavior():
     fixture_path = (
         Path(__file__).resolve().parents[1]
         / "src"
@@ -3404,7 +3421,7 @@ def test_checked_in_user14_fixture_matches_sm_v2_7_and_behavior():
     )
     checked_in = json.loads(fixture_path.read_text(encoding="utf-8"))
     regenerated = cal.build_user14_fixture(
-        cal.SM_V2_7_DEFAULT_CELL,
+        cal.SM_V2_8_DEFAULT_CELL,
         cal.SCORE_MODEL_VERSION,
         as_of=cal.SYNTHETIC_AS_OF,
     )
@@ -3418,7 +3435,7 @@ def test_checked_in_user14_fixture_matches_sm_v2_7_and_behavior():
     sm_v2_6 = cal.build_user14_fixture(
         cal.SM_V2_6_DEFAULT_CELL, "sm-v2-6", as_of=cal.SYNTHETIC_AS_OF
     )
-    assert checked_in["model_version"] == "sm-v2-7"
+    assert checked_in["model_version"] == "sm-v2-8"
     assert checked_in["config_fingerprint"] == root_calc_config_fingerprint()
     # Displayed Coverage does not move at the flip.
     assert checked_in["root_coverage_fraction"] == sm_v2_6["root_coverage_fraction"]
@@ -5321,12 +5338,13 @@ def test_displayed_coverage_is_byte_identical_under_every_frontier_axis():
 # ---------------------------------------------------------------------------
 # Replies the book does not list (g-past-book-drag).
 #
-# "pooled" scores the evidence behind all of them together. It is not served: sm-v2-7
-# keeps "uniform", whose limit test_opening_cache.py pins on real session rows.
+# "pooled" scores the evidence behind all of them together. sm-v2-8 serves it, and
+# test_opening_cache.py checks it on real session rows. "uniform" is what sm-v2-7 served.
 # ---------------------------------------------------------------------------
 
 _POOLED = sign_test.pooled_config(10)
 _UNCAPPED = sign_test.pooled_config(1000)
+_UNIFORM = sign_test.uniform_config()
 _BOOK_END, _AFTER_NXE5 = sign_test.PAST_BOOK_ROWS
 
 
@@ -5346,12 +5364,12 @@ def _past_book_calc(*games, config=_POOLED) -> tuple[_SharedCalculator, str]:
     return calc, _normalized(fens[-1])
 
 
-def test_past_book_replies_is_off_by_default_and_moves_the_fingerprint():
-    assert RootCalcConfig().past_book_replies == "uniform"
+def test_pooling_past_the_book_is_served_and_moves_the_fingerprint():
+    assert RootCalcConfig() == _POOLED
     assert PAST_BOOK_REPLY_MODES == {"uniform", "pooled"}
-    assert root_calc_config_fingerprint(RootCalcConfig()) == GOLDEN
-    fingerprints = {root_calc_config_fingerprint(c) for c in (_POOLED, _UNCAPPED)}
-    assert len(fingerprints | {GOLDEN}) == 3
+    assert root_calc_config_fingerprint(_POOLED) == GOLDEN
+    assert root_calc_config_fingerprint(_UNIFORM) == SM_V2_7_GOLDEN
+    assert root_calc_config_fingerprint(_UNCAPPED) not in {GOLDEN, SM_V2_7_GOLDEN}
     assert sign_test.pooled_config(10.0) == _POOLED
 
 
@@ -5366,8 +5384,8 @@ def test_past_book_replies_is_off_by_default_and_moves_the_fingerprint():
             frontier_credit="neutral",
             frontier_unprepared_credit=None,
         ),
-        lambda: RootCalcConfig(past_book_replies="pooled"),
-        lambda: RootCalcConfig(past_book_finished_cap=10),
+        lambda: RootCalcConfig(past_book_finished_cap=None),
+        lambda: RootCalcConfig(past_book_replies="uniform"),
         lambda: sign_test.pooled_config(-1),
         lambda: sign_test.pooled_config(math.inf),
     ],
@@ -5396,13 +5414,13 @@ def test_pooled_scores_every_observation_past_the_book_together():
 def test_pooled_equals_uniform_for_one_reply_and_where_the_book_lists_replies():
     one_reply = (["d5", "O-O", "Be7", "Re1"], 5, 0.9)
     pooled, book_end = _past_book_calc(one_reply)
-    uniform, _ = _past_book_calc(one_reply, config=RootCalcConfig())
+    uniform, _ = _past_book_calc(one_reply, config=_UNIFORM)
     assert pooled._calc(book_end)[0] == pytest.approx(uniform._calc(book_end)[0])
 
     # A second reply moves this position and the rows above it, in the score only.
     games = (one_reply, (["Nc5", "O-O"], 1, 1.0))
     pooled, _ = _past_book_calc(*games)
-    uniform, _ = _past_book_calc(*games, config=RootCalcConfig())
+    uniform, _ = _past_book_calc(*games, config=_UNIFORM)
     start = _normalized(sign_test._path(["e4"])[0][-1])
     for fen in (book_end, start):
         assert pooled._calc(fen)[0] > uniform._calc(fen)[0]
@@ -5487,7 +5505,7 @@ def test_pooled_ignores_games_that_ended_on_a_bad_move(last_move_fails):
     sans = [*sign_test.BOOK_END_SANS[:-1], "Ng5"]
     fens, _ = sign_test._path(sans)
     scores = {}
-    for config in (_POOLED, RootCalcConfig()):
+    for config in (_POOLED, _UNIFORM):
         overlay = EvidenceOverlay(1, "white")
         if last_move_fails:
             sign_test._lay_failed_last(overlay, sans, 20, "drill")
@@ -5502,11 +5520,29 @@ def test_pooled_ignores_games_that_ended_on_a_bad_move(last_move_fails):
             config, sign_test.NOW, seeds=[fens[0]],
         )
         scores[config] = calc._calc(_normalized(fens[-1]))[0]
-    assert scores[RootCalcConfig()] == pytest.approx(0.06, abs=0.001)
+    assert scores[_UNIFORM] == pytest.approx(0.06, abs=0.001)
     if last_move_fails:
-        assert scores[_POOLED] == pytest.approx(scores[RootCalcConfig()])
+        assert scores[_POOLED] == pytest.approx(scores[_UNIFORM])
     else:
-        assert scores[_POOLED] > 0.6
+        assert scores[_POOLED] > 0.6  # g-drill-fail-finish
+
+
+@pytest.mark.parametrize(("quality", "counts"), [(0.2, False), (1.0, True)])
+def test_pooled_judges_an_ungraded_last_move_by_its_quality(quality, counts):
+    """A move graded only by shared analysis has a quality but no pass or fail."""
+    sans = [*sign_test.BOOK_END_SANS[:-1], "Ng5"]
+    fens, _ = sign_test._path(sans)
+    overlay = EvidenceOverlay(1, "white")
+    sign_test._lay(overlay, sans[:-1], 20, "drill")
+    sign_test._lay(overlay, sans, 20, "drill", quality)
+    last = overlay.edges[fens[-2], fens[-1]]
+    last.live_attempts = last.live_passes = 0
+    calc = _SharedCalculator(
+        "white", get_opening_graph(), overlay, sign_test._roots_for([fens[-1]]),
+        _POOLED, sign_test.NOW, seeds=[fens[0]],
+    )
+    clean = 20 if counts else 0
+    assert calc._clean_finishes(_normalized(fens[-1])) == (clean, clean)
 
 
 def test_pooled_caps_what_finished_games_can_hide():

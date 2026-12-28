@@ -10,8 +10,14 @@ from typing import Literal, NamedTuple
 
 from app.fen import active_color, normalize_fen
 from app.game_phase import is_middlegame_position
-from app.opening_evidence import EdgeEvidence, EvidenceOverlay, observed_off_book_fens
+from app.opening_evidence import (
+    PASS_THRESHOLD,
+    EdgeEvidence,
+    EvidenceOverlay,
+    observed_off_book_fens,
+)
 from app.opening_graph import OpeningGraph, OpeningGraphNode
+from app.opening_quality import quality_from_eval_delta
 from app.opening_roots import OpeningRoot, OpeningRoots
 from app.opening_transposition_artifact import (
     DensificationError,
@@ -62,11 +68,11 @@ FRONTIER_CREDIT_MODES = frozenset({"charge", "neutral", "unprepared_charged"})
 READINESS_RAMP_MODES = frozenset({"step", "sessions"})
 
 # How an opponent position is scored where the book lists no reply (g-past-book-drag).
-#   - "uniform" (served): every reply met so far gets an equal share, and the first one
-#     replaces the full credit of a finished line.
-#   - "pooled": the evidence behind all the replies is scored together, and a game that
-#     ended at the position after a sound move counts as one clean observation, up to
-#     past_book_finished_cap of them (see _past_book_score).
+#   - "uniform": every reply met so far gets an equal share, and the first one replaces
+#     the full credit of a finished line. Served up to sm-v2-7.
+#   - "pooled" (served): the evidence behind all the replies is scored together, and a
+#     game that ended at the position after a sound move counts as one clean observation,
+#     up to past_book_finished_cap of them (see _past_book_score).
 PAST_BOOK_REPLY_MODES = frozenset({"uniform", "pooled"})
 
 # Report-fold configuration surface (g-report-cfg-fp, Phase 1a.1). The identity
@@ -89,6 +95,9 @@ REPORT_SELF_TERM_MODES = frozenset({"keep", "drop_user"})
 # interval. Accept only representational drift at the report-fold boundary; values
 # beyond this tolerance still fail closed before a fractional power is evaluated.
 _REPORT_FOLD_COVERAGE_EPSILON = 1e-9
+
+# Quality of a move that loses just enough to fail, for moves with no pass or fail.
+_PASSING_QUALITY = quality_from_eval_delta(PASS_THRESHOLD)
 
 # Effective report-time self-term actually applied to a REPORTED row, distinct
 # from the RootCalcConfig.report_self_term *request* vocabulary (the two-value
@@ -338,10 +347,11 @@ class RootCalcConfig:
     readiness_ramp: str = "sessions"
     readiness_ramp_k: float | None = 1.0
     # Scoring of opponent positions the book lists no reply for (g-past-book-drag; see
-    # PAST_BOOK_REPLY_MODES). "pooled" is NOT served. It needs branch_norm="ratio" and a
-    # cap on how many games that ended at the position count.
-    past_book_replies: str = "uniform"
-    past_book_finished_cap: float | None = None
+    # PAST_BOOK_REPLY_MODES). "pooled" needs branch_norm="ratio" and a cap on how many
+    # games that ended at the position count, so a config with any mode it does not
+    # support has to spell "uniform" and no cap.
+    past_book_replies: str = "pooled"
+    past_book_finished_cap: float | None = 10.0
 
     @property
     def branch_lambda(self) -> float:
@@ -633,7 +643,7 @@ def _report_fold_fingerprint_tokens(config: RootCalcConfig) -> list[str]:
       historical identity ("charge" / None / "step" / None), which is no longer the
       class default. __post_init__ already rejects every inert combination of them.
     - ``past_book_replies`` / ``past_book_finished_cap``: appended LAST, when the mode is
-      not ``"uniform"``.
+      not ``"uniform"``, which is no longer the class default.
     """
     tokens: list[str] = []
     if config.coverage_depth_decay != RootCalcConfig.coverage_depth_decay:
@@ -1798,9 +1808,11 @@ class _SharedCalculator:
         resigned after a blunder) says nothing good about what comes next. Evidence has
         no verdict per session, so each move into the position counts its sessions by
         its share of live passes. The same move from the same position nearly always
-        gets the same verdict. Moves without a verdict count as sound. So does a loss
-        under the pass threshold (50 cp), even if it failed a drill with a lower limit:
-        the evidence does not say that a drill failed.
+        gets the same verdict. A move graded only by shared analysis has no verdict, so
+        its average quality is held to roughly the same threshold: quality follows win
+        chance, not centipawns. Moves with neither count as sound. So does a loss under
+        the pass threshold (50 cp), even if it failed a drill with a lower limit: the
+        evidence does not say that a drill failed.
         """
         if self._edges_into is None:
             into: dict[str, list[EdgeEvidence]] = {}
@@ -1821,13 +1833,25 @@ class _SharedCalculator:
         clean = clean_not_below = 0.0
         # Sorted, so that rounding does not depend on the order evidence was built in.
         for edge in sorted(self._edges_into.get(fen, ()), key=lambda e: e.parent_fen):
-            sound = (
-                1.0 - edge.live_fails / edge.live_attempts if edge.live_attempts else 1.0
-            )
+            if edge.live_attempts:
+                sound = 1.0 - edge.live_fails / edge.live_attempts
+            elif edge.quality_count:
+                average = edge.quality_sum / edge.quality_count
+                sound = 1.0 if average > _PASSING_QUALITY else 0.0
+            else:
+                sound = 1.0
             ended = edge.session_ids - played_on
             clean += sound * len(ended)
             clean_not_below += sound * len(ended - below)
         return clean, clean_not_below
+
+    def _pools_replies(self, fen: str) -> bool:
+        """Whether an opponent position is scored by :meth:`_past_book_score`."""
+        return (
+            self.config.past_book_replies == "pooled"
+            and bool(self._get_weights(fen))
+            and not self._reference_children(fen)
+        )
 
     def _past_book_score(self, fen: str, replies: dict[str, float]) -> float | None:
         """Score of an opponent position the book lists no reply for, under "pooled".
@@ -2123,12 +2147,7 @@ class _SharedCalculator:
                 score_sum += weight * branch_cov * child_score
                 confidence_sum += weight * child_conf
                 depth_sum += weight * child_depth
-            if (
-                self.config.past_book_replies == "pooled"
-                and not perfect
-                and weights
-                and not self._reference_children(fen)
-            ):
+            if not perfect and self._pools_replies(fen):
                 pooled = self._past_book_score(fen, weights)
                 if pooled is not None:
                     score_sum = pooled

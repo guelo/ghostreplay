@@ -226,9 +226,9 @@ class EdgeEvidence:
     # Distinct game_sessions that TRAVERSED this edge, by either side. Broader than
     # ``NodeEvidence.session_ids``, which needs a user move with an eval or quality:
     # opponent moves and unevaluated user moves count here too, so an edge can name a
-    # session that appears on no node. The scorer reads it only when
-    # ``RootCalcConfig.report_fold_visit_k`` is set. Not persisted in
-    # ``OpeningPositionEdge``.
+    # session that appears on no node. The scorer reads it only for
+    # ``RootCalcConfig.report_fold_visit_k`` and ``past_book_replies="pooled"``. Not
+    # persisted in ``OpeningPositionEdge``.
     session_ids: set[str] = field(default_factory=set)
 
 

@@ -808,8 +808,8 @@ class TestArmDescriptors:
         assert cal.ARM5.fold_symmetry_check_count == 5
 
     def test_arm5_is_the_served_cell_and_nothing_else(self):
-        assert cal.ARM5.cells == (cal.SM_V2_7_DEFAULT_CELL,)
-        for cells in (cal.arm2_cells(), (cal.SM_V2_7_DEFAULT_CELL,) * 2):
+        assert cal.ARM5.cells == (cal.SM_V2_8_DEFAULT_CELL,)
+        for cells in (cal.arm2_cells(), (cal.SM_V2_8_DEFAULT_CELL,) * 2):
             with pytest.raises(ValueError):
                 cal.Arm("arm5", "user", cells, 5)
 
@@ -822,7 +822,7 @@ class TestArmDescriptors:
 
     def test_served_cell_passes_the_synthetic_guards_on_real_operands(self):
         ref = _real_dcr(cal.CURRENT_SM_V2_3_CELL)
-        served = _real_dcr(cal.SM_V2_7_DEFAULT_CELL)
+        served = _real_dcr(cal.SM_V2_8_DEFAULT_CELL)
         assert cal._opp_guard(served, ref).passed
         assert cal._leak(served, ref).passed
         fold = cal._fold_symmetry(served, cal.ARM5, 0.5)
@@ -838,7 +838,7 @@ class TestArmDescriptors:
     @pytest.mark.parametrize("field", ["deep_guard_opp_score", "mix_guard_opp_score"])
     def test_a_drop_only_the_wider_guards_see_fails_the_opponent_guard(self, field):
         ref = _dcr(_ref_ops(cal.CURRENT_SM_V2_3_CELL))
-        ops = _cand_ops(cal.SM_V2_7_DEFAULT_CELL)
+        ops = _cand_ops(cal.SM_V2_8_DEFAULT_CELL)
         assert cal._opp_guard(_dcr(ops), ref).passed
         assert not cal._opp_guard(_dcr({**ops, field: 60.0}), ref).passed
 

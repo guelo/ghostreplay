@@ -18,6 +18,8 @@ const replies = (
   met_outside_book: 0,
   met_transposing: 0,
   repeating: 0,
+  finished: 0,
+  finished_counted: 0,
   ...other,
 });
 
@@ -76,9 +78,33 @@ describe("explainScore", () => {
       practised_in_one_game: 1,
     });
     expect(text).toContain("The book lists no replies here");
-    expect(text).toContain("after 1 reply in only one game");
+    // The score pools these replies, so more games against this one are worth no more.
+    expect(text).not.toContain("only one game");
     expect(text).not.toContain("no recorded responses");
     expect(text).not.toContain("same weight");
+  });
+
+  it("says that games which ended with the book count, up to the cap", () => {
+    const pastBook = (finished: number, finished_counted: number) =>
+      replies(1, 0, { listed_by_book: false, finished, finished_counted });
+
+    const row = say({ ...opponent, replies: pastBook(40, 10) });
+    expect(row).toContain("40 of your games ended here");
+    expect(row).toContain("counts 10 of them, the most it can");
+
+    const above = say({ ...player, moves: [{ ...move, replies: pastBook(6, 6) }] });
+    expect(above).toContain("6 of your games ended after 6… e6.");
+    expect(above).not.toContain("the most it can");
+
+    expect(say({ ...opponent, replies: pastBook(0, 0) })).not.toContain("ended");
+
+    // A server deployed after this client does not send the counts yet.
+    const older: Partial<ReplyFacts> = pastBook(40, 10);
+    delete older.finished;
+    delete older.finished_counted;
+    expect(say({ ...opponent, replies: older as ReplyFacts })).not.toMatch(
+      /undefined|ended/,
+    );
   });
 
   it("groups replies under the player's move", () => {
