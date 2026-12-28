@@ -2,7 +2,11 @@
  * API client for Ghost Replay backend
  */
 import { captureEvent } from '../analytics/posthog'
-import { AUTH_STORAGE_KEYS } from '../contexts/authStorage'
+import {
+  AUTH_STORAGE_KEYS,
+  getStoredCredentials,
+  readTokenPayload,
+} from '../contexts/authStorage'
 
 const isLocalHostname = (hostname: string): boolean =>
   hostname === 'localhost' || hostname === '127.0.0.1'
@@ -426,6 +430,325 @@ const createApiError = async (
   })
 }
 
+// ---- Sign-in and access-token renewal -----------------------------
+// Here rather than in a module of its own: this needs `reportApiRequest` and the
+// base URL, and `requestJson` needs this.
+
+export interface AuthResponse {
+  token: string
+  user_id: number
+  username: string
+}
+
+export class AuthError extends Error {
+  status: number
+
+  constructor(
+    message: string,
+    status: number,
+  ) {
+    super(message)
+    this.status = status
+  }
+}
+
+type AuthFetchResult =
+  | { ok: true; data: AuthResponse }
+  | { ok: false; status: number; errorBody: { detail?: string } }
+
+/**
+ * The auth fetches bypass `requestJson` (they raise `AuthError` with a status
+ * the init flow branches on, and never retry), so this thin wrapper adds the
+ * SAME `api_request_client` timing capture without duplicating retry semantics.
+ * It returns a discriminated result so each caller keeps its own error
+ * type/message; at most one event is emitted per call (success only after the
+ * body parses — a parse failure is reported as `parse`, not a success).
+ */
+export const requestAuth = async (
+  url: string,
+  init: RequestInit,
+): Promise<AuthFetchResult> => {
+  const method = init.method ?? 'GET'
+  const start = performance.now()
+
+  let response: Response
+  try {
+    response = await fetch(url, init)
+  } catch (error) {
+    reportApiRequest({
+      url,
+      method,
+      status: 0,
+      ok: false,
+      durationMs: performance.now() - start,
+      attempts: 1,
+      errorKind: classifyNetworkError(error),
+    })
+    throw error
+  }
+
+  if (!response.ok) {
+    const errorBody = (await response.json().catch(() => ({}))) as { detail?: string }
+    reportApiRequest({
+      url,
+      method,
+      status: response.status,
+      ok: false,
+      durationMs: performance.now() - start,
+      attempts: 1,
+      errorKind: 'http',
+      requestId: readRequestId(response),
+    })
+    return { ok: false, status: response.status, errorBody }
+  }
+
+  try {
+    const data = (await response.json()) as AuthResponse
+    reportApiRequest({
+      url,
+      method,
+      status: response.status,
+      ok: true,
+      durationMs: performance.now() - start,
+      attempts: 1,
+      requestId: readRequestId(response),
+    })
+    return { ok: true, data }
+  } catch (error) {
+    const errorKind = classifyBodyReadError(error, init.signal)
+    if (errorKind) {
+      reportApiRequest({
+        url,
+        method,
+        status: response.status,
+        ok: false,
+        durationMs: performance.now() - start,
+        attempts: 1,
+        errorKind,
+        requestId: readRequestId(response),
+      })
+    }
+    throw error
+  }
+}
+
+/**
+ * Call the login API
+ */
+export const apiLogin = async (
+  username: string,
+  password: string,
+  signal?: AbortSignal,
+): Promise<AuthResponse> => {
+  const result = await requestAuth(`${API_BASE_URL}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+    signal,
+  })
+
+  if (!result.ok) {
+    throw new AuthError(result.errorBody.detail || 'Login failed', result.status)
+  }
+
+  return result.data
+}
+
+/** One hung login must not hold up every request behind it. */
+const RENEWAL_TIMEOUT_MS = 15_000
+/** Renew in the background once less than this remains. */
+const RENEWAL_WINDOW_MS = 24 * 60 * 60 * 1000
+/** The server allows no leeway, so a token this close to expiry counts as expired. */
+const EXPIRY_MARGIN_MS = 60_000
+const UNAVAILABLE_THROTTLE_MS = 10_000
+const SETTLED_THROTTLE_MS = 5 * 60_000
+
+export type RenewalResult =
+  /** The new token is stored. */
+  | { status: 'renewed'; response: AuthResponse }
+  /** The credentials belong to another account than the token. Nothing stored. */
+  | { status: 'mismatch'; response: AuthResponse }
+  /**
+   * While the login was pending the credentials changed, or it failed after the
+   * token was replaced. Nothing stored; what storage holds now counts.
+   */
+  | { status: 'superseded' }
+  /** There are no credentials, or the server refused them. */
+  | { status: 'rejected' }
+  /** The login got no usable answer; the credentials may still be good. */
+  | { status: 'unavailable'; error: unknown; timedOut: boolean }
+
+type RenewalListener = (response: AuthResponse) => void
+
+let renewalInFlight: Promise<RenewalResult> | null = null
+let renewalListener: RenewalListener | null = null
+/** The last outcome `ensureFreshToken` saw, valid only while `token` is stored. */
+let lastRenewal: {
+  token: string | null
+  status: RenewalResult['status']
+  at: number
+} | null = null
+
+export const __resetAuthRenewalForTests = (): void => {
+  renewalInFlight = null
+  renewalListener = null
+  lastRenewal = null
+}
+
+/**
+ * Call `listener` once, with the login response, the next time a renewal stores
+ * a token. There is a single slot; null empties it.
+ */
+export const onNextTokenRenewal = (listener: RenewalListener | null): void => {
+  renewalListener = listener
+}
+
+const performRenewal = async (): Promise<RenewalResult> => {
+  const rawCredentials = localStorage.getItem(AUTH_STORAGE_KEYS.credentials)
+  const oldToken = localStorage.getItem(AUTH_STORAGE_KEYS.token)
+  const credentials = getStoredCredentials()
+  if (!credentials) return { status: 'rejected' }
+
+  const signal = AbortSignal.timeout(RENEWAL_TIMEOUT_MS)
+  let response: AuthResponse | null = null
+  let error: unknown
+  try {
+    response = await apiLogin(credentials.username, credentials.password, signal)
+  } catch (loginError) {
+    error = loginError
+  }
+
+  // A logout, login or claim in any tab has decided the account since, so
+  // neither a token nor a refusal for the old credentials means anything now.
+  // Nor does a failure once another login has replaced the token.
+  if (
+    localStorage.getItem(AUTH_STORAGE_KEYS.credentials) !== rawCredentials ||
+    (!response && localStorage.getItem(AUTH_STORAGE_KEYS.token) !== oldToken)
+  ) {
+    return { status: 'superseded' }
+  }
+
+  if (!response) {
+    if (error instanceof AuthError && error.status === 401) {
+      return { status: 'rejected' }
+    }
+    return {
+      status: 'unavailable',
+      error,
+      timedOut: classifyBodyReadError(error, signal) === 'timeout',
+    }
+  }
+
+  // A game must not switch accounts midway.
+  const oldPayload = oldToken ? readTokenPayload(oldToken) : null
+  if (oldPayload && Number(oldPayload.sub) !== response.user_id) {
+    return { status: 'mismatch', response }
+  }
+
+  localStorage.setItem(AUTH_STORAGE_KEYS.token, response.token)
+  const listener = renewalListener
+  renewalListener = null
+  listener?.(response)
+  return { status: 'renewed', response }
+}
+
+/**
+ * Replace the stored token by logging in with the stored credentials. Concurrent
+ * callers share one login. Never deletes credentials and never registers.
+ */
+export const renewAccessToken = (): Promise<RenewalResult> => {
+  renewalInFlight ??= performRenewal().finally(() => {
+    renewalInFlight = null
+  })
+  return renewalInFlight
+}
+
+const isRenewalThrottled = (token: string, expired: boolean): boolean => {
+  if (!lastRenewal || lastRenewal.token !== token) return false
+  const elapsed = Date.now() - lastRenewal.at
+  // Negative: the clock was set back, so the saved time says nothing.
+  if (elapsed < 0) return false
+  if (lastRenewal.status === 'unavailable') {
+    // With an expired token the login replaces the request rather than adding to
+    // it, so another try costs nothing and recovers as soon as the network does.
+    return !expired && elapsed < UNAVAILABLE_THROTTLE_MS
+  }
+  return elapsed < SETTLED_THROTTLE_MS
+}
+
+const renewAndRemember = async (): Promise<RenewalResult> => {
+  const result = await renewAccessToken()
+  if (result.status !== 'superseded') {
+    lastRenewal = {
+      token: localStorage.getItem(AUTH_STORAGE_KEYS.token),
+      status: result.status,
+      at: Date.now(),
+    }
+  }
+  return result
+}
+
+/** Settle with `promise`, or with undefined as soon as `signal` aborts. */
+const raceAbort = async <T>(
+  promise: Promise<T>,
+  signal?: AbortSignal | null,
+): Promise<T | undefined> => {
+  if (!signal) return promise
+  let onAbort: () => void = () => {}
+  const aborted = new Promise<undefined>((resolve) => {
+    onAbort = () => resolve(undefined)
+    signal.addEventListener('abort', onAbort)
+  })
+  try {
+    return await Promise.race([promise, aborted])
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+  }
+}
+
+/**
+ * Keep the stored token usable. Returns undefined SYNCHRONOUSLY when there is
+ * nothing to wait for, so ordinary requests keep their timing: the token is
+ * fresh, or it is in its last day and is being renewed in the background.
+ *
+ * An expired token returns a promise for the renewal's outcome, or for undefined
+ * when `signal` aborts first.
+ */
+export const ensureFreshToken = (
+  signal?: AbortSignal | null,
+): Promise<RenewalResult | undefined> | undefined => {
+  if (signal?.aborted) return undefined
+  const token = localStorage.getItem(AUTH_STORAGE_KEYS.token)
+  const payload = token ? readTokenPayload(token) : null
+  if (!token || !payload) return undefined
+
+  const remainingMs = payload.exp * 1000 - Date.now()
+  // Negated so that a payload without a usable `exp` counts as fresh.
+  if (!(remainingMs <= RENEWAL_WINDOW_MS)) return undefined
+
+  const expired = remainingMs < EXPIRY_MARGIN_MS
+  if (isRenewalThrottled(token, expired)) return undefined
+
+  const renewal = renewAndRemember()
+  if (expired) return raceAbort(renewal, signal)
+  void renewal
+  return undefined
+}
+
+/**
+ * `init` with the token stored now, provided it belongs to the account the
+ * request was made for: one account's write is never sent as another's.
+ */
+const withStoredToken = (init: RequestInit): RequestInit => {
+  const headers = init.headers as Record<string, string>
+  const original = readTokenPayload(headers.Authorization.replace(/^Bearer /, ''))
+  const token = localStorage.getItem(AUTH_STORAGE_KEYS.token)
+  const stored = token ? readTokenPayload(token) : null
+  if (!original || !stored || stored.sub !== original.sub) return init
+  return { ...init, headers: { ...headers, Authorization: `Bearer ${token}` } }
+}
+// -------------------------------------------------------------------
+
 const requestJson = async <T>(
   url: string,
   init: RequestInit,
@@ -452,16 +775,52 @@ const requestJson = async <T>(
         },
       }
     : init
-  // Span the whole logical request (across retries) so duration/attempts reflect
-  // what the caller actually waited for.
+  const isAuthenticated = Boolean(
+    (init.headers as Record<string, string> | undefined)?.Authorization,
+  )
+  // Span the whole logical request (across retries and token renewal) so
+  // duration/attempts reflect what the caller actually waited for.
   const start = performance.now()
 
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     const attempts = attempt + 1
 
+    let attemptInit = requestInit
+    if (isAuthenticated) {
+      const wait = ensureFreshToken(init.signal)
+      const renewal = wait ? await wait : undefined
+      if (renewal?.status === 'unavailable') {
+        // Sending the expired token would earn a 401, which callers treat as
+        // final. A login that timed out is not retried: the caller has waited
+        // long enough.
+        if (attempt < retries && !renewal.timedOut) {
+          await delay(RETRY_BASE_DELAY_MS * 2 ** attempt)
+          continue
+        }
+        reportApiRequest({
+          url,
+          method,
+          status: 0,
+          ok: false,
+          durationMs: performance.now() - start,
+          attempts,
+          errorKind: renewal.timedOut ? 'timeout' : 'network',
+          telemetry,
+        })
+        throw new ApiError(`${fallbackMessage}: could not renew sign-in`, {
+          status: 0,
+          code: 'auth_renewal_unavailable',
+          retryable: true,
+        })
+      }
+      // A retry needs this even when it did not wait: another request may have
+      // renewed the token during the backoff.
+      if (wait || attempt > 0) attemptInit = withStoredToken(requestInit)
+    }
+
     let response: Response
     try {
-      response = await fetch(url, requestInit)
+      response = await fetch(url, attemptInit)
     } catch (error) {
       // Network-level failure (offline, DNS, CORS, timeout) — the server never
       // answered. Retry transient ones; report only the final outcome. A

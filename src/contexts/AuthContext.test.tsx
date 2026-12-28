@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, act, cleanup } from '@testing-library/react'
 import { renderHook } from '@testing-library/react'
@@ -5,6 +6,7 @@ import { AuthProvider } from './AuthContext'
 import { useAuth } from './useAuth'
 import { captureFirstTouchSource } from '../utils/firstTouchSource'
 import { identifyUser, resetAnalytics } from '../analytics/posthog'
+import { __resetAuthRenewalForTests, fetchHistory } from '../utils/api'
 
 // Mock the analytics module so identity transitions are observable and never
 // touch the real PostHog singleton / network.
@@ -63,6 +65,7 @@ describe('AuthContext', () => {
 
   beforeEach(() => {
     mockLocalStorage = {}
+    __resetAuthRenewalForTests()
     mockFetch = vi.fn()
     globalThis.fetch = mockFetch as unknown as typeof fetch
   })
@@ -431,7 +434,7 @@ describe('AuthContext', () => {
       expect(screen.getByTestId('user-id')).toHaveTextContent('456')
       expect(screen.getByTestId('username')).toHaveTextContent('claimed_user')
       expect(screen.getByTestId('is-anonymous')).toHaveTextContent('false')
-      expect(screen.getByTestId('token')).toHaveTextContent(token)
+      expect(mockLocalStorage['ghost_replay_token_v2']).toBe(token)
     })
 
     it('restores anonymous user from stored JWT without API call', async () => {
@@ -496,6 +499,339 @@ describe('AuthContext', () => {
     })
   })
 
+  describe('token renewal', () => {
+    const TOKEN = 'ghost_replay_token_v2'
+    const CREDENTIALS = 'ghost_replay_credentials'
+    const HOUR = 3600
+    const WEEK = 7 * 24 * HOUR
+
+    /** `expiresIn` is in seconds, against the local clock. */
+    const tokenFor = (id: number, expiresIn: number, isAnonymous = true) =>
+      makeJwt({
+        sub: String(id),
+        username: `user_${id}`,
+        is_anonymous: isAnonymous,
+        exp: Math.floor(Date.now() / 1000) + expiresIn,
+      })
+
+    const respond = (body: unknown, status = 200) =>
+      Promise.resolve(new Response(JSON.stringify(body), { status }))
+    const loggedIn = (id: number, token: string) =>
+      respond({ token, user_id: id, username: `user_${id}` })
+
+    const login = vi.fn<() => Promise<Response>>()
+    const claim = vi.fn<(init: RequestInit) => Promise<Response>>()
+    const register = vi.fn<() => Promise<Response>>()
+
+    const storeSession = (token: string) => {
+      mockLocalStorage[TOKEN] = token
+      mockLocalStorage[CREDENTIALS] = JSON.stringify({
+        username: 'user_1',
+        password: 'secret-1',
+      })
+    }
+
+    const mount = () => renderHook(() => useAuth(), { wrapper: AuthProvider })
+    const boot = async () => {
+      const view = mount()
+      await waitFor(() => expect(view.result.current.isLoading).toBe(false))
+      return view
+    }
+    /** Any request a page makes. */
+    const request = () => act(async () => void (await fetchHistory()))
+
+    beforeEach(() => {
+      login.mockReset()
+      claim.mockReset()
+      register.mockReset()
+      mockFetch.mockImplementation((url: string, init: RequestInit) => {
+        if (url.endsWith('/api/auth/login')) return login()
+        if (url.endsWith('/api/auth/claim')) return claim(init)
+        if (url.endsWith('/api/auth/register')) return register()
+        return respond({ games: [] })
+      })
+    })
+
+    // A claimed account and a ghost, on a right and a days-fast clock. The
+    // response itself never says which kind of account it is.
+    it.each([
+      ['a ghost', true, WEEK],
+      ['a claimed account', false, WEEK],
+      ['a ghost on a fast clock', true, -HOUR],
+      ['a claimed account on a fast clock', false, -HOUR],
+    ])(
+      'shows %s once a later request renews the token login could not',
+      async (_label, isAnonymous, newExpiry) => {
+        storeSession(tokenFor(1, -2 * HOUR, isAnonymous))
+        login.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        const { result } = await boot()
+        expect(result.current.user).toBeNull()
+        expect(result.current.error).toBe('Failed to fetch')
+
+        login.mockImplementation(() =>
+          loggedIn(1, tokenFor(1, newExpiry, isAnonymous)),
+        )
+        await request()
+
+        expect(result.current.user).toEqual({
+          id: 1,
+          username: 'user_1',
+          isAnonymous,
+        })
+        expect(result.current.error).toBeNull()
+        expect(vi.mocked(identifyUser)).toHaveBeenCalledWith('1', {
+          username: 'user_1',
+          is_anonymous: isAnonymous,
+        })
+      },
+    )
+
+    it('shows a claimed account as claimed when its new token looks expired', async () => {
+      storeSession(tokenFor(1, -2 * HOUR, false))
+      login.mockImplementation(() => loggedIn(1, tokenFor(1, -HOUR, false)))
+
+      const { result } = await boot()
+
+      expect(result.current.user?.isAnonymous).toBe(false)
+    })
+
+    describe('after login was unavailable on load', () => {
+      const bootWithoutLogin = async () => {
+        storeSession(tokenFor(1, -HOUR))
+        login.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        return boot()
+      }
+      /** Expire what is stored, so that the next request renews it. */
+      const renewStoredTokenAs = async (id: number) => {
+        mockLocalStorage[TOKEN] = tokenFor(id, -HOUR)
+        login.mockImplementation(() => loggedIn(id, tokenFor(id, WEEK)))
+        await request()
+      }
+
+      it('a renewal does not replace the user a login set', async () => {
+        const { result } = await bootWithoutLogin()
+        login.mockImplementation(() => loggedIn(2, tokenFor(2, WEEK, false)))
+        await act(() => result.current.login('user_2', 'secret-2'))
+        const user = result.current.user
+        expect(user?.id).toBe(2)
+
+        await renewStoredTokenAs(2)
+
+        expect(result.current.user).toBe(user)
+      })
+
+      it('a renewal does not replace the user a logout set', async () => {
+        const { result } = await bootWithoutLogin()
+        register.mockImplementation(() => loggedIn(3, tokenFor(3, WEEK)))
+        act(() => result.current.logout())
+        await waitFor(() => expect(result.current.user?.id).toBe(3))
+        const user = result.current.user
+
+        await renewStoredTokenAs(3)
+
+        expect(result.current.user).toBe(user)
+      })
+
+      it('a failed login still lets a renewal restore the user', async () => {
+        const { result } = await bootWithoutLogin()
+        login.mockImplementationOnce(() => respond({ detail: 'Nope' }, 401))
+        await act(async () => {
+          await result.current.login('user_2', 'wrong').catch(() => {})
+        })
+        expect(result.current.user).toBeNull()
+
+        await renewStoredTokenAs(1)
+
+        expect(result.current.user?.id).toBe(1)
+      })
+    })
+
+    it('shares one login between a child request and the page load', async () => {
+      storeSession(tokenFor(1, -HOUR))
+      login.mockImplementation(() => loggedIn(1, tokenFor(1, WEEK)))
+      const Child = () => {
+        useEffect(() => void fetchHistory(), [])
+        return <TestConsumer />
+      }
+
+      render(
+        <AuthProvider>
+          <Child />
+        </AuthProvider>,
+      )
+
+      await waitFor(() =>
+        expect(screen.getByTestId('user-id')).toHaveTextContent('1'),
+      )
+      expect(login).toHaveBeenCalledTimes(1)
+    })
+
+    it('restores the account another tab signed in to during the page load', async () => {
+      storeSession(tokenFor(1, -HOUR))
+      let finishLogin!: (response: Response) => void
+      login.mockReturnValue(
+        new Promise((resolve) => {
+          finishLogin = resolve
+        }),
+      )
+      const { result } = mount()
+      const otherToken = tokenFor(2, WEEK, false)
+      mockLocalStorage[TOKEN] = otherToken
+      mockLocalStorage[CREDENTIALS] = JSON.stringify({ username: 'user_2' })
+
+      finishLogin(await loggedIn(1, tokenFor(1, WEEK)))
+      await waitFor(() => expect(result.current.isLoading).toBe(false))
+
+      expect(result.current.user).toEqual({
+        id: 2,
+        username: 'user_2',
+        isAnonymous: false,
+      })
+      expect(mockLocalStorage[TOKEN]).toBe(otherToken)
+      expect(register).not.toHaveBeenCalled()
+    })
+
+    describe('when the page-load login fails after the token was replaced', () => {
+      const failures: [string, () => Promise<Response>][] = [
+        ['fails', () => Promise.reject(new TypeError('Failed to fetch'))],
+        ['is refused', () => respond({ detail: 'Invalid credentials' }, 401)],
+      ]
+      /** Mount with a login that stays pending until `failLogin()`. */
+      const mountWithPendingLogin = (failure: () => Promise<Response>) => {
+        storeSession(tokenFor(1, -HOUR))
+        let failLogin!: () => void
+        const pending = new Promise<void>((resolve) => {
+          failLogin = resolve
+        })
+        login.mockImplementationOnce(() => pending.then(failure))
+        return { ...mount(), failLogin }
+      }
+
+      it.each(failures)(
+        'shows the user another tab renewed the token for (login %s)',
+        async (_label, failure) => {
+          const { result, failLogin } = mountWithPendingLogin(failure)
+          mockLocalStorage[TOKEN] = tokenFor(1, WEEK)
+          const stored = { ...mockLocalStorage }
+
+          failLogin()
+          await waitFor(() => expect(result.current.isLoading).toBe(false))
+
+          expect(result.current.user?.id).toBe(1)
+          expect(result.current.error).toBeNull()
+          expect(mockLocalStorage).toEqual(stored)
+          expect(register).not.toHaveBeenCalled()
+        },
+      )
+
+      it.each(failures)(
+        'keeps the user who signed in by hand meanwhile (login %s)',
+        async (_label, failure) => {
+          const { result, failLogin } = mountWithPendingLogin(failure)
+          login.mockImplementation(() => loggedIn(1, tokenFor(1, WEEK, false)))
+          await act(() => result.current.login('user_1', 'secret-1'))
+          const stored = { ...mockLocalStorage }
+
+          await act(async () => {
+            failLogin()
+            await new Promise((resolve) => setTimeout(resolve))
+          })
+
+          expect(result.current.user).toEqual({
+            id: 1,
+            username: 'user_1',
+            isAnonymous: false,
+          })
+          expect(result.current.error).toBeNull()
+          expect(mockLocalStorage).toEqual(stored)
+          expect(register).not.toHaveBeenCalled()
+        },
+      )
+    })
+
+    it("adopts the credentials' account when the expired token has another", async () => {
+      storeSession(tokenFor(2, -HOUR))
+      const token = tokenFor(1, WEEK)
+      login.mockImplementation(() => loggedIn(1, token))
+
+      const { result } = await boot()
+
+      expect(result.current.user?.id).toBe(1)
+      expect(mockLocalStorage[TOKEN]).toBe(token)
+    })
+
+    it('restores a token whose base64url payload contains "-"', async () => {
+      const payload = {
+        sub: '1',
+        username: '\u00e9~x',
+        is_anonymous: false,
+        exp: Math.floor(Date.now() / 1000) + WEEK,
+      }
+      // As PyJWT writes it: ASCII-escaped, compact, unpadded base64url.
+      const body = btoa(JSON.stringify(payload).replace('\u00e9', '\\u00e9'))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=/g, '')
+      expect(body).toContain('-')
+      storeSession(`h.${body}.s`)
+
+      const { result } = await boot()
+
+      expect(result.current.user?.username).toBe('\u00e9~x')
+      expect(mockFetch).not.toHaveBeenCalled()
+    })
+
+    it('renews an expired token before claiming', async () => {
+      storeSession(tokenFor(1, WEEK))
+      const { result } = await boot()
+      mockLocalStorage[TOKEN] = tokenFor(1, -HOUR)
+      const newToken = tokenFor(1, WEEK)
+      login.mockImplementation(() => loggedIn(1, newToken))
+      claim.mockImplementation(() => loggedIn(1, tokenFor(1, WEEK, false)))
+
+      await act(() => result.current.claimAccount('claimed', 'secret-2'))
+
+      expect(claim.mock.calls[0][0].headers).toMatchObject({
+        Authorization: `Bearer ${newToken}`,
+      })
+      expect(result.current.user?.isAnonymous).toBe(false)
+    })
+
+    it('does not claim while the expired token cannot be renewed', async () => {
+      storeSession(tokenFor(1, WEEK))
+      const { result } = await boot()
+      mockLocalStorage[TOKEN] = tokenFor(1, -HOUR)
+      login.mockRejectedValue(new TypeError('Failed to fetch'))
+
+      await act(async () => {
+        await expect(
+          result.current.claimAccount('claimed', 'secret-2'),
+        ).rejects.toThrow('Failed to fetch')
+      })
+
+      expect(claim).not.toHaveBeenCalled()
+      expect(result.current.error).toBe('Failed to fetch')
+      expect(result.current.isLoading).toBe(false)
+    })
+
+    it("refuses to claim another tab's account", async () => {
+      storeSession(tokenFor(1, WEEK))
+      const { result } = await boot()
+      storeSession(tokenFor(2, WEEK))
+      const before = { ...mockLocalStorage }
+
+      await act(async () => {
+        await expect(
+          result.current.claimAccount('claimed', 'secret-2'),
+        ).rejects.toThrow(/different account/)
+      })
+
+      expect(claim).not.toHaveBeenCalled()
+      expect(result.current.error).toMatch(/different account/)
+      expect(mockLocalStorage).toEqual(before)
+    })
+  })
+
   describe('login', () => {
     it('updates state and stores credentials on successful login', async () => {
       mockFetch.mockResolvedValue({
@@ -527,7 +863,7 @@ describe('AuthContext', () => {
 
       expect(result.current.user?.id).toBe(456)
       expect(result.current.user?.isAnonymous).toBe(false)
-      expect(result.current.token).toBe('new-token')
+      expect(mockLocalStorage['ghost_replay_token_v2']).toBe('new-token')
     })
 
     it('throws on failed login', async () => {
@@ -591,7 +927,7 @@ describe('AuthContext', () => {
       })
 
       expect(result.current.user?.isAnonymous).toBe(true)
-      expect(result.current.token).toBe('new-anon-token')
+      expect(mockLocalStorage['ghost_replay_token_v2']).toBe('new-anon-token')
     })
   })
 
@@ -762,7 +1098,7 @@ describe('AuthContext', () => {
 })
 
 function TestConsumer() {
-  const { user, token, isLoading, error } = useAuth()
+  const { user, isLoading, error } = useAuth()
 
   return (
     <div>
@@ -770,7 +1106,6 @@ function TestConsumer() {
       <span data-testid="user-id">{user?.id ?? 'null'}</span>
       <span data-testid="username">{user?.username ?? 'null'}</span>
       <span data-testid="is-anonymous">{String(user?.isAnonymous ?? 'null')}</span>
-      <span data-testid="token">{token ?? 'null'}</span>
       <span data-testid="error">{error ?? 'null'}</span>
     </div>
   )

@@ -13,7 +13,6 @@ vi.mock("../analytics/featurebase", () => ({
 const authState = vi.hoisted(() => ({
   current: {
     user: { id: 1, username: "guest", isAnonymous: true },
-    token: "token",
     isLoading: false,
     error: null,
     login: vi.fn(),
@@ -45,7 +44,6 @@ describe("AppNav", () => {
     vi.mocked(openFeedbackWidget).mockClear();
     authState.current = {
       user: { id: 1, username: "guest", isAnonymous: true },
-      token: "token",
       isLoading: false,
       error: null,
       login: vi.fn(),

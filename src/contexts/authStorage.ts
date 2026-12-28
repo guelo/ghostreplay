@@ -22,3 +22,56 @@ export const hasNoStoredAuthIdentity = (): boolean => {
     return false
   }
 }
+
+export interface Credentials {
+  username: string
+  password: string
+}
+
+export interface TokenPayload {
+  sub: string
+  username: string
+  is_anonymous: boolean
+  exp: number
+}
+
+export const getStoredCredentials = (): Credentials | null => {
+  const stored = localStorage.getItem(AUTH_STORAGE_KEYS.credentials)
+  if (!stored) return null
+  try {
+    return JSON.parse(stored) as Credentials
+  } catch {
+    return null
+  }
+}
+
+export const storeCredentials = (credentials: Credentials): void => {
+  localStorage.setItem(
+    AUTH_STORAGE_KEYS.credentials,
+    JSON.stringify(credentials),
+  )
+}
+
+/**
+ * Read a JWT payload without verifying the signature or checking expiry.
+ * Returns null if the token is malformed.
+ */
+export const readTokenPayload = (token: string): TokenPayload | null => {
+  try {
+    const parts = token.split('.')
+    if (parts.length !== 3) return null
+    // JWTs are base64url; atob accepts only the standard alphabet.
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const payload = JSON.parse(atob(base64)) as TokenPayload | null
+    return payload !== null && typeof payload === 'object' ? payload : null
+  } catch {
+    return null
+  }
+}
+
+/** Like `readTokenPayload`, but also null when the local clock says expired. */
+export const decodeToken = (token: string): TokenPayload | null => {
+  const payload = readTokenPayload(token)
+  if (!payload || payload.exp * 1000 <= Date.now()) return null
+  return payload
+}

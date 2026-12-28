@@ -6,7 +6,6 @@ import App from "./App";
 
 const authState: AuthContextValue = {
   user: { id: 1, username: "guest", isAnonymous: true },
-  token: "token",
   isLoading: false,
   error: null,
   login: vi.fn(),

@@ -18,7 +18,6 @@ vi.mock('../contexts/useAuth', () => ({
     login: mockLogin,
     claimAccount: mockClaimAccount,
     user: { id: 1, username: 'ghost_abc', isAnonymous: true },
-    token: 'mock-token',
     isLoading: false,
     error: null,
     logout: vi.fn(),

@@ -506,7 +506,7 @@ function redactCappedBody(buffer: string, hitCap: boolean): string {
  * Extract the request body from init.body, synchronously, without consuming
  * anything. Reads init.body ONLY — never input.body: reading a Request object's
  * stream would consume the app's own copy. This app issues every request as
- * fetch(url, { body }) (api.ts requestJson, AuthContext, openingBook), so the
+ * fetch(url, { body }) (api.ts requestJson and requestAuth, openingBook), so the
  * fetch(new Request(...)) form is a documented gap (metadata + response body
  * are still captured for such calls).
  */

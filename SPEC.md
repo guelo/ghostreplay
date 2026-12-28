@@ -473,11 +473,12 @@ there is no cross-tab branch merge protocol.
   visitor's link tag (`utm_source`) is stored on that row at registration as
   the first-touch acquisition source, independently of PostHog; it is never
   updated afterwards, and null means unknown. Issued
-  access tokens have a seven-day lifetime. When one expires, the browser
-  discards it and signs in again with the stored credentials; a separate
-  refresh-token flow is intentionally deferred. The exact lifecycle is owned by
-  the browser
-  [auth context](src/contexts/AuthContext.tsx), the backend
+  access tokens have a seven-day lifetime. The browser renews one by signing in
+  again with the stored credentials: in the background during its last day, or
+  before the next request once it has expired. Server-side refresh tokens are
+  intentionally deferred. The exact lifecycle is owned by the browser
+  [auth context](src/contexts/AuthContext.tsx) and
+  [API client](src/utils/api.ts), the backend
   [auth routes](backend/app/api/auth.py), and
   [token security](backend/app/security.py).
 - **Authorization and visibility.** FastAPI authorizes every account-scoped

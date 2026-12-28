@@ -511,6 +511,30 @@ describe('DecisionOwner — HTTP retry classification', () => {
     expect(blunderEntry(owner).status).toBe('awaiting_http_retry')
   })
 
+  it('retries when an expired token could not be renewed, then succeeds', async () => {
+    vi.useFakeTimers()
+    try {
+      recordBlunderMock
+        .mockRejectedValueOnce(
+          new ApiError('unavailable', {
+            status: 0,
+            code: 'auth_renewal_unavailable',
+            retryable: true,
+          }),
+        )
+        .mockResolvedValueOnce({})
+      const { owner } = makeOwner()
+      recordOneBlunder(owner)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(blunderEntry(owner).status).toBe('awaiting_http_retry')
+
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(blunderEntry(owner).status).toBe('succeeded')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('LEGACY_AMBIGUOUS 409 → succeeded', async () => {
     recordBlunderMock.mockRejectedValueOnce(
       new ApiError('dup', {
