@@ -45,23 +45,10 @@ def _assert_terminal_baseline_properties(props: dict, terminal_kind: str) -> Non
     assert props["opening_baseline_state"] in {
         "present", "missing_watermark", "missing_with_watermark", "observation_failed"
     }
-    assert props["opening_baseline_scheduler_state"] in {
-        "pending", "inflight", "absent", "probe_failed"
-    }
-    assert props["opening_baseline_attempts_bucket"] in {
-        "0", "1", "2_3", "4_7", "8_plus"
-    }
-    assert props["opening_recompute_state"] in {
-        "pending", "inflight", "absent", "probe_failed"
-    }
     assert props["terminal_kind"] == terminal_kind
     assert props["session_age_bucket"] in {
         "under_1m", "1m_5m", "5m_30m", "30m_2h", "2h_plus", "unknown"
     }
-    assert props["barrier_cohort"] == "disabled"
-    assert props["barrier_outcome"] == "disabled"
-    assert props["barrier_wait_budget_ms"] == 0
-    assert props["barrier_wait_ms"] == 0
 
 
 def _drill_roots() -> OpeningRoots:

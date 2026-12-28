@@ -14,8 +14,9 @@ immediately; do not write Phase-1 waiter code merely to confirm it"), no barrier
 waiter, configuration or rollout code is justified. The correct NULL degradation
 stays.
 
-Phase 0 itself ships unchanged — the telemetry in `d7a3236` is what produced these
-numbers and is what any future re-measurement would use.
+The telemetry in `d7a3236` produced these numbers. Most of it was retired afterwards
+(`g-retire-barrier-probes`, 2026-12-28): see §7 for what was removed and what still
+reports. This document describes the code as it was when measured.
 
 ---
 
@@ -345,11 +346,31 @@ So the design's first terminal outcome applies: **leave the correct NULL degrada
 place.** The session that ends before its start-state batch converges shows no diff,
 which is a true statement about what could be proven.
 
-The Phase-0 instrumentation that produced these numbers now has no consumer: the
-convergence-probe registry costs a scheduler-lock snapshot on every included terminal
-request and may emit one expired-observer record synchronously. Whether to retire it or
-keep it as a standing residual monitor is tracked separately in `g-retire-barrier-probes`.
-
 If the residual is ever revisited, the lead is §4: it is a single route
 (drill accuracy-fail), and the lever that would matter is whole-score recompute cost or
 debounce placement — not a terminal wait.
+
+---
+
+## 7. What remains of the instrumentation
+
+`g-retire-barrier-probes` removed the parts that took a scheduler lock on the terminal
+request thread, together with everything they fed:
+
+* the convergence-probe registry and its `opening_score_terminal_convergence` record;
+* both scheduler queue probes;
+* the event properties `opening_baseline_scheduler_state`,
+  `opening_baseline_attempts_bucket`, `opening_recompute_state`,
+  `convergence_probe_id` and `barrier_*`.
+
+Still reported, as a standing check on whether the residual gets worse:
+
+* `opening_baseline_state`, `terminal_kind` and `session_age_bucket` on `game_ended`,
+  `drill_failed` and `drill_natural_end`, read from the already-loaded session;
+* `terminal_session_classification` on the `opening_baseline_job` log line, and the
+  `opening_baseline_scheduler_attempt` log line, both within Railway's 7-day retention.
+
+So §5.1 still works on new events. §5.2, §5.5 and the attempts column of §5.3 only work
+on events captured before the removal was deployed. A future re-measurement of
+convergence lag would have to restore the registry from `d7a3236` and send its record
+somewhere that keeps it longer than 7 days (§2).

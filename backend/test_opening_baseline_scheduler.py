@@ -823,161 +823,79 @@ def test_duplicate_enqueues_for_same_session_coalesce():
     assert len(job.calls) == 1
 
 
+def _terminal_session(**overrides):
+    fields = {
+        "id": uuid.uuid4(),
+        "user_id": 7,
+        "player_color": "white",
+        "started_at": datetime.now(timezone.utc) - timedelta(seconds=90),
+        "opening_score_baseline": None,
+        "baseline_watermark_seq": 1,
+        "baseline_watermark_epoch": 2,
+        "baseline_watermark_fingerprint": "fp",
+    }
+    return SimpleNamespace(**(fields | overrides))
+
+
 @pytest.mark.parametrize(
-    ("attempts", "expected_bucket"),
-    [(0, "0"), (1, "1"), (2, "2_3"), (3, "2_3"), (4, "4_7"), (7, "4_7"), (8, "8_plus")],
+    ("overrides", "expected_state"),
+    [
+        ({}, "missing_with_watermark"),
+        ({"baseline_watermark_epoch": None}, "missing_watermark"),
+        ({"opening_score_baseline": "{}"}, "present"),
+    ],
 )
-def test_probe_snapshots_pending_attempts_without_mutating_queue(
-    attempts, expected_bucket
-):
-    clock = _FakeClock()
-    sched, _ = _make_scheduler(clock=clock)
-    sid = uuid.uuid4()
-    sched.enqueue(sid, 7, "white")
-    sched._pending[sid].attempts = attempts
-    before = vars(sched._pending[sid]).copy()
-
-    probe = sched.probe(sid)
-
-    assert probe.state is baseline_mod.BaselineSchedulerState.PENDING
-    assert probe.attempts_bucket == expected_bucket
-    assert vars(sched._pending[sid]) == before
-    assert sched._thread is None
-
-
-def test_probe_reports_inflight_without_waking_or_requeueing():
-    started = threading.Event()
-    release = threading.Event()
-
-    def blocking_job(db, **kwargs):
-        started.set()
-        assert release.wait(timeout=5.0)
-        return "already_set"
-
-    sched, _ = _make_scheduler(run_job=blocking_job)
-    sid = uuid.uuid4()
-    sched.enqueue(sid, 7, "white")
-    runner = threading.Thread(target=sched.run_due)
-    runner.start()
-    assert started.wait(timeout=5.0)
-    try:
-        probe = sched.probe(sid)
-        assert probe.state is baseline_mod.BaselineSchedulerState.INFLIGHT
-        assert probe.attempts_bucket == "1"
-        assert sid not in sched._pending
-    finally:
-        release.set()
-        runner.join(timeout=5.0)
-
-
-def test_terminal_observation_is_closed_and_registers_only_eligible_miss(monkeypatch):
-    from app.opening_score_scheduler import ScoreSchedulerState, TerminalRecomputeProbe
-
-    session = SimpleNamespace(
-        id=uuid.uuid4(), user_id=7, player_color="white",
-        started_at=datetime.now(timezone.utc) - timedelta(seconds=90),
-        opening_score_baseline=None, baseline_watermark_seq=1,
-        baseline_watermark_epoch=2, baseline_watermark_fingerprint="fp",
-    )
-    monkeypatch.setattr(
-        baseline_mod,
-        "probe_baseline_snapshot",
-        lambda session_id: baseline_mod.BaselineSchedulerProbe(
-            baseline_mod.BaselineSchedulerState.PENDING, "2_3"
-        ),
-    )
-    registered = []
-
-    def score_probe(user_id, player_color, *, register_convergence):
-        registered.append((user_id, player_color, register_convergence))
-        return TerminalRecomputeProbe(
-            ScoreSchedulerState.PENDING,
-            "opaque-probe" if register_convergence else None,
-        )
-
-    monkeypatch.setattr("app.opening_score_scheduler.probe_terminal_recompute", score_probe)
-    properties = baseline_mod.terminal_baseline_observation(
-        session, baseline_mod.TerminalKind.GAME_END
-    )
-
-    assert properties == {
-        "opening_baseline_state": "missing_with_watermark",
-        "opening_baseline_scheduler_state": "pending",
-        "opening_baseline_attempts_bucket": "2_3",
-        "opening_recompute_state": "pending",
+def test_terminal_observation_payload_is_closed(overrides, expected_state):
+    assert baseline_mod.terminal_baseline_observation(
+        _terminal_session(**overrides), baseline_mod.TerminalKind.GAME_END
+    ) == {
+        "opening_baseline_state": expected_state,
         "terminal_kind": "game_end",
         "session_age_bucket": "1m_5m",
-        "barrier_cohort": "disabled",
-        "barrier_outcome": "disabled",
-        "barrier_wait_budget_ms": 0,
-        "barrier_wait_ms": 0,
-        "convergence_probe_id": "opaque-probe",
     }
-    assert registered == [(7, "white", True)]
 
-    session.opening_score_baseline = "{}"
-    properties = baseline_mod.terminal_baseline_observation(
-        session, baseline_mod.TerminalKind.GAME_END
+
+def test_terminal_observation_takes_no_scheduler_lock(monkeypatch):
+    """Ending a game must not wait on either scheduler for telemetry."""
+    import app.opening_score_scheduler as score_mod
+
+    acquired = []
+
+    class RecordingLock:
+        # Recorded, not raised: the observation swallows exceptions by contract.
+        def __enter__(self):
+            acquired.append(True)
+
+        def __exit__(self, *exc):
+            return False
+
+    for module, scheduler in (
+        (baseline_mod, OpeningBaselineScheduler(auto_start=False)),
+        (score_mod, score_mod.OpeningScoreScheduler(auto_start=False)),
+    ):
+        scheduler._lock = scheduler._cond = RecordingLock()
+        monkeypatch.setattr(module, "_scheduler", scheduler)
+
+    baseline_mod.terminal_baseline_observation(
+        _terminal_session(), baseline_mod.TerminalKind.GAME_END
     )
-    assert properties["opening_baseline_state"] == "present"
-    assert "convergence_probe_id" not in properties
-    assert registered[-1] == (7, "white", False)
+
+    assert acquired == []
 
 
-def test_terminal_observation_marks_unmeasured_baseline_state(monkeypatch):
+def test_terminal_observation_marks_unmeasured_baseline_state():
     class BrokenSession:
         @property
         def opening_score_baseline(self):
             raise RuntimeError("expired session")
 
-    properties = baseline_mod.terminal_baseline_observation(
+    assert baseline_mod.terminal_baseline_observation(
         BrokenSession(), baseline_mod.TerminalKind.GAME_END
-    )
-
-    assert properties["opening_baseline_state"] == "observation_failed"
-    assert properties["opening_baseline_scheduler_state"] == "probe_failed"
-    assert properties["opening_recompute_state"] == "probe_failed"
-    assert "convergence_probe_id" not in properties
-
-
-def test_terminal_observation_retains_registered_probe_on_later_failure(monkeypatch):
-    from app.opening_score_scheduler import ScoreSchedulerState, TerminalRecomputeProbe
-
-    class AgeFailureSession:
-        id = uuid.uuid4()
-        user_id = 7
-        player_color = "white"
-        opening_score_baseline = None
-        baseline_watermark_seq = 1
-        baseline_watermark_epoch = 2
-        baseline_watermark_fingerprint = "fp"
-
-        @property
-        def started_at(self):
-            raise RuntimeError("age unavailable")
-
-    monkeypatch.setattr(
-        baseline_mod,
-        "probe_baseline_snapshot",
-        lambda session_id: baseline_mod.BaselineSchedulerProbe(
-            baseline_mod.BaselineSchedulerState.PENDING, "1"
-        ),
-    )
-    monkeypatch.setattr(
-        "app.opening_score_scheduler.probe_terminal_recompute",
-        lambda *args, **kwargs: TerminalRecomputeProbe(
-            ScoreSchedulerState.PENDING, "opaque-probe"
-        ),
-    )
-
-    properties = baseline_mod.terminal_baseline_observation(
-        AgeFailureSession(), baseline_mod.TerminalKind.GAME_END
-    )
-
-    assert properties["opening_baseline_state"] == "missing_with_watermark"
-    assert properties["opening_baseline_scheduler_state"] == "probe_failed"
-    assert properties["opening_recompute_state"] == "probe_failed"
-    assert properties["convergence_probe_id"] == "opaque-probe"
+    ) == {
+        "opening_baseline_state": "observation_failed",
+        "terminal_kind": "game_end",
+        "session_age_bucket": "unknown",
+    }
 
 
 @pytest.mark.parametrize(
