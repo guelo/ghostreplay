@@ -27,7 +27,7 @@ def upgrade() -> None:
             "reviewed_at",
             sa.DateTime(timezone=True),
             nullable=False,
-            server_default=sa.text("now()"),
+            server_default=sa.func.now(),
         ),
         sa.Column("passed", sa.Boolean(), nullable=False),
         sa.Column("move_played_san", sa.String(length=10), nullable=False),

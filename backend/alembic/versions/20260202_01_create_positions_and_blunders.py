@@ -22,7 +22,7 @@ def upgrade() -> None:
         sa.Column("user_id", sa.BigInteger(), nullable=False),
         sa.Column("fen_hash", sa.String(length=64), nullable=False),
         sa.Column("fen_raw", sa.Text(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()")),
+        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
         sa.UniqueConstraint("user_id", "fen_hash", name="uq_positions_user_fen_hash"),
     )
     op.create_index("idx_positions_user", "positions", ["user_id"])
@@ -38,7 +38,7 @@ def upgrade() -> None:
         sa.Column("eval_loss_cp", sa.Integer(), nullable=False),
         sa.Column("pass_streak", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("last_reviewed_at", sa.DateTime(timezone=True)),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.ForeignKeyConstraint(["position_id"], ["positions.id"]),
         sa.UniqueConstraint("user_id", "position_id", name="uq_blunders_user_position"),
     )

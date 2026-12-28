@@ -30,7 +30,7 @@ def upgrade() -> None:
             "recorded_at",
             sa.DateTime(timezone=True),
             nullable=False,
-            server_default=sa.text("now()"),
+            server_default=sa.func.now(),
         ),
         sa.ForeignKeyConstraint(["user_id"], ["users.id"]),
         sa.ForeignKeyConstraint(["game_session_id"], ["game_sessions.id"]),

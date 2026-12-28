@@ -46,6 +46,13 @@ RECOVERY_WINDOW_DAYS = 7
 
 
 def upgrade():
+    # SQLite has no statement_timestamp(). It accepts the DDL regardless and then
+    # fails the first INSERT that relies on the default.
+    statement_time = (
+        "statement_timestamp()"
+        if op.get_bind().dialect.name == "postgresql"
+        else "CURRENT_TIMESTAMP"
+    )
     op.create_table(
         "opportunity_fold_batches",
         sa.Column("batch_id", UUID(as_uuid=True), nullable=False, primary_key=True),
@@ -58,7 +65,7 @@ def upgrade():
         sa.Column("row_count", sa.Integer(), nullable=False),
         sa.Column("policy_version", sa.Integer(), nullable=False),
         sa.Column("committed_at", sa.DateTime(timezone=True), nullable=False,
-                  server_default=sa.text("statement_timestamp()")),
+                  server_default=sa.text(statement_time)),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("restored_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("max_session_started_at", sa.DateTime(timezone=True),

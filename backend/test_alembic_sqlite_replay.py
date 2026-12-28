@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import pathlib
+from datetime import datetime
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import Boolean, create_engine, inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import Boolean, DateTime, create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.models import Base
 
@@ -17,23 +18,30 @@ from app.models import Base
 _BACKEND_DIR = pathlib.Path(__file__).resolve().parent
 
 
-def _boolean_default_storage_classes(connection, inspector) -> dict[str, str]:
-    """SQLite storage class of every boolean column's DDL default.
+def _evaluate_column_defaults(connection, inspector) -> dict[str, tuple[object, object]]:
+    """``{table.column: (type, value)}`` for every DDL default, computed by SQLite.
 
-    ``BOOLEAN`` takes NUMERIC affinity and ``'false'`` does not look like a number,
-    so a quoted default is stored as TEXT and a bare INSERT reads back as ``True``
-    whatever the default said. Declaring the default as ``sa.text("false")`` renders
-    it unquoted, which is what keeps the migrated schema in step with the models.
+    SQLite accepts a default that calls a function it does not have, such as
+    ``now()``, and only fails the INSERT that needs it. Evaluating each default
+    finds those without having to insert a row into every table.
     """
-    storage_classes = {}
+    values = {}
+    errors = []
     for table in inspector.get_table_names():
         for column in inspector.get_columns(table):
-            if not isinstance(column["type"], Boolean) or column["default"] is None:
+            if column["default"] is None:
                 continue
-            storage_classes[f"{table}.{column['name']}"] = connection.execute(
-                text(f"SELECT typeof({column['default']})")
-            ).scalar_one()
-    return storage_classes
+            name = f"{table}.{column['name']}"
+            try:
+                value = connection.execute(
+                    text(f"SELECT {column['default']}")
+                ).scalar_one()
+            except OperationalError as exc:
+                errors.append(f"{name}: {exc.orig}")
+                continue
+            values[name] = (column["type"], value)
+    assert not errors, f"defaults SQLite cannot evaluate: {errors}"
+    return values
 
 
 def _alembic_config() -> Config:
@@ -103,13 +111,23 @@ def test_sqlite_full_chain_matches_model_schema_and_downgrades(tmp_path, monkeyp
         assert connection.execute(
             text("SELECT version_num FROM alembic_version")
         ).scalar_one() == heads[0]
-        boolean_defaults = _boolean_default_storage_classes(connection, inspector)
-        assert boolean_defaults
-        quoted = sorted(
-            name for name, storage in boolean_defaults.items() if storage != "integer"
-        )
-        assert not quoted, f"boolean defaults stored as text: {quoted}"
+        defaults = _evaluate_column_defaults(connection, inspector)
     engine.dispose()
+
+    # BOOLEAN takes NUMERIC affinity and 'false' does not look like a number, so a
+    # quoted default is stored as TEXT and reads back as True whatever it said.
+    booleans = {n: v for n, (t, v) in defaults.items() if isinstance(t, Boolean)}
+    assert booleans
+    quoted = sorted(name for name, value in booleans.items() if not isinstance(value, int))
+    assert not quoted, f"boolean defaults stored as text: {quoted}"
+
+    timestamps = {n: v for n, (t, v) in defaults.items() if isinstance(t, DateTime)}
+    assert timestamps
+    for name, value in timestamps.items():
+        try:
+            datetime.fromisoformat(value)
+        except (TypeError, ValueError):
+            pytest.fail(f"default of {name} is not a timestamp: {value!r}")
 
     command.downgrade(cfg, "base")
 
