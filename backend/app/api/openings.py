@@ -26,6 +26,7 @@ from app.opening_aggregate import (
 )
 from app.opening_cache import (
     SCORE_MODEL_VERSION,
+    batch_misses_evidence,
     ensure_tree_cache,
     load_cached_rows,
     lookup_observed_edges_for_parent,
@@ -695,6 +696,9 @@ class TreeResponse(BaseModel):
     # book-only/timeout tree and retry. The default covers builder-only construction
     # in tests; the route always overwrites it.
     cache_state: str = "warm_fresh"
+    # The served batch still misses committed games and a rebuild is on its way. Set
+    # by the route after build, like cache_state.
+    scores_updating: bool = False
 
 
 class TreeStatusResponse(BaseModel):
@@ -703,10 +707,16 @@ class TreeStatusResponse(BaseModel):
     ``state`` is ``"warm"`` (load ``/tree`` now — it serves the cached batch),
     ``"building"`` (a one-time bootstrap is running — show the setup UI and keep
     polling), or ``"cold"`` (this poll just kicked the bootstrap off).
+
+    ``scores_updating`` is true while the latest batch still misses committed games.
+    ``batch_computed_at`` identifies that batch: it equals the field of the same name
+    on ``/tree``, so a client can tell whether the tree it shows is the latest.
     """
 
     player_color: str
     state: str
+    scores_updating: bool
+    batch_computed_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -1572,16 +1582,22 @@ def get_opening_tree_status(
     """Cheap cache-state probe so the UI can show an explicit one-time
     "Setting up your opening tree…" state instead of a silent ~22s spinner.
 
-    Does ONE indexed batch lookup (+ a ``limit=1`` evidence check only when there
-    is no batch) — it never builds the overlay and never blocks on the bootstrap.
+    Does one indexed batch lookup and one indexed counter read (or a ``limit=1``
+    evidence check when there is no batch) — it never builds the overlay and never
+    blocks on the bootstrap.
     On a cold/registry-stale (user, color) with evidence it fires the BACKGROUND
     recompute (non-blocking) and returns ``building``/``cold``; the UI polls until
     ``warm`` and then loads ``/tree`` (now fast). See ``resolve_tree_cache_state``.
     """
     graph = get_opening_graph()
     roots = get_opening_roots()
-    state = resolve_tree_cache_state(db, user.user_id, player_color, graph, roots)
-    return TreeStatusResponse(player_color=player_color, state=state)
+    status = resolve_tree_cache_state(db, user.user_id, player_color, graph, roots)
+    return TreeStatusResponse(
+        player_color=player_color,
+        state=status.state,
+        scores_updating=status.scores_updating,
+        batch_computed_at=status.batch_computed_at,
+    )
 
 
 class OpeningScoreDeltaPollResponse(BaseModel):
@@ -1764,6 +1780,7 @@ def get_opening_tree(
     cache_state = _served_cache_state(bootstrap_state, served, current_registry)
     timings["cache_state"] = cache_state
     response.cache_state = cache_state
+    response.scores_updating = batch_misses_evidence(db, served)
     timings["observed_edge_query_count"] = builder._observed_edge_query_count
     timings["observed_edge_row_count"] = builder._observed_edge_row_count
     timings["observed_straggler_count"] = builder._observed_straggler_count

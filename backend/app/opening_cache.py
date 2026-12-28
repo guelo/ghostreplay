@@ -556,6 +556,24 @@ def current_evidence_seq(
     return int(value) if value is not None else 0
 
 
+def batch_misses_evidence(db: Session, batch: BatchView | None) -> bool:
+    """Whether committed evidence is still missing from ``batch``'s scores.
+
+    An evidence write bumps the counter in its own transaction, and a rebuild
+    samples the counter before it reads the evidence, so equal values prove that
+    every committed game is in the batch. The caller has read the batch before this
+    reads the counter, so a race can only report a finished rebuild as still
+    running, never the reverse.
+
+    False without a batch: the cold states of each endpoint cover that case.
+    """
+    if batch is None:
+        return False
+    return batch.evidence_seq != current_evidence_seq(
+        db, batch.user_id, batch.player_color
+    )
+
+
 def current_cache_epoch(db: Session) -> int | None:
     """Live global shared-cache epoch; None only for legacy/partial corruption.
 
@@ -1196,19 +1214,29 @@ def ensure_tree_cache(
     return batch.id, batch.computed_at, cache_state, current_registry
 
 
+@dataclass(frozen=True, slots=True)
+class TreeCacheStatus:
+    """What the ``/api/openings/tree/status`` poll learns about the latest batch."""
+
+    state: str
+    scores_updating: bool
+    batch_computed_at: datetime | None
+
+
 def resolve_tree_cache_state(
     db: Session,
     user_id: int,
     player_color: PlayerColor,
     graph: OpeningGraph,
     roots: OpeningRoots,
-) -> str:
+) -> TreeCacheStatus:
     """Cheap, non-blocking cache-state probe for the ``/api/openings/tree/status``
     poll — the read-side signal that lets the UI show an explicit one-time
     "Setting up your opening tree…" state instead of a silent ~22s spinner.
 
-    Returns ``"warm"`` | ``"building"`` | ``"cold"`` from ONE indexed batch lookup
-    (and, only when there is no batch, one ``limit=1`` evidence existence check). It
+    ``state`` is ``"warm"`` | ``"building"`` | ``"cold"``, from ONE indexed batch
+    lookup plus one indexed counter read for ``scores_updating`` (or, only when there
+    is no batch, one ``limit=1`` evidence existence check). It
     NEVER builds the evidence overlay and NEVER calls ``refresh_now``, so it cannot
     trigger the blocking bootstrap that ``ensure_tree_cache`` performs on the read
     path:
@@ -1227,6 +1255,11 @@ def resolve_tree_cache_state(
         just kicked it off or ``"building"`` when work was already scheduled. Firing
         only when nothing is scheduled avoids redundant coalesced re-enqueues, and a
         failed/lost recompute is simply re-fired by the next poll.
+
+    ``scores_updating`` (see ``batch_misses_evidence``) is independent of ``state``: a
+    warm batch can still miss the latest games. It requests a recompute under the same
+    only-when-nothing-is-scheduled rule, so a run lost to a restart cannot leave the
+    client polling for scores that never come.
     """
     _validate_player_color(player_color)
     # Lazy import mirrors ensure_tree_cache: opening_score_scheduler imports this
@@ -1242,16 +1275,29 @@ def resolve_tree_cache_state(
         graph, roots, routing_snapshot
     )
     batch = get_latest_opening_score_batch(db, user_id, player_color)
+    scores_updating = batch_misses_evidence(db, batch)
+
+    def status(state: str) -> TreeCacheStatus:
+        return TreeCacheStatus(
+            state=state,
+            scores_updating=scores_updating,
+            batch_computed_at=batch.computed_at if batch is not None else None,
+        )
+
     if batch is not None and batch.registry_fingerprint == current_registry:
-        return "warm"
+        if scores_updating and not is_recompute_scheduled(user_id, player_color):
+            request_recompute(
+                user_id, player_color, source=OpeningScoreTrigger.TREE_STATUS_WARM
+            )
+        return status("warm")
     if batch is None and not has_opening_evidence(db, user_id, player_color):
-        return "warm"
+        return status("warm")
     already_scheduled = is_recompute_scheduled(user_id, player_color)
     if not already_scheduled:
         request_recompute(
             user_id, player_color, source=OpeningScoreTrigger.TREE_STATUS_BOOTSTRAP
         )
-    return "building" if already_scheduled else "cold"
+    return status("building" if already_scheduled else "cold")
 
 
 def lookup_position_scores_for_batch(

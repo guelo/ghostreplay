@@ -1488,6 +1488,7 @@ def _current_batch():
     batch.registry_fingerprint = opening_score_inputs_fingerprint(
         _make_graph(), _make_roots()
     )
+    batch.evidence_seq = 0  # as built for a user with no evidence write yet
     return batch
 
 
@@ -1509,7 +1510,12 @@ def test_tree_status_warm_with_current_registry_batch(client, auth_headers):
         resp = client.get(STATUS_URL, params={"player_color": "white"},
                           headers=auth_headers())
     assert resp.status_code == 200
-    assert resp.json() == {"player_color": "white", "state": "warm"}
+    assert resp.json() == {
+        "player_color": "white",
+        "state": "warm",
+        "scores_updating": False,
+        "batch_computed_at": "2026-06-12T00:00:00Z",
+    }
     overlay.assert_not_called()
     recompute.assert_not_called()
     refresh.assert_not_called()
@@ -1593,6 +1599,7 @@ def test_tree_status_end_to_end_warm_against_seeded_batch(
     db_session.add(OpeningScoreBatch(
         user_id=123, player_color="white", generation=1,
         registry_fingerprint=opening_score_inputs_fingerprint(graph, roots),
+        evidence_seq=0,
         computed_at=datetime(2026, 6, 12, tzinfo=timezone.utc),
     ))
     db_session.commit()

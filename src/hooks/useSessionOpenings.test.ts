@@ -61,6 +61,7 @@ function response(
   playerColor: OpeningPlayerColor = "white",
   startPly = 1,
   scoreStatus: OpeningScoreStatus = "ready",
+  scoresUpdating = false,
 ): SessionOpeningsResponse {
   return {
     player_color: playerColor,
@@ -69,6 +70,7 @@ function response(
     ),
     start_ply: startPly,
     score_status: scoreStatus,
+    scores_updating: scoresUpdating,
   };
 }
 
@@ -446,4 +448,111 @@ describe("useSessionOpenings", () => {
     expect(fetchSessionOpeningsMock.mock.calls.length).toBe(callsAfterSwitch + 1);
   });
 
+  // -------------------------------------------------------------------------
+  // Following a rebuild to its end (g-score-freshness)
+  // -------------------------------------------------------------------------
+
+  const updatingResponse = (keys: string[]) =>
+    response(keys, "white", 1, "ready", true);
+  const followed = () =>
+    renderHook(() =>
+      useSessionOpenings("a", { refetchKey: 1, followUpdates: true }),
+    );
+  const calls = () => fetchSessionOpeningsMock.mock.calls.length;
+  const returnToTab = () =>
+    act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+  it("keeps the old scores while they update and shows the new ones", async () => {
+    const { result } = followed();
+    await resolveFetch(0, updatingResponse(["old"]));
+    expect(result.current.scoresUpdating).toBe(true);
+    expect(result.current.scoreStatus).toBe("ready");
+
+    await advance(3000);
+    expect(calls()).toBe(2);
+    expect(result.current.lineage[0].opening_key).toBe("old");
+
+    await resolveFetch(1, response(["new"]));
+    expect(result.current.lineage[0].opening_key).toBe("new");
+    expect(result.current.scoresUpdating).toBe(false);
+    await advance(60_000);
+    expect(calls()).toBe(2);
+  });
+
+  it("shares 40 attempts between pending and updating, then waits for a tab return", async () => {
+    const { result } = followed();
+    await resolveFetch(0, pendingResponse(["k"]));
+    // Pending for 60 s, well past the live game's 8 attempts.
+    for (let attempt = 1; attempt <= 20; attempt += 1) {
+      await advance(3000);
+      expect(result.current.scoreStatus).toBe("pending");
+      await resolveFetch(attempt, pendingResponse(["k"]));
+    }
+    for (let attempt = 21; attempt <= 40; attempt += 1) {
+      await advance(3000);
+      await resolveFetch(attempt, updatingResponse(["k"]));
+    }
+    await advance(60_000);
+    expect(calls()).toBe(41);
+    // Still true, so still said.
+    expect(result.current.scoresUpdating).toBe(true);
+
+    await returnToTab();
+    expect(calls()).toBe(42);
+    await resolveFetch(41, updatingResponse(["k"]));
+    await advance(3000);
+    expect(calls()).toBe(43);
+  });
+
+  it("follows a first response that takes a minute", async () => {
+    const { result } = followed();
+    await advance(60_000);
+    await resolveFetch(0, pendingResponse(["k"]));
+    await advance(3000);
+    expect(calls()).toBe(2);
+    await resolveFetch(1, response(["k"]));
+    expect(result.current.scoreStatus).toBe("ready");
+  });
+
+  it("lets a slow request finish instead of polling over it", async () => {
+    const { result, rerender } = renderHook(
+      ({ id }: { id: string }) =>
+        useSessionOpenings(id, { refetchKey: 1, followUpdates: true }),
+      { initialProps: { id: "a" } },
+    );
+    await resolveFetch(0, updatingResponse(["old"]));
+    await returnToTab();
+    await advance(8000);
+    expect(calls()).toBe(2);
+    await resolveFetch(1, updatingResponse(["newer"]));
+    expect(result.current.lineage[0].opening_key).toBe("newer");
+
+    // The same for the first request of another game.
+    rerender({ id: "b" });
+    await advance(8000);
+    expect(calls()).toBe(3);
+    await resolveFetch(2, updatingResponse(["other"]));
+    expect(result.current.lineage[0].opening_key).toBe("other");
+    await advance(3000);
+    expect(calls()).toBe(4);
+  });
+
+  it("stops polling on unmount", async () => {
+    const { unmount } = followed();
+    await resolveFetch(0, updatingResponse(["k"]));
+    unmount();
+    await advance(60_000);
+    expect(calls()).toBe(1);
+  });
+
+  it("without followUpdates ignores updating scores and tab returns", async () => {
+    renderHook(() => useSessionOpenings("a", { refetchKey: 1 }));
+    await resolveFetch(0, updatingResponse(["k"]));
+    await returnToTab();
+    await advance(60_000);
+    expect(calls()).toBe(1);
+  });
 });

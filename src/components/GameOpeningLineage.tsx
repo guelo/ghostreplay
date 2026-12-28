@@ -41,6 +41,9 @@ interface GameOpeningLineageProps {
    *  score, so a cold cache reads as "loading" rather than "unscored".
    *  Defaults to "ready" — callers that never see a cold cache can omit it. */
   scoreStatus?: OpeningScoreStatus;
+  /** The scores shown still miss the player's latest games. Said on the label line,
+   *  so nothing moves when it appears or clears. */
+  scoresUpdating?: boolean;
   /** Indices of live, locally-derived card occurrences that have not received
    *  a matching server lineage row yet. Kept separate from scoreStatus because
    *  a warm score cache can be ready while the current move is still uploading. */
@@ -165,6 +168,7 @@ function GameOpeningLineage({
   onSelectRoot,
   onStartDrill,
   scoreStatus = "ready",
+  scoresUpdating = false,
   pendingScoreIndices,
   activeMoveIndex,
   revealIdentity = "static",
@@ -279,7 +283,9 @@ function GameOpeningLineage({
 
   return (
     <section className="game-opening-lineage" aria-label="Openings played">
-      <p className="game-opening-lineage__label">Openings</p>
+      <p className="game-opening-lineage__label">
+        {scoresUpdating ? "Openings · updating scores…" : "Openings"}
+      </p>
       <ol className="game-opening-lineage__list">
         {lineage.map((item, index) => {
           const route = drillRoutes[index];

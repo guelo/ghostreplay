@@ -1122,6 +1122,18 @@ describe("OpeningsPage tree", () => {
     });
   });
 
+  it("says that scores are updating in place of the no-data banner", async () => {
+    getOpeningTreeMock.mockResolvedValue({
+      ...WHITE_ROOT,
+      batch_computed_at: null,
+      scores_updating: true,
+    });
+    renderAt("/openings?color=white");
+
+    expect(await screen.findByText(/Updating scores/)).toBeInTheDocument();
+    expect(screen.queryByText(/No games for White yet/i)).not.toBeInTheDocument();
+  });
+
   it("renders non-navigable boundary nodes as non-clickable cards", async () => {
     getOpeningTreeMock.mockResolvedValue(
       tr({

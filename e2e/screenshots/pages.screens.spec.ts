@@ -367,7 +367,7 @@ test.describe("openings", () => {
     await captureAcrossViewports(page, test.info(), {
       pageKey: "openings",
       state: "no-data",
-      waitFor: (p) => p.locator(".openings-tree__nodata-banner"),
+      waitFor: (p) => p.locator(".openings-tree__banner"),
     });
 
     // Error: force a failure on the tree fetch.

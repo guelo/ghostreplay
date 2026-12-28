@@ -148,14 +148,17 @@ function HistoryContent() {
   // analysis.moves.length (not selectedId alone) so a one-shot fetch does not
   // return [] while session moves are still arriving. A null sessionId (no moves
   // yet) disables the hook entirely, preserving the zero-move fetch skip. The
-  // game is finished here, so no polling.
+  // game is finished here, so only its scores can still change: followUpdates shows
+  // the new ones once a rebuild after a played or imported game is done.
   const analysisMoveCount = analysis?.moves.length ?? 0;
   const {
     lineage: openingLineage,
     startPly: openingStartPly,
     scoreStatus: openingScoreStatus,
+    scoresUpdating: openingScoresUpdating,
   } = useSessionOpenings(analysisMoveCount > 0 ? selectedId : null, {
       refetchKey: analysisMoveCount,
+      followUpdates: true,
     });
 
   const playerColor = (selectedGame?.player_color as 'white' | 'black') ?? 'white';
@@ -346,6 +349,7 @@ function HistoryContent() {
                       lineage={openingLineage}
                       startPly={openingStartPly}
                       scoreStatus={openingScoreStatus}
+                      scoresUpdating={openingScoresUpdating}
                       streakRecords={streakRecords}
                       activeMoveIndex={displayedMainlineIndex}
                       onSelectRoot={handleSelectRoot}

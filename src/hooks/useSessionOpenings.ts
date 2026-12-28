@@ -5,10 +5,14 @@ import {
   type OpeningPlayerColor,
   type OpeningScoreStatus,
 } from "../utils/api";
+import { useTabReturn } from "./useTabReturn";
 
 interface UseSessionOpeningsOptions {
   /** Change to force a refetch (live composite key, or analysis move count). */
   refetchKey: string | number;
+  /** Follow a score rebuild to its end: also poll while the scores are updating, for
+   *  longer, and fetch again when the user returns to the tab. */
+  followUpdates?: boolean;
 }
 
 interface SessionOpeningsState {
@@ -17,6 +21,7 @@ interface SessionOpeningsState {
   playerColor: OpeningPlayerColor;
   startPly: number;
   scoreStatus: OpeningScoreStatus;
+  scoresUpdating: boolean;
 }
 
 // Stable empty reference so a session change / disabled hook does not churn
@@ -36,6 +41,10 @@ const PENDING_REPOLL_MS = 3000;
 // resolved-but-absent so consumers can clear their loading affordance — the
 // status alone never changes, so without this a spinner would run forever.
 const PENDING_REPOLL_MAX_ATTEMPTS = 8;
+// With `followUpdates`: 2 minutes, shared by "pending" and "updating". A first
+// rebuild after an import replays every game, and may first wait for a new server to
+// load its opening data.
+const FOLLOW_REPOLL_MAX_ATTEMPTS = 40;
 // How many consecutive NON-pending (request-free) ticks the reconciliation
 // cycle waits through before going quiet. Covers a first fetch that resolves
 // after the first tick; see the effect for why stopping immediately is wrong.
@@ -66,7 +75,7 @@ const PENDING_REPOLL_IDLE_TICKS = 3;
  */
 export function useSessionOpenings(
   sessionId: string | null,
-  { refetchKey }: UseSessionOpeningsOptions,
+  { refetchKey, followUpdates = false }: UseSessionOpeningsOptions,
 ): {
   lineage: OpeningLineageItem[];
   playerColor: OpeningPlayerColor;
@@ -75,6 +84,9 @@ export function useSessionOpenings(
    *  still coming. Flips to "ready" once the bounded reconciliation gives up,
    *  so a permanently-cold cache renders as unscored rather than loading. */
   scoreStatus: OpeningScoreStatus;
+  /** The scores shown still miss committed games. Stays true when polling gives up,
+   *  because it is still the case. */
+  scoresUpdating: boolean;
 } {
   const [state, setState] = useState<SessionOpeningsState>({
     sessionId: null,
@@ -82,6 +94,12 @@ export function useSessionOpenings(
     playerColor: "white",
     startPly: 1,
     scoreStatus: "ready",
+    scoresUpdating: false,
+  });
+  // Counts the returns to this tab; each one fetches again with a new budget.
+  const [tabReturns, setTabReturns] = useState(0);
+  useTabReturn(() => {
+    if (followUpdates) setTabReturns((count) => count + 1);
   });
   // Which reconciliation WINDOW ran out of attempts, encoded without delimiter
   // ambiguity from the session id and the caller's string-or-number key.
@@ -93,11 +111,13 @@ export function useSessionOpenings(
   // alone would leave a session permanently "ready" after one exhausted window,
   // and later moves in that game could never show the loading affordance again.
   const [exhaustedWindow, setExhaustedWindow] = useState<string | null>(null);
-  const reconcileWindow = JSON.stringify([sessionId, refetchKey]);
+  const reconcileWindow = JSON.stringify([sessionId, refetchKey, tabReturns]);
 
   // Monotonic across ALL fetches (data-change + poll) so only the latest issued
   // request may commit; a slower OLDER response is dropped.
   const seqRef = useRef(0);
+  // The latest request that has settled; behind `seqRef` while one is in flight.
+  const settledSeqRef = useRef(0);
   // The in-flight request; each new fetch aborts the previous one.
   const controllerRef = useRef<AbortController | null>(null);
   // Guards setState after unmount (also across StrictMode's setup/cleanup/setup).
@@ -127,6 +147,7 @@ export function useSessionOpenings(
           playerColor: data.player_color,
           startPly: data.start_ply,
           scoreStatus: data.score_status,
+          scoresUpdating: data.scores_updating,
         });
       })
       .catch(() => {
@@ -142,38 +163,48 @@ export function useSessionOpenings(
                 playerColor: "white",
                 startPly: 1,
                 scoreStatus: "ready",
+                scoresUpdating: false,
               },
         );
+      })
+      .finally(() => {
+        settledSeqRef.current = Math.max(settledSeqRef.current, mySeq);
       });
   }, []);
 
-  // Fetch whenever the session or refetchKey changes (and on mount).
+  // Fetch whenever the session or refetchKey changes, on a followed tab return, and
+  // on mount.
   useEffect(() => {
     if (sessionId == null) return;
     void doFetch(sessionId);
-  }, [sessionId, refetchKey, doFetch]);
+  }, [sessionId, refetchKey, tabReturns, doFetch]);
 
   // Score reconciliation for a cold cache (g-a5v3). Deliberately gated ONLY on
-  // the pending status. History and post-game surfaces use the same mechanism;
-  // it is separate from the upload-commit revision that changes refetchKey.
+  // the pending status and, with `followUpdates`, on scores that are updating.
+  // History and post-game surfaces use the same mechanism; it is separate from the
+  // upload-commit revision that changes refetchKey.
   //
-  // `scoreStatus` is read through a ref and kept OUT of the dep array (finding
+  // The gate is read through a ref and kept OUT of the dep array (finding
   // C): a status flip must not re-arm the cycle, and this effect — like the lag
   // re-poll — may only fetch on a TIMER TICK, never synchronously on a dep
   // change. The tick closes over its own counter for the same reason.
   // Synced in an effect, not during render: a render-phase ref write is unsafe
   // under concurrent rendering. The only reader is the timer tick below, which
   // runs long after commit, so the one-commit lag is not observable.
-  const scoreStatusRef = useRef<OpeningScoreStatus>("ready");
+  const awaitingScores =
+    state.scoreStatus === "pending" || (followUpdates && state.scoresUpdating);
+  const awaitingScoresRef = useRef(false);
   useEffect(() => {
-    scoreStatusRef.current = state.scoreStatus;
-  }, [state.scoreStatus]);
+    awaitingScoresRef.current = awaitingScores;
+  }, [awaitingScores]);
 
   useEffect(() => {
     if (sessionId == null) return;
     const sid = sessionId;
     let cancelled = false;
-    let attemptsLeft = PENDING_REPOLL_MAX_ATTEMPTS;
+    let attemptsLeft = followUpdates
+      ? FOLLOW_REPOLL_MAX_ATTEMPTS
+      : PENDING_REPOLL_MAX_ATTEMPTS;
     // A tick that finds the status NOT pending must not stop the cycle
     // outright: the very first fetch may still be in flight (it resolves after
     // this tick whenever the request outruns PENDING_REPOLL_MS), so the ref
@@ -184,7 +215,14 @@ export function useSessionOpenings(
     let timer: ReturnType<typeof setTimeout> | null = null;
     const tick = () => {
       if (cancelled) return;
-      if (scoreStatusRef.current !== "pending") {
+      // When following, wait for a request that is still running: a poll would abort it
+      // and start over. A new server can hold the first response for a minute while it
+      // loads its opening data. The live game keeps its bounds.
+      if (followUpdates && settledSeqRef.current !== seqRef.current) {
+        timer = setTimeout(tick, PENDING_REPOLL_MS);
+        return;
+      }
+      if (!awaitingScoresRef.current) {
         if (idleTicksLeft <= 0) return;
         idleTicksLeft -= 1;
         timer = setTimeout(tick, PENDING_REPOLL_MS);
@@ -192,7 +230,7 @@ export function useSessionOpenings(
       }
       if (attemptsLeft <= 0) {
         // Bounded give-up: surface it so consumers stop showing a spinner.
-        setExhaustedWindow(JSON.stringify([sid, refetchKey]));
+        setExhaustedWindow(JSON.stringify([sid, refetchKey, tabReturns]));
         return;
       }
       attemptsLeft -= 1;
@@ -210,9 +248,10 @@ export function useSessionOpenings(
       if (timer) clearTimeout(timer);
     };
     // Re-arms on refetchKey so each new move or durable upload commit opens a
-    // fresh reconciliation window. NOT on scoreStatus — that is read through a
-    // ref precisely so a status flip cannot re-arm the effect (finding C).
-  }, [sessionId, refetchKey, doFetch]);
+    // fresh reconciliation window, as does a followed tab return. NOT on the score
+    // state — that is read through a ref precisely so a status flip cannot re-arm the
+    // effect (finding C).
+  }, [sessionId, refetchKey, tabReturns, followUpdates, doFetch]);
 
   // Prior data is shown ONLY for the same session: a session change yields []
   // synchronously, held until the new session's fetch commits. `scoreStatus` is
@@ -229,5 +268,6 @@ export function useSessionOpenings(
       exhaustedWindow !== reconcileWindow
         ? "pending"
         : "ready",
+    scoresUpdating: matches && state.scoresUpdating,
   };
 }

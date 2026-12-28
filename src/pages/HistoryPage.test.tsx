@@ -470,6 +470,46 @@ describe('HistoryPage', () => {
     expect(screen.getByRole('region', { name: 'Openings played' })).toBeInTheDocument();
   });
 
+  it('says that the scores are updating and shows the new ones on a tab return', async () => {
+    const lineage = (score: number, updating: boolean) => ({
+      player_color: 'white',
+      lineage: [
+        {
+          opening_key: 'key-ruy',
+          opening_name: 'Ruy Lopez',
+          opening_family: 'Ruy Lopez',
+          eco: 'C60',
+          depth: 0,
+          score,
+          confidence: 0.8,
+          coverage: 0.5,
+          sample_size: 10,
+          game_count: 3,
+          path: [],
+          moves: ['e4'],
+        },
+      ],
+      start_ply: 1,
+      score_status: 'ready',
+      scores_updating: updating,
+    });
+    mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
+    mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
+    mockFetchSessionOpenings.mockResolvedValue(lineage(72, true));
+    render(
+      <MemoryRouter>
+        <HistoryPage />
+      </MemoryRouter>
+    );
+    expect(await screen.findByText(/updating scores/)).toBeInTheDocument();
+    expect(screen.getByText('72')).toBeInTheDocument();
+
+    mockFetchSessionOpenings.mockResolvedValue(lineage(81, false));
+    fireEvent.focus(window);
+    expect(await screen.findByText('81')).toBeInTheDocument();
+    expect(screen.queryByText(/updating scores/)).not.toBeInTheDocument();
+  });
+
   it('clicking an opening chip jumps the board to the matching move index', async () => {
     const user = userEvent.setup();
     mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));

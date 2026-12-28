@@ -121,6 +121,7 @@ class OpeningScoreTrigger(str, Enum):
     SESSION_LINEAGE_COLD = "session_lineage_cold"
     TREE_READER_WARM = "tree_reader_warm"
     TREE_READER_BOOTSTRAP = "tree_reader_bootstrap"
+    TREE_STATUS_WARM = "tree_status_warm"
     TREE_STATUS_BOOTSTRAP = "tree_status_bootstrap"
     SCORE_DELTA = "score_delta"
     SESSION_EVIDENCE = "session_evidence"

@@ -292,6 +292,7 @@ function AccountTree({
     canonicalLine,
     isSettled,
     batchComputedAt,
+    scoresUpdating,
     retry,
   } = useOpeningsTree({ playerColor, moves, opening });
 
@@ -678,16 +679,23 @@ function AccountTree({
             <LoadingOpenings />
           ) : (
             <>
-              {/* Only label the banner when the view is SETTLED for the current
+              {/* Only label the no-data banner when the view is SETTLED for the current
                   route: a provisional/append-error render keeps the previous
                   response on screen, whose batch (and color) may not match the
                   current playerColor. A settled response is always the current
                   color (step-1/4 fetch or the same-color step-2 prefix). */}
-              {isSettled && batchComputedAt === null && (
-                <p className="openings-tree__nodata-banner" role="note">
-                  No games for {colorLabel} yet — showing the reference opening
-                  book.
+              {scoresUpdating ? (
+                <p className="openings-tree__banner" role="status">
+                  Updating scores with your latest games…
                 </p>
+              ) : (
+                isSettled &&
+                batchComputedAt === null && (
+                  <p className="openings-tree__banner" role="note">
+                    No games for {colorLabel} yet — showing the reference opening
+                    book.
+                  </p>
+                )
               )}
               <div className="openings-tree-workspace">
                 <div className="openings-tree-board">

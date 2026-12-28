@@ -1,7 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { useOpeningsTree } from "./useOpeningsTree";
-import type { TreeColumn, TreeNode, TreeResponse } from "../utils/api";
+import type {
+  OpeningPlayerColor,
+  TreeColumn,
+  TreeNode,
+  TreeResponse,
+} from "../utils/api";
 
 /**
  * Focused tests for the user-selected (third type) cache scope (g-obh5). A
@@ -284,11 +289,11 @@ describe("useOpeningsTree — cold-cache bootstrap gate (g-k4z2)", () => {
       });
       expect(result.current.pageStatus).toBe("initializing");
 
-      // Exhaust the ~25×2s poll cap. Despite a previous (white) tree still in
+      // Exhaust the 60×2s poll cap. Despite a previous (white) tree still in
       // displayedRef, this must become a retry-able PAGE error — not an append
       // error that would leave the setup screen pinned with no Retry.
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(60_000);
+        await vi.advanceTimersByTimeAsync(130_000);
       });
       expect(result.current.pageStatus).toBe("error");
       expect(result.current.view).toBeNull();
@@ -316,5 +321,406 @@ describe("useOpeningsTree — cold-cache bootstrap gate (g-k4z2)", () => {
     await waitFor(() => expect(result.current.pageStatus).toBe("error"));
     expect(result.current.isSettled).toBe(false);
     expect(result.current.error).toMatch(/finishing setup/i);
+  });
+});
+
+describe("useOpeningsTree — following a score rebuild (g-score-freshness)", () => {
+  type Props = { playerColor: OpeningPlayerColor; opening: null; moves: string[] };
+  type Params = { playerColor: OpeningPlayerColor; moves: string[] };
+
+  const OLD = "2026-12-01T00:00:00Z";
+  const NEW = "2026-12-02T00:00:00Z";
+  // The server: its latest batch, whether that misses games, and its cache state.
+  let server: { batch: string | null; updating: boolean; state: string };
+
+  const treeFor = ({ playerColor, moves }: Params) =>
+    tr({
+      player_color: playerColor,
+      canonical_line: moves,
+      columns: [
+        ...moves.map((uci, ply) => tc(ply, [tn({ uci, ply: ply + 1 })], uci)),
+        tc(moves.length, []),
+      ],
+      batch_computed_at: server.batch,
+      scores_updating: server.updating,
+    });
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  const returnToTab = () =>
+    act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  const route = (moves: string[], playerColor: OpeningPlayerColor = "white") => ({
+    playerColor,
+    moves,
+    opening: null,
+  });
+  const mount = async (moves: string[] = []) => {
+    const hook = renderHook((props: Props) => useOpeningsTree(props), {
+      initialProps: route(moves),
+    });
+    await advance(0);
+    expect(hook.result.current.isSettled).toBe(true);
+    getOpeningTreeMock.mockClear();
+    getOpeningTreeStatusMock.mockClear();
+    return hook;
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    server = { batch: OLD, updating: false, state: "warm" };
+    getOpeningTreeMock.mockReset();
+    getOpeningTreeMock.mockImplementation(async (p: Params) => treeFor(p));
+    getOpeningTreeStatusMock.mockReset();
+    getOpeningTreeStatusMock.mockImplementation(async (color: string) => ({
+      player_color: color,
+      state: server.state,
+      scores_updating: server.updating,
+      batch_computed_at: server.batch,
+    }));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps the old tree while updating and replaces it once, then goes quiet", async () => {
+    server.updating = true;
+    const { result } = await mount(["e2e4"]);
+    expect(result.current.scoresUpdating).toBe(true);
+
+    await advance(6000);
+    expect(getOpeningTreeStatusMock).toHaveBeenCalledTimes(2);
+    expect(getOpeningTreeMock).not.toHaveBeenCalled();
+    expect(result.current.batchComputedAt).toBe(OLD);
+
+    server = { batch: NEW, updating: false, state: "warm" };
+    await advance(3000);
+    expect(result.current.batchComputedAt).toBe(NEW);
+    expect(result.current.scoresUpdating).toBe(false);
+    expect(result.current.canonicalLine).toEqual(["e2e4"]);
+
+    await advance(60_000);
+    expect(getOpeningTreeStatusMock).toHaveBeenCalledTimes(3);
+    expect(getOpeningTreeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("never serves an updating response from the cache", async () => {
+    server.updating = true;
+    const { rerender } = await mount(["e2e4"]);
+    rerender(route(["d2d4"]));
+    await advance(0);
+    rerender(route(["e2e4"]));
+    await advance(0);
+    expect(getOpeningTreeMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps polling after a step back along the line", async () => {
+    server.updating = true;
+    const { result, rerender } = await mount(["e2e4", "e7e5"]);
+    rerender(route(["e2e4"]));
+    await advance(3000);
+    expect(getOpeningTreeMock).not.toHaveBeenCalled();
+    expect(result.current.scoresUpdating).toBe(true);
+
+    server = { batch: NEW, updating: false, state: "warm" };
+    await advance(3000);
+    expect(result.current.batchComputedAt).toBe(NEW);
+    expect(result.current.canonicalLine).toEqual(["e2e4"]);
+  });
+
+  it("repeats the background request when the route changes during it", async () => {
+    server.updating = true;
+    const { result, rerender } = await mount(["e2e4", "e7e5"]);
+    server = { batch: NEW, updating: false, state: "warm" };
+    let finishFirst!: () => void;
+    getOpeningTreeMock.mockImplementationOnce(
+      (p: Params) =>
+        new Promise((resolve) => {
+          finishFirst = () => resolve(treeFor(p));
+        }),
+    );
+    await advance(3000);
+    rerender(route(["e2e4"]));
+    await act(async () => finishFirst());
+
+    expect(getOpeningTreeMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ moves: ["e2e4"] }),
+      expect.anything(),
+    );
+    expect(result.current.batchComputedAt).toBe(NEW);
+    expect(result.current.canonicalLine).toEqual(["e2e4"]);
+  });
+
+  it("stops after 40 attempts, still says so, and resumes on a tab return", async () => {
+    server.updating = true;
+    const { result } = await mount();
+    await advance(200_000);
+    expect(getOpeningTreeStatusMock).toHaveBeenCalledTimes(40);
+    expect(result.current.scoresUpdating).toBe(true);
+
+    await returnToTab();
+    await advance(3000);
+    expect(getOpeningTreeStatusMock).toHaveBeenCalledTimes(42);
+  });
+
+  it("stops polling on unmount", async () => {
+    server.updating = true;
+    const { unmount } = await mount();
+    unmount();
+    await advance(60_000);
+    expect(getOpeningTreeStatusMock).not.toHaveBeenCalled();
+  });
+
+  it("asks only for the status on a tab return when nothing changed", async () => {
+    await mount();
+    await returnToTab();
+    await advance(60_000);
+    expect(getOpeningTreeStatusMock).toHaveBeenCalledTimes(1);
+    expect(getOpeningTreeMock).not.toHaveBeenCalled();
+  });
+
+  it("ignores a failed status request on a tab return", async () => {
+    const { result } = await mount();
+    getOpeningTreeStatusMock.mockRejectedValueOnce(new Error("offline"));
+    await returnToTab();
+    await advance(60_000);
+    expect(getOpeningTreeStatusMock).toHaveBeenCalledTimes(1);
+    expect(result.current.pageStatus).toBe("ready");
+
+    server.batch = NEW;
+    await returnToTab();
+    expect(result.current.batchComputedAt).toBe(NEW);
+  });
+
+  it("replaces a plain opening book after a first import elsewhere", async () => {
+    server.batch = null;
+    const { result } = await mount();
+    server.state = "building";
+    await returnToTab();
+    expect(result.current.pageStatus).toBe("ready");
+    expect(result.current.scoresUpdating).toBe(true);
+
+    server = { batch: NEW, updating: false, state: "warm" };
+    await advance(3000);
+    expect(result.current.batchComputedAt).toBe(NEW);
+    expect(result.current.scoresUpdating).toBe(false);
+  });
+
+  it("fetches the other color again after a tab return", async () => {
+    const { rerender } = await mount();
+    rerender(route([], "black"));
+    await advance(0);
+    await returnToTab();
+    getOpeningTreeMock.mockClear();
+    rerender(route([]));
+    await advance(0);
+    expect(getOpeningTreeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops cached lines of an older batch when a newer one arrives", async () => {
+    const { result, rerender } = await mount(["e2e4"]);
+    rerender(route(["d2d4"]));
+    await advance(0);
+    server.batch = NEW;
+    rerender(route(["c2c4"]));
+    await advance(0);
+    getOpeningTreeMock.mockClear();
+
+    rerender(route(["e2e4"]));
+    await advance(0);
+    expect(getOpeningTreeMock).toHaveBeenCalledTimes(1);
+    expect(result.current.batchComputedAt).toBe(NEW);
+    // The lines of the new batch stay cached.
+    rerender(route(["c2c4"]));
+    await advance(0);
+    expect(getOpeningTreeMock).toHaveBeenCalledTimes(1);
+  });
+
+  /** Answers the next tree request as of now, but only when `deliver` is called. */
+  const holdNextTree = () => {
+    let deliver!: () => void;
+    getOpeningTreeMock.mockImplementationOnce((p: Params) => {
+      const response = treeFor(p);
+      return new Promise((resolve) => {
+        deliver = () => resolve(response);
+      });
+    });
+    return () => act(async () => deliver());
+  };
+
+  it.each([
+    ["the scores are updating", { batch: OLD, updating: true, state: "warm" }],
+    ["a newer batch is there", { batch: NEW, updating: false, state: "warm" }],
+  ])("does not trust a tree requested before a check said that %s", async (_, news) => {
+    const { result, rerender } = await mount(["e2e4"]);
+    const deliverOldTree = holdNextTree();
+    rerender(route(["d2d4"]));
+    server = news;
+    await returnToTab();
+    expect(result.current.scoresUpdating).toBe(true);
+
+    await deliverOldTree();
+    expect(result.current.canonicalLine).toEqual(["d2d4"]);
+    expect(result.current.batchComputedAt).toBe(OLD);
+    expect(result.current.scoresUpdating).toBe(true);
+
+    server = { batch: NEW, updating: false, state: "warm" };
+    await advance(3000);
+    expect(result.current.batchComputedAt).toBe(NEW);
+    expect(result.current.scoresUpdating).toBe(false);
+    expect(result.current.canonicalLine).toEqual(["d2d4"]);
+  });
+
+  it("accepts a tree of the batch that a check called current during its request", async () => {
+    const { result, rerender } = await mount(["e2e4"]);
+    server.batch = NEW;
+    const deliverNewTree = holdNextTree();
+    rerender(route(["d2d4"]));
+    await returnToTab();
+    await deliverNewTree();
+    expect(result.current.batchComputedAt).toBe(NEW);
+    expect(result.current.scoresUpdating).toBe(false);
+
+    await advance(60_000);
+    expect(getOpeningTreeMock).toHaveBeenCalledTimes(1);
+    expect(getOpeningTreeStatusMock).toHaveBeenCalledTimes(1);
+  });
+
+  /** Answers the next status request as of now, but only when `deliver` is called. */
+  const holdNextStatus = () => {
+    let deliver!: () => void;
+    getOpeningTreeStatusMock.mockImplementationOnce((color: string) => {
+      const status = {
+        player_color: color,
+        state: server.state,
+        scores_updating: server.updating,
+        batch_computed_at: server.batch,
+      };
+      return new Promise((resolve) => {
+        deliver = () => resolve(status);
+      });
+    });
+    return () => act(async () => deliver());
+  };
+
+  it("finishes a check when a tree requested before it arrives first", async () => {
+    const { result, rerender } = await mount(["e2e4"]);
+    const deliverOldTree = holdNextTree();
+    rerender(route(["d2d4"]));
+    server.updating = true;
+    const deliverStatus = holdNextStatus();
+    await returnToTab();
+    await deliverOldTree();
+    await deliverStatus();
+    expect(result.current.canonicalLine).toEqual(["d2d4"]);
+    expect(result.current.scoresUpdating).toBe(true);
+
+    server = { batch: NEW, updating: false, state: "warm" };
+    await advance(3000);
+    expect(result.current.batchComputedAt).toBe(NEW);
+    expect(result.current.scoresUpdating).toBe(false);
+  });
+
+  it("checks a first tree that was still loading at the tab return", async () => {
+    const { result, rerender } = await mount();
+    const deliverOldTree = holdNextTree();
+    rerender(route([], "black"));
+    await advance(0);
+    server.batch = NEW;
+    await returnToTab();
+    await deliverOldTree();
+    await advance(0);
+    expect(result.current.batchComputedAt).toBe(NEW);
+    expect(result.current.scoresUpdating).toBe(false);
+  });
+
+  it.each(["after", "before"])(
+    "asks again for a color left during its check, back %s the other tree arrived",
+    async (when) => {
+      const { result, rerender } = await mount(["e2e4"]);
+      server.batch = NEW;
+      holdNextStatus();
+      await returnToTab();
+      if (when === "before") holdNextTree();
+      rerender(route([], "black"));
+      await advance(0);
+      rerender(route(["e2e4"]));
+      await advance(3000);
+      expect(result.current.canonicalLine).toEqual(["e2e4"]);
+      expect(result.current.batchComputedAt).toBe(NEW);
+      expect(result.current.scoresUpdating).toBe(false);
+    },
+  );
+
+  it.each(["fails", "gives an older answer"])(
+    "keeps polling when an updating tree arrives during a check that %s",
+    async (outcome) => {
+      const { result, rerender } = await mount(["e2e4"]);
+      let finishCheck!: () => void;
+      getOpeningTreeStatusMock.mockImplementationOnce(
+        (color: string) =>
+          new Promise((resolve, reject) => {
+            finishCheck = () =>
+              outcome === "fails"
+                ? reject(new Error("offline"))
+                : resolve({
+                    player_color: color,
+                    state: "warm",
+                    scores_updating: false,
+                    batch_computed_at: OLD,
+                  });
+          }),
+      );
+      await returnToTab();
+      server.updating = true;
+      rerender(route(["d2d4"]));
+      await advance(0);
+      expect(result.current.scoresUpdating).toBe(true);
+      await act(async () => finishCheck());
+      expect(result.current.scoresUpdating).toBe(true);
+
+      server = { batch: NEW, updating: false, state: "warm" };
+      await advance(3000);
+      expect(result.current.batchComputedAt).toBe(NEW);
+      expect(result.current.scoresUpdating).toBe(false);
+    },
+  );
+
+  it("says that the scores are old while loading newer ones fails", async () => {
+    const { result } = await mount();
+    server.batch = NEW;
+    getOpeningTreeMock.mockRejectedValueOnce(new Error("offline"));
+    await returnToTab();
+    expect(result.current.batchComputedAt).toBe(OLD);
+    expect(result.current.scoresUpdating).toBe(true);
+
+    await advance(3000);
+    expect(result.current.batchComputedAt).toBe(NEW);
+    expect(result.current.scoresUpdating).toBe(false);
+  });
+
+  it("keeps the tree when a new line of its color hits an unfinished setup", async () => {
+    const { result, rerender } = await mount(["e2e4"]);
+    getOpeningTreeMock.mockImplementationOnce(async (p: Params) => ({
+      ...treeFor(p),
+      cache_state: "bootstrap_timeout",
+    }));
+    rerender(route(["d2d4"]));
+    await advance(0);
+    expect(result.current.appendStatus).toBe("error");
+    expect(result.current.view).not.toBeNull();
+
+    // Retry waits for the setup behind the tree, not on the setup screen.
+    server.state = "building";
+    act(() => result.current.retry());
+    await advance(0);
+    expect(result.current.pageStatus).toBe("ready");
+    server = { batch: NEW, updating: false, state: "warm" };
+    await advance(2000);
+    expect(result.current.canonicalLine).toEqual(["d2d4"]);
   });
 });

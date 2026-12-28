@@ -2395,12 +2395,16 @@ export interface SessionOpeningsResponse {
    *  anchors move numbering so a drill starting mid-game still numbers right. */
   start_ply: number
   score_status: OpeningScoreStatus
+  /** The scores still miss committed games; the server is rebuilding them. */
+  scores_updating: boolean
 }
 
-/** Wire shape: `score_status` is optional so a client running against an older
- *  backend still type-checks; it is defaulted at the boundary below. */
-interface SessionOpeningsWire extends Omit<SessionOpeningsResponse, 'score_status'> {
+/** Wire shape: the status fields are optional so a client running against an older
+ *  backend still type-checks; they are defaulted at the boundary below. */
+interface SessionOpeningsWire
+  extends Omit<SessionOpeningsResponse, 'score_status' | 'scores_updating'> {
   score_status?: OpeningScoreStatus
+  scores_updating?: boolean
 }
 
 /**
@@ -2419,7 +2423,11 @@ export const fetchSessionOpenings = async (
   // normalize explicitly. An older backend omitting the field degrades to
   // 'ready', i.e. exactly the pre-g-a5v3 behavior (render whatever scores came
   // back, never show a spinner).
-  return { ...raw, score_status: raw.score_status ?? 'ready' }
+  return {
+    ...raw,
+    score_status: raw.score_status ?? 'ready',
+    scores_updating: raw.scores_updating ?? false,
+  }
 }
 
 /**
@@ -2647,6 +2655,9 @@ export interface TreeResponse {
    *  lets it detect a degraded book-only/timeout tree. Optional for backward
    *  compatibility with older responses (g-k4z2). */
   cache_state?: string
+  /** The scores still miss committed games; the server is rebuilding them.
+   *  Optional for the same reason. */
+  scores_updating?: boolean
 }
 
 /** Cheap cache-state of the opening tree for one (color): `warm` => load /tree
@@ -2658,6 +2669,11 @@ export type TreeCacheState = "warm" | "building" | "cold"
 export interface TreeStatusResponse {
   player_color: OpeningPlayerColor
   state: TreeCacheState
+  /** See `TreeResponse.scores_updating`; about the latest batch. */
+  scores_updating: boolean
+  /** Time of the latest batch, equal to `TreeResponse.batch_computed_at` of a tree
+   *  built from it. Null without a batch. */
+  batch_computed_at: string | null
 }
 
 /**

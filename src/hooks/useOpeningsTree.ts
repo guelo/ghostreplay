@@ -6,6 +6,7 @@ import {
   type TreeResponse,
 } from "../utils/api";
 import { buildTreeView, type TreeView } from "../openings/treeView";
+import { useTabReturn } from "./useTabReturn";
 
 /**
  * Narrow data-flow hook for the `/openings` tree page. Owns the request
@@ -23,11 +24,15 @@ import { buildTreeView, type TreeView } from "../openings/treeView";
 export type PageStatus = "loading" | "initializing" | "ready" | "error";
 export type AppendStatus = "idle" | "loading" | "error";
 
-/** Cold-cache poll cadence + ceiling. The one-time tree bootstrap is ~22-25s, so
- *  ~25 polls at 2s (~50s) is a comfortable upper bound before surfacing a
- *  retry-able error (g-k4z2). */
+/** Cold-cache poll cadence + ceiling: 2 minutes before surfacing a retry-able
+ *  error (g-k4z2). A first import waits here for the replay of all its games. */
 const STATUS_POLL_INTERVAL_MS = 2000;
-const STATUS_POLL_MAX_ATTEMPTS = 25;
+const STATUS_POLL_MAX_ATTEMPTS = 60;
+
+/** Following a rebuild with a tree on screen: 2 minutes. The interval is longer than
+ *  the scheduler's 1.5 s quiet window, so polling never postpones the rebuild. */
+const FOLLOW_INTERVAL_MS = 3000;
+const FOLLOW_MAX_ATTEMPTS = 40;
 
 export interface OpeningsTreeRoute {
   playerColor: OpeningPlayerColor;
@@ -46,6 +51,8 @@ export interface UseOpeningsTreeResult {
   isSettled: boolean;
   /** Batch snapshot time of the displayed response; null => book-only. */
   batchComputedAt: string | null;
+  /** The displayed scores still miss the player's latest games. */
+  scoresUpdating: boolean;
   retry: () => void;
 }
 
@@ -69,6 +76,25 @@ interface Displayed {
   response: TreeResponse;
   /** The full canonical line the response represents (its superset extent). */
   line: string[];
+  /** The server said that these scores miss committed games, or the check that would
+   *  tell was cut off. */
+  outdated: boolean;
+}
+
+/** The server's last word that a tree on screen misses games. A tree requested before
+ *  it says nothing about the time after it, so each request remembers the notice it
+ *  started from, and a new object marks a new notice. */
+interface OutdatedNotice {
+  /** The batch that was current by then; absent while the scores were updating. */
+  currentBatch?: string | null;
+}
+
+/** The route as the async work needs it: what to request and where to store it. */
+interface RouteTarget extends OpeningsTreeRoute {
+  requestKey: string;
+  routeKey: string;
+  /** The user returned to the tab while this was loading: its tree can be older. */
+  checkWhenShown: boolean;
 }
 
 function makeRequestKey(
@@ -204,6 +230,24 @@ export function useOpeningsTree(
   const warmColorsRef = useRef<Set<OpeningPlayerColor>>(new Set());
   const [retryNonce, setRetryNonce] = useState(0);
 
+  // --- Following a score rebuild -------------------------------------------
+  const targetRef = useRef<RouteTarget | null>(null);
+  // The route effect has a request running; its response will replace the tree.
+  const routeRequestPendingRef = useRef(false);
+  // The poll for the color on screen. Kept after its attempts ran out, so that only a
+  // tab return, another color or a current tree makes room for a new one.
+  const followRef = useRef<{
+    color: OpeningPlayerColor;
+    controller: AbortController;
+    /** A status request is running. */
+    checking: boolean;
+  } | null>(null);
+  const noticeRef = useRef<OutdatedNotice>({});
+  // The response known to miss games, for rendering.
+  const [outdatedResponse, setOutdatedResponse] = useState<TreeResponse | null>(
+    null,
+  );
+
   const currentRouteKey = makeRouteKey(playerColor, movesKey, opening);
 
   const [render, setRender] = useState<RenderState>(() => ({
@@ -223,6 +267,166 @@ export function useOpeningsTree(
     setRetryNonce((value) => value + 1);
   }, []);
 
+  const dropCached = useCallback(
+    (isStale: (response: TreeResponse) => boolean) => {
+      for (const [key, response] of cacheRef.current) {
+        if (isStale(response)) cacheRef.current.delete(key);
+      }
+    },
+    [],
+  );
+
+  const stopFollowing = useCallback(() => {
+    followRef.current?.controller.abort();
+    followRef.current = null;
+  }, []);
+
+  /** Keep the tree on screen, but remember that its scores miss games. The cached
+   *  lines of its color come from the same batch or an older one. */
+  const markOutdated = useCallback(
+    (displayed: Displayed) => {
+      displayed.outdated = true;
+      setOutdatedResponse(displayed.response);
+      dropCached((r) => r.player_color === displayed.response.player_color);
+    },
+    [dropCached],
+  );
+
+  /** Put a response on screen as the settled answer for `target`. `notice` is the one
+   *  that its request started from. */
+  const showResponse = useCallback(
+    (target: RouteTarget, response: TreeResponse, notice: OutdatedNotice) => {
+      // canonical_line as the selection line renders a backend truncation of a
+      // stale/invalid input line as the canonical line.
+      const line = response.canonical_line;
+      const displayed = { response, line, outdated: false };
+      displayedRef.current = displayed;
+      setRender(settledRender(target.routeKey, response, line, true));
+      if (response.scores_updating) noticeRef.current = {};
+      const isCurrent =
+        !response.scores_updating &&
+        (notice === noticeRef.current ||
+          response.batch_computed_at === noticeRef.current.currentBatch);
+      if (!isCurrent) {
+        markOutdated(displayed);
+        return;
+      }
+      // The answer to a running check can be newer than this tree, so let it finish.
+      if (!followRef.current?.checking) stopFollowing();
+      // One batch per color, or stepping between lines would mix scores from before
+      // and after a rebuild.
+      dropCached(
+        (r) =>
+          r.player_color === response.player_color &&
+          r.batch_computed_at !== response.batch_computed_at,
+      );
+      cacheRef.current.set(
+        makeCanonicalKey(target.playerColor, line),
+        response,
+      );
+      cacheRef.current.set(target.requestKey, response);
+    },
+    [dropCached, markOutdated, stopFollowing],
+  );
+
+  /** Fetch the current line again and swap the tree on screen. Not through the route
+   *  effect: its prefix rule would answer from the tree that is being replaced. */
+  const refreshDisplayed = useCallback(
+    async (color: OpeningPlayerColor, signal: AbortSignal) => {
+      for (;;) {
+        const target = targetRef.current;
+        if (target?.playerColor !== color || routeRequestPendingRef.current) {
+          return;
+        }
+        const version = versionRef.current;
+        const notice = noticeRef.current;
+        const response = await getOpeningTree(
+          {
+            playerColor: color,
+            moves: target.moves,
+            opening: target.opening,
+          },
+          { signal },
+        );
+        if (signal.aborted) return;
+        if (versionRef.current !== version) continue; // again, for the new line
+        if (response.cache_state !== "bootstrap_timeout") {
+          showResponse(target, response, notice);
+        }
+        return;
+      }
+    },
+    [showResponse],
+  );
+
+  /** Poll until a current tree of `color` is on screen; showing one ends the poll.
+   *  A tab return checks at once, and ends it if the tree on screen is current. */
+  const follow = useCallback(
+    async (color: OpeningPlayerColor, checkNow: boolean) => {
+      stopFollowing();
+      const controller = new AbortController();
+      const poll = { color, controller, checking: false };
+      followRef.current = poll;
+      const { signal } = controller;
+      for (let attempt = 0; attempt < FOLLOW_MAX_ATTEMPTS; attempt += 1) {
+        try {
+          if (attempt > 0 || !checkNow) await delay(FOLLOW_INTERVAL_MS, signal);
+          const notice = noticeRef.current;
+          poll.checking = true;
+          const status = await getOpeningTreeStatus(color, { signal }).finally(
+            () => {
+              poll.checking = false;
+            },
+          );
+          const displayed = displayedRef.current;
+          if (signal.aborted || !displayed) return;
+          if (status.state !== "warm" || status.scores_updating) {
+            noticeRef.current = {};
+            markOutdated(displayed);
+          } else if (
+            // Otherwise a tree has said since that the scores are updating.
+            notice === noticeRef.current &&
+            (displayed.outdated ||
+              status.batch_computed_at !== displayed.response.batch_computed_at)
+          ) {
+            noticeRef.current = { currentBatch: status.batch_computed_at };
+            markOutdated(displayed);
+            await refreshDisplayed(color, signal);
+          }
+        } catch {
+          // A failed request costs an attempt; a failed check of a current tree waits
+          // for the next tab return.
+        }
+        if (signal.aborted) return;
+        // Read again each time: the route effect can replace the tree meanwhile.
+        if (!displayedRef.current?.outdated) {
+          stopFollowing();
+          return;
+        }
+      }
+    },
+    [markOutdated, refreshDisplayed, stopFollowing],
+  );
+
+  useEffect(() => stopFollowing, [stopFollowing]);
+
+  const checkScores = useCallback(() => {
+    const color = displayedRef.current?.response.player_color;
+    if (color && color === targetRef.current?.playerColor) {
+      dropCached((r) => r.player_color !== color);
+      void follow(color, true);
+      return;
+    }
+    // No tree of the current color is on screen, so there is nothing to compare yet.
+    if (targetRef.current) targetRef.current.checkWhenShown = true;
+    // Forget the other color, so that going back to it asks the server.
+    stopFollowing();
+    cacheRef.current.clear();
+    displayedRef.current = null;
+  }, [dropCached, follow, stopFollowing]);
+
+  useTabReturn(checkScores);
+
   useEffect(() => {
     // Bump the version on EVERY route change so any in-flight resolution from a
     // prior run is dropped by the guard even when this run does not fetch. The
@@ -231,11 +435,39 @@ export function useOpeningsTree(
     const version = versionRef.current;
     const requestKey = makeRequestKey(playerColor, moves, opening);
     const routeKey = makeRouteKey(playerColor, movesKey, opening);
+    const target: RouteTarget = {
+      playerColor,
+      moves,
+      opening,
+      requestKey,
+      routeKey,
+      checkWhenShown: false,
+    };
+    targetRef.current = target;
+    routeRequestPendingRef.current = false;
+    if (followRef.current && followRef.current.color !== playerColor) {
+      const left = displayedRef.current;
+      if (followRef.current.checking && left) {
+        // This check will not finish. Coming back to its color must ask again.
+        left.outdated = true;
+        dropCached((r) => r.player_color === left.response.player_color);
+      }
+      stopFollowing();
+    }
+    const followIfOutdated = () => {
+      if (displayedRef.current?.outdated && !followRef.current) {
+        void follow(playerColor, false);
+      }
+    };
 
     // Step 1 — exact cache hit: render settled, no network.
     const cached = cacheRef.current.get(requestKey);
     if (cached) {
-      displayedRef.current = { response: cached, line: cached.canonical_line };
+      displayedRef.current = {
+        response: cached,
+        line: cached.canonical_line,
+        outdated: false,
+      };
       setRender(settledRender(routeKey, cached, cached.canonical_line, true));
       return;
     }
@@ -273,6 +505,7 @@ export function useOpeningsTree(
         canonicalLine: requestedLine,
         isSettled: true,
       });
+      followIfOutdated();
       return;
     }
 
@@ -281,6 +514,13 @@ export function useOpeningsTree(
     // divergence, expands the divergence node, and drops everything deeper; the
     // page draws the frontier placeholder.
     const controller = new AbortController();
+    const isSuperseded = () =>
+      controller.signal.aborted || versionRef.current !== version;
+    // A tree of this color stays on screen whatever the cache state; the setup
+    // screen is only for a color that has none.
+    const keepsTree = () =>
+      displayedRef.current?.response.player_color === playerColor;
+    routeRequestPendingRef.current = true;
     if (displayed) {
       const divergence = commonPrefix(displayed.line, requestedLine);
       setRender({
@@ -331,7 +571,11 @@ export function useOpeningsTree(
     };
 
     const onSetupError = (error: unknown) => {
-      if (isAbortError(error) || versionRef.current !== version) {
+      if (isAbortError(error) || isSuperseded()) {
+        return;
+      }
+      if (keepsTree()) {
+        onReject(error);
         return;
       }
       setSetupError(
@@ -339,40 +583,35 @@ export function useOpeningsTree(
       );
     };
 
-    const onResolve = (response: TreeResponse) => {
-      if (versionRef.current !== version) {
-        return; // superseded by a newer route
+    const onResolve = (response: TreeResponse, notice: OutdatedNotice) => {
+      if (isSuperseded()) {
+        return;
       }
+      routeRequestPendingRef.current = false;
       if (response.cache_state === "bootstrap_timeout") {
         // Raced past the status gate onto a degraded, still-building book-only
         // tree (the warm batch was pruned/invalidated between the status probe
         // and this fetch). Don't cache/render it as ready: drop the warm memo so
         // a retry re-runs the status poll, and surface a retry-able setup state.
         warmColorsRef.current.delete(playerColor);
-        setSetupError(
-          "Your opening tree is still finishing setup. Retry in a moment.",
+        onSetupError(
+          new Error(
+            "Your opening tree is still finishing setup. Retry in a moment.",
+          ),
         );
         return;
       }
-      // Step 4 — resolve: store under both keys and render settled. Using
-      // canonical_line as the selection line renders a backend truncation of a
-      // stale/invalid input line as the canonical line.
-      cacheRef.current.set(
-        makeCanonicalKey(playerColor, response.canonical_line),
-        response,
-      );
-      cacheRef.current.set(requestKey, response);
-      displayedRef.current = {
-        response,
-        line: response.canonical_line,
-      };
-      setRender(
-        settledRender(routeKey, response, response.canonical_line, true),
-      );
+      // Step 4 — resolve: render settled and, if current, store under both keys.
+      showResponse(target, response, notice);
+      if (target.checkWhenShown) {
+        void follow(playerColor, true);
+      } else {
+        followIfOutdated();
+      }
     };
 
     const onReject = (error: unknown) => {
-      if (isAbortError(error) || versionRef.current !== version) {
+      if (isAbortError(error) || isSuperseded()) {
         return;
       }
       // Step 5 — reject. No displayed columns → page error (full retry); else
@@ -403,13 +642,15 @@ export function useOpeningsTree(
       }
     };
 
-    const runFetch = () =>
-      getOpeningTree(
+    const runFetch = () => {
+      const notice = noticeRef.current;
+      return getOpeningTree(
         { playerColor, moves, opening },
         { signal: controller.signal },
       )
-        .then(onResolve)
+        .then((response) => onResolve(response, notice))
         .catch(onReject);
+    };
 
     // Cold-cache gate (g-k4z2): the cold (user, color) bootstrap is a one-time
     // ~22s wait, so probe the cheap /tree/status first and, while it is building,
@@ -429,7 +670,9 @@ export function useOpeningsTree(
         }
         // building / cold: surface the one-time setup screen and wait a beat. The
         // first warm probe never renders this, so a warm color shows no flash.
-        setRender(initializingRender(routeKey, requestedLine));
+        if (!keepsTree()) {
+          setRender(initializingRender(routeKey, requestedLine));
+        }
         await delay(STATUS_POLL_INTERVAL_MS, controller.signal);
         if (versionRef.current !== version) {
           return false;
@@ -440,10 +683,9 @@ export function useOpeningsTree(
       );
     };
 
-    if (warmColorsRef.current.has(playerColor)) {
-      void runFetch();
-    } else {
-      ensureWarm()
+    const request = warmColorsRef.current.has(playerColor)
+      ? runFetch()
+      : ensureWarm()
         .then((warm) => {
           if (versionRef.current !== version || !warm) {
             return;
@@ -456,7 +698,9 @@ export function useOpeningsTree(
         // append-error path, which would otherwise pin a permanent setup screen
         // with no Retry once a previous tree had been displayed (g-k4z2).
         .catch(onSetupError);
-    }
+    void request.finally(() => {
+      if (!isSuperseded()) routeRequestPendingRef.current = false;
+    });
 
     return () => {
       controller.abort();
@@ -491,6 +735,8 @@ export function useOpeningsTree(
     canonicalLine: isCurrent ? render.canonicalLine : null,
     isSettled: isCurrent && render.isSettled,
     batchComputedAt: render.response?.batch_computed_at ?? null,
+    scoresUpdating:
+      render.response !== null && render.response === outdatedResponse,
     retry,
   };
 }

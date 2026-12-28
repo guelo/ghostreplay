@@ -214,6 +214,7 @@ function hookResult(
     canonicalLine: ["e2e4"],
     isSettled: true,
     batchComputedAt: "2026-07-30T00:00:00Z",
+    scoresUpdating: false,
     retry: mocks.retry,
     ...overrides,
   };

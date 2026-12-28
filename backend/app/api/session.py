@@ -64,7 +64,11 @@ from app.game_phase import (
     prove_complete_standard_line,
 )
 from app.graph_write_lock import acquire_graph_write_lock
-from app.opening_cache import bump_evidence_seq, load_cached_rows_nonblocking
+from app.opening_cache import (
+    batch_misses_evidence,
+    bump_evidence_seq,
+    load_cached_rows_nonblocking,
+)
 from app.opening_boundary import (
     OPENING_BOUNDARY_MAX_PROBE_PLY,
     OPENING_PHASE_PROTOCOL_VERSION,
@@ -458,6 +462,9 @@ class SessionOpeningsResponse(BaseModel):
     # displayable, and calling stale-warm "pending" would pin a permanent
     # spinner on the common path.
     score_status: Literal["ready", "pending"] = "ready"
+    # The scores come from a batch that still misses committed games; the rebuild is
+    # already requested. Never true together with "pending", which means no batch.
+    scores_updating: bool = False
 
 
 def _get_session_or_404(db: Session, session_id: uuid.UUID) -> GameSession:
@@ -2969,9 +2976,10 @@ def get_session_openings(
     # card while this (upload-lagged) chain is still empty. Returning a bare
     # "ready" here would leave that card stuck on "—": no recompute enqueued and
     # no pending status to start reconciliation from.
-    _, cached_rows, scores_pending = load_cached_rows_nonblocking(
+    batch, cached_rows, scores_pending = load_cached_rows_nonblocking(
         db, user.user_id, player_color
     )
+    scores_updating = batch_misses_evidence(db, batch)
     score_status: Literal["ready", "pending"] = "pending" if scores_pending else "ready"
 
     if not chain:
@@ -2980,6 +2988,7 @@ def get_session_openings(
             lineage=[],
             start_ply=1,
             score_status=score_status,
+            scores_updating=scores_updating,
         )
 
     # Ply of the game's first stored move, computed authoritatively from
@@ -3020,4 +3029,5 @@ def get_session_openings(
         lineage=lineage,
         start_ply=start_ply,
         score_status=score_status,
+        scores_updating=scores_updating,
     )

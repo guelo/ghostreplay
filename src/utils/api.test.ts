@@ -1533,7 +1533,7 @@ describe('fetchSessionOpenings', () => {
     expect(result.score_status).toBe('pending')
   })
 
-  it('defaults an ABSENT score_status to "ready"', async () => {
+  it('defaults an absent score_status to "ready" and scores_updating to false', async () => {
     // requestJson only CASTS the payload — it does not fill in missing fields —
     // so an older backend would otherwise leave score_status undefined and the
     // cards would compare against a value that is neither 'ready' nor
@@ -1544,6 +1544,7 @@ describe('fetchSessionOpenings', () => {
     const result = await fetchSessionOpenings('s1')
 
     expect(result.score_status).toBe('ready')
+    expect(result.scores_updating).toBe(false)
   })
 
   it('preserves the rest of the response while normalizing', async () => {
