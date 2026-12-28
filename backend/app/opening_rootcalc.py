@@ -10,7 +10,7 @@ from typing import Literal, NamedTuple
 
 from app.fen import active_color, normalize_fen
 from app.game_phase import is_middlegame_position
-from app.opening_evidence import EvidenceOverlay, observed_off_book_fens
+from app.opening_evidence import EdgeEvidence, EvidenceOverlay, observed_off_book_fens
 from app.opening_graph import OpeningGraph, OpeningGraphNode
 from app.opening_roots import OpeningRoot, OpeningRoots
 from app.opening_transposition_artifact import (
@@ -60,6 +60,14 @@ FRONTIER_CREDIT_MODES = frozenset({"charge", "neutral", "unprepared_charged"})
 # How the readiness gate at opponent nodes opens (g-frontier-axes). "step" is the 0/1
 # gate; "sessions" (served) ramps an open gate over the distinct sessions behind the reply.
 READINESS_RAMP_MODES = frozenset({"step", "sessions"})
+
+# How an opponent position is scored where the book lists no reply (g-past-book-drag).
+#   - "uniform" (served): every reply met so far gets an equal share, and the first one
+#     replaces the full credit of a finished line.
+#   - "pooled": the evidence behind all the replies is scored together, and a game that
+#     ended at the position after a sound move counts as one clean observation, up to
+#     past_book_finished_cap of them (see _past_book_score).
+PAST_BOOK_REPLY_MODES = frozenset({"uniform", "pooled"})
 
 # Report-fold configuration surface (g-report-cfg-fp, Phase 1a.1). The identity
 # values (report_fold_p=0.0, report_fold_scope="all", report_self_term="keep")
@@ -329,6 +337,11 @@ class RootCalcConfig:
     frontier_unprepared_credit: float | None = 0.0
     readiness_ramp: str = "sessions"
     readiness_ramp_k: float | None = 1.0
+    # Scoring of opponent positions the book lists no reply for (g-past-book-drag; see
+    # PAST_BOOK_REPLY_MODES). "pooled" is NOT served. It needs branch_norm="ratio" and a
+    # cap on how many games that ended at the position count.
+    past_book_replies: str = "uniform"
+    past_book_finished_cap: float | None = None
 
     @property
     def branch_lambda(self) -> float:
@@ -543,6 +556,33 @@ class RootCalcConfig:
         elif ramp_k <= 0.0:
             raise ValueError(f"readiness_ramp_k must be > 0; got {ramp_k!r}")
 
+        if self.past_book_replies not in PAST_BOOK_REPLY_MODES:
+            raise ValueError(
+                f"past_book_replies must be one of {sorted(PAST_BOOK_REPLY_MODES)}; "
+                f"got {self.past_book_replies!r}"
+            )
+        # The other three modes read each reply's own credit, which pooling replaces.
+        if self.past_book_replies == "pooled" and (
+            self.branch_norm != "ratio"
+            or self.frontier_credit == "neutral"
+            or self.coverage_fold == "gate_x_cov"
+        ):
+            raise ValueError(
+                "past_book_replies='pooled' is not supported with branch_norm='sums', "
+                "frontier_credit='neutral' or coverage_fold='gate_x_cov'"
+            )
+        cap = self.past_book_finished_cap
+        if cap is not None:
+            cap = _canonical_real("past_book_finished_cap", cap)
+            object.__setattr__(self, "past_book_finished_cap", cap)
+        if (cap is not None) != (self.past_book_replies == "pooled"):
+            raise ValueError(
+                "past_book_finished_cap must be set exactly when "
+                f"past_book_replies='pooled'; got {cap!r}"
+            )
+        if cap is not None and cap < 0.0:
+            raise ValueError(f"past_book_finished_cap must be >= 0; got {cap!r}")
+
 
 # The report-fold axes are appended to the fingerprint payload ONLY when active, so
 # a config at their identity defaults hashes byte-identically to the pre-Phase-1
@@ -559,6 +599,8 @@ _COMPATIBILITY_FIELD_NAMES = (
     "frontier_unprepared_credit",
     "readiness_ramp",
     "readiness_ramp_k",
+    "past_book_replies",
+    "past_book_finished_cap",
 )
 
 
@@ -587,9 +629,11 @@ def _report_fold_fingerprint_tokens(config: RootCalcConfig) -> list[str]:
     - ``report_fold_visit_k``: emitted only when it is set AND p is active, since a
       fold that is off reads no visit credit.
     - ``frontier_credit`` / ``frontier_unprepared_credit`` / ``readiness_ramp`` /
-      ``readiness_ramp_k``: appended LAST, in that order, each when it is not its
+      ``readiness_ramp_k``: appended next, in that order, each when it is not its
       historical identity ("charge" / None / "step" / None), which is no longer the
       class default. __post_init__ already rejects every inert combination of them.
+    - ``past_book_replies`` / ``past_book_finished_cap``: appended LAST, when the mode is
+      not ``"uniform"``.
     """
     tokens: list[str] = []
     if config.coverage_depth_decay != RootCalcConfig.coverage_depth_decay:
@@ -619,6 +663,9 @@ def _report_fold_fingerprint_tokens(config: RootCalcConfig) -> list[str]:
         tokens.append(f"readiness_ramp={config.readiness_ramp!r}")
     if config.readiness_ramp_k is not None:
         tokens.append(f"readiness_ramp_k={config.readiness_ramp_k!r}")
+    if config.past_book_replies != "uniform":
+        tokens.append(f"past_book_replies={config.past_book_replies!r}")
+        tokens.append(f"past_book_finished_cap={config.past_book_finished_cap!r}")
     return tokens
 
 
@@ -830,7 +877,7 @@ class _FoldNode(NamedTuple):
     book_size: float
 
 
-def _session_ramp(sessions: int, k: float) -> float:
+def _session_ramp(sessions: float, k: float) -> float:
     """``1 - exp(-n / k)``: the credit for n distinct sessions."""
     return -math.expm1(-sessions / k)
 
@@ -970,6 +1017,9 @@ class _SharedCalculator:
         self._metrics: dict[tuple[str, bool], tuple[float, float, float, float]] = {}
         self._credited_denominators: dict[str, float] = {}
         self._subtree_session_counts: dict[str, int] = {}
+        # Natural-pass score of a user position divided by its mastery, for "pooled".
+        self._continuations: dict[str, float] = {}
+        self._edges_into: dict[str, list[EdgeEvidence]] | None = None
         if config.readiness_ramp == "sessions":
             self._require_node_sessions()
         self.debug_nodes: dict[str, NodeDebug] = {}
@@ -1632,8 +1682,13 @@ class _SharedCalculator:
           pseudo-observations — the Beta uses ``quality_count`` only.
         """
         node = self._overlay_nodes.get(fen)
-        quality_sum = node.quality_sum if node is not None else 0.0
-        quality_count = node.quality_count if node is not None else 0
+        return self._mastery_of(
+            node.quality_sum if node is not None else 0.0,
+            node.quality_count if node is not None else 0,
+        )
+
+    def _mastery_of(self, quality_sum: float, quality_count: float) -> float:
+        """The bound :meth:`_mastery` describes, for any set of quality observations."""
         mean = (quality_sum + self.config.alpha) / (
             quality_count + self.config.alpha + self.config.beta
         )
@@ -1690,15 +1745,16 @@ class _SharedCalculator:
         """
         fen = _normalized(fen)
         if fen not in self._subtree_session_counts:
-            self._subtree_session_counts[fen] = len(
-                {
-                    session_id
-                    for reached in self._get_reachable(fen)
-                    if (node := self._overlay_nodes.get(reached)) is not None
-                    for session_id in node.session_ids
-                }
-            )
+            self._subtree_session_counts[fen] = len(self._subtree_sessions(fen))
         return self._subtree_session_counts[fen]
+
+    def _subtree_sessions(self, fen: str) -> set[str]:
+        return {
+            session_id
+            for reached in self._get_reachable(fen)
+            if (node := self._overlay_nodes.get(reached)) is not None
+            for session_id in node.session_ids
+        }
 
     def _require_node_sessions(self) -> None:
         """Refuse played evidence without session ids, which the ramp would read as
@@ -1732,6 +1788,107 @@ class _SharedCalculator:
             return 1.0
         credit = self._subtree_readiness_credit(reply)
         return credit * reply_coverage if fold == "gate_x_cov" else credit
+
+    def _clean_finishes(self, fen: str) -> tuple[float, float]:
+        """Sessions that ended at an opponent position after a sound move into it.
+
+        Returns them all, and those of them with no evidence at or below the position.
+
+        A session whose last move lost ground (a drill failed on accuracy, or a game
+        resigned after a blunder) says nothing good about what comes next. Evidence has
+        no verdict per session, so each move into the position counts its sessions by
+        its share of live passes. The same move from the same position nearly always
+        gets the same verdict. Moves without a verdict count as sound. So does a loss
+        under the pass threshold (50 cp), even if it failed a drill with a lower limit:
+        the evidence does not say that a drill failed.
+        """
+        if self._edges_into is None:
+            into: dict[str, list[EdgeEvidence]] = {}
+            for (_, child), edge in self._overlay_edges.items():
+                if edge.traversal_count <= 0:
+                    continue
+                if not edge.session_ids:
+                    raise ValueError(
+                        "past_book_replies='pooled' needs session_ids on every "
+                        "traversed edge"
+                    )
+                into.setdefault(child, []).append(edge)
+            self._edges_into = into
+        played_on: set[str] = set()
+        for child in self._traversed_children.get(fen, ()):
+            played_on |= self._overlay_edges[(fen, child)].session_ids
+        below = self._subtree_sessions(fen)
+        clean = clean_not_below = 0.0
+        # Sorted, so that rounding does not depend on the order evidence was built in.
+        for edge in sorted(self._edges_into.get(fen, ()), key=lambda e: e.parent_fen):
+            sound = (
+                1.0 - edge.live_fails / edge.live_attempts if edge.live_attempts else 1.0
+            )
+            ended = edge.session_ids - played_on
+            clean += sound * len(ended)
+            clean_not_below += sound * len(ended - below)
+        return clean, clean_not_below
+
+    def _past_book_score(self, fen: str, replies: dict[str, float]) -> float | None:
+        """Score of an opponent position the book lists no reply for, under "pooled".
+
+        Nothing says which replies matter here, so the replies are not separate things to
+        learn. They are one: playing on from this position. With ``n_j`` sessions through
+        reply ``j`` and ``e`` clean finishes here (:meth:`_clean_finishes`), at most
+        ``config.past_book_finished_cap``::
+
+            score = credit * mastery(the replies' observations + e clean ones)
+                           * (e + sum_j n_j * continuation_j) / (e + sum_j n_j)
+
+        ``credit`` is the readiness credit over all the sessions played on or cleanly
+        finished here, uncapped, and ``continuation_j`` is the reply's own score divided
+        by its own mastery. A reply's observations are taken per move played there, each
+        by the share of that move's sessions that came through this position, so a
+        different move played after another move order does not count here.
+
+        The cap keeps finished games from hiding replies that are handled badly: without
+        it, 40 of them outweigh the first ten bad games past the book.
+
+        A position nobody played on from never gets here and keeps its full credit, so
+        the first game to go further still costs something: less the more games had
+        ended here, up to the cap. Returns ``None`` if no session counts here.
+        """
+        finished, finished_only = self._clean_finishes(fen)
+        weight = min(finished, self.config.past_book_finished_cap)
+        quality_sum = quality_count = sessions = continued = weight
+        for reply in replies:
+            through = self._overlay_edges[(fen, reply)].session_ids
+            observed = 0
+            for child in sorted(self._traversed_children.get(reply, ())):
+                edge = self._overlay_edges[(reply, child)]
+                share = len(through & edge.session_ids) / len(edge.session_ids)
+                quality_sum += share * edge.quality_sum
+                quality_count += share * edge.quality_count
+                observed += edge.quality_count
+            node = self._overlay_nodes.get(reply)
+            if observed != (node.quality_count if node is not None else 0):
+                raise ValueError(
+                    "past_book_replies='pooled' needs every quality observation on "
+                    "its move's edge as well as on its position"
+                )
+            sessions += len(through)
+            continued += len(through) * self._continuations[reply]
+        if not sessions:
+            return None
+        credit = 1.0
+        if self.config.coverage_fold != "off":
+            if not finished and not self._subtree_passes_readiness_gate(fen):
+                return 0.0
+            if self.config.readiness_ramp == "sessions":
+                credit = _session_ramp(
+                    self._subtree_session_count(fen) + finished_only,
+                    self.config.readiness_ramp_k,
+                )
+        return (
+            credit
+            * self._mastery_of(quality_sum, quality_count)
+            * (continued / sessions)
+        )
 
     def _credited_denominator(self, fen: str, perfect: bool) -> float:
         """Credited mass below a user position, the divisor under "neutral".
@@ -1857,6 +2014,9 @@ class _SharedCalculator:
           instead charges a node that has no prepared child although its book
           continues. Both change the natural SCORE channel only. A leaf is never
           charged: its book is over, so there is nothing to prepare.
+
+        Where the book lists no reply, ``config.past_book_replies`` can replace the
+        opponent arm's natural SCORE with :meth:`_past_book_score`.
         """
         fen = _normalized(fen)
         key = (fen, perfect)
@@ -1877,6 +2037,8 @@ class _SharedCalculator:
             if is_user:
                 mastery = 1.0 if perfect else self._mastery(fen)
                 confidence = 1.0 if perfect else self._confidence_components(fen)[0]
+                if not perfect:
+                    self._continuations[fen] = 1.0
                 result = mastery, confidence, coverage, mastery
             else:
                 result = 1.0, 1.0, coverage, 0.0
@@ -1884,7 +2046,7 @@ class _SharedCalculator:
             mastery = 1.0 if perfect else self._mastery(fen)
             confidence = 1.0 if perfect else self._confidence_components(fen)[0]
             if not weights:
-                node_score = mastery
+                continuation = 1.0
                 if (
                     self.config.frontier_credit == "unprepared_charged"
                     and not perfect
@@ -1892,10 +2054,12 @@ class _SharedCalculator:
                     and self._book_continues(fen)
                 ):
                     lam = self.config.branch_lambda
-                    node_score = mastery * (
-                        (1.0 - lam) + lam * self.config.frontier_unprepared_credit
-                    )
-                result = node_score, confidence, coverage, mastery
+                    continuation = (
+                        1.0 - lam
+                    ) + lam * self.config.frontier_unprepared_credit
+                if not perfect:
+                    self._continuations[fen] = continuation
+                result = mastery * continuation, confidence, coverage, mastery
             else:
                 score_sum = confidence_sum = depth_sum = 0.0
                 for child, weight in weights.items():
@@ -1916,7 +2080,10 @@ class _SharedCalculator:
                     # its children simply stop being masses.
                     lam = self.config.branch_lambda
                     if self.config.frontier_credit != "neutral":
-                        node_score = mastery * ((1.0 - lam) + lam * score_sum)
+                        continuation = (1.0 - lam) + lam * score_sum
+                        if not perfect:
+                            self._continuations[fen] = continuation
+                        node_score = mastery * continuation
                     elif (denominator := self._credited_denominator(fen, perfect)) > 0.0:
                         # The credit is already inside score_sum (the opponent arm
                         # below applies it), so it belongs in the divisor ONLY.
@@ -1956,6 +2123,15 @@ class _SharedCalculator:
                 score_sum += weight * branch_cov * child_score
                 confidence_sum += weight * child_conf
                 depth_sum += weight * child_depth
+            if (
+                self.config.past_book_replies == "pooled"
+                and not perfect
+                and weights
+                and not self._reference_children(fen)
+            ):
+                pooled = self._past_book_score(fen, weights)
+                if pooled is not None:
+                    score_sum = pooled
             result = score_sum, confidence_sum, coverage, depth_sum
 
         self._metrics[key] = result

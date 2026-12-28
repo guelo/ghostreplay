@@ -22,13 +22,15 @@ Usage (from backend/, venv active):
     python scripts/sign_test_opening_score.py breadth # equal effort, narrow vs broad
     python scripts/sign_test_opening_score.py fold    # report-fold step, binary vs ramped
     python scripts/sign_test_opening_score.py anchors # score kept under the ramp, public anchors
+    python scripts/sign_test_opening_score.py past-book # playing on past the end of the book
 
 Every mode accepts the scorer axes ``--branch-norm``, ``--branch-share``,
 ``--coverage-fold``, ``--frontier-credit``, ``--frontier-unprepared-credit``,
-``--readiness-ramp`` and ``--readiness-ramp-k``. Every mode but ``sweep`` always prints the
-``sums`` reference beside the selected configuration, so the bead's side-by-side
-tables come out of a single run (the two columns coincide when the selected norm is
-itself ``sums``).
+``--readiness-ramp``, ``--readiness-ramp-k``, ``--past-book-replies`` and
+``--past-book-finished-cap``. Every mode but ``sweep`` and ``past-book`` always prints the
+``sums`` reference beside the selected configuration, so the bead's side-by-side tables
+come out of a single run (the two columns coincide when the selected norm is itself
+``sums``).
 
 Shape coverage matters as much as the axes. ``sweep``/``flip``/``mass`` branch only
 at OPPONENT nodes, so no user node in them has two prepared children and the
@@ -38,7 +40,9 @@ frontier-expansion drag owned by g-ratio-frontier-drag. ``breadth`` is the only 
 that holds total EFFORT fixed and varies how it is spent, so it is the only one that
 can see a candidate reward repeating one reply over covering a new one. Every mode
 above holds the report fold OFF; ``fold`` is the only one that reads the REPORTED score,
-so it is the instrument for ``report_fold_visit_k`` (g-report-fold-ramp).
+so it is the instrument for ``report_fold_visit_k`` (g-report-fold-ramp). ``past-book`` is
+the only one whose games go on after the book ends, so it is the instrument for
+``past_book_replies`` and ``past_book_finished_cap`` (g-past-book-drag); it probes the SERVED axes and ignores the others.
 
 Every mode runs against the unmodified scorer.
 """
@@ -69,6 +73,7 @@ from app.opening_rootcalc import (  # noqa: E402
     BRANCH_NORM_MODES,
     COVERAGE_FOLD_MODES,
     FRONTIER_CREDIT_MODES,
+    PAST_BOOK_REPLY_MODES,
     READINESS_RAMP_MODES,
     OpeningCoverageValidationError,
     RootCalcConfig,
@@ -109,6 +114,8 @@ class Axes:
     frontier_unprepared_credit: float | None = None
     readiness_ramp: str = "step"
     readiness_ramp_k: float | None = None
+    past_book_replies: str = "uniform"
+    past_book_finished_cap: float | None = None
 
     @property
     def reference(self) -> "Axes":
@@ -125,7 +132,9 @@ class Axes:
             label = f"unprep {self.frontier_unprepared_credit:g}"
         if self.branch_share is not None:
             label += f" l={self.branch_share:.4g}"
-        return label if self.readiness_ramp == "step" else f"{label}+ramp"
+        if self.readiness_ramp != "step":
+            label += "+ramp"
+        return label if self.past_book_replies == "uniform" else f"{label}+pool"
 
     @property
     def description(self) -> str:
@@ -140,6 +149,11 @@ class Axes:
             parts.append(f"readiness_ramp: {self.readiness_ramp}")
         if self.readiness_ramp_k is not None:
             parts.append(f"ramp_k: {self.readiness_ramp_k:g}")
+        if self.past_book_replies != "uniform":
+            parts.append(
+                f"past_book_replies: {self.past_book_replies}"
+                f"   finished_cap: {self.past_book_finished_cap:g}"
+            )
         return "   ".join(parts)
 
 
@@ -190,7 +204,7 @@ def _lay(
 ) -> None:
     """Drill one line ``sessions`` times at ``quality``, user plies only.
 
-    Seeds BOTH edge directions' traversal counts, and ``live_attempts``/
+    Seeds BOTH edge directions' traversal counts, and quality and ``live_attempts``/
     ``live_passes`` on the user->opponent edges -- the ones ``_prepared_children``
     keys on, and therefore the only ones that admit a child into the weight set.
     """
@@ -208,6 +222,8 @@ def _lay(
             continue
         edge.live_attempts += sessions
         edge.live_passes += sessions
+        edge.quality_sum += quality * sessions
+        edge.quality_count += sessions
         node = overlay.nodes.setdefault(parent, NodeEvidence(parent))
         node.live_attempts += sessions
         node.live_passes += sessions
@@ -253,6 +269,8 @@ def _config(*, axes: Axes | None = None) -> RootCalcConfig:
         frontier_unprepared_credit=axes.frontier_unprepared_credit,
         readiness_ramp=axes.readiness_ramp,
         readiness_ramp_k=axes.readiness_ramp_k,
+        past_book_replies=axes.past_book_replies,
+        past_book_finished_cap=axes.past_book_finished_cap,
     )
     # branch_share is INERT under "sums" and RootCalcConfig rejects it there, so it
     # is spelled only on the ratio arm. None means the inherited gamma/(1+gamma).
@@ -460,6 +478,8 @@ def _flip_overlay(
     edge.session_ids = set(node.session_ids)
     edge.live_attempts = 2 if second else 1
     edge.live_passes = 1 if second else 0
+    edge.quality_sum = node.quality_sum
+    edge.quality_count = node.quality_count
     return ov
 
 
@@ -781,25 +801,31 @@ def _mix_graph(shape: MixShape) -> OpeningGraph:
     )
 
 
-def _lay_failed_new_move(overlay: EvidenceOverlay) -> None:
-    """One game that reached the mix node and then FAILED the new move."""
-    reached = NEW_MOVE_PLIES - 1
-    _lay(overlay, MIX_NEW_SANS[:reached], 1, "fail")
-    fens, ucis = _path(MIX_NEW_SANS[:NEW_MOVE_PLIES])
+def _lay_failed_last(
+    overlay: EvidenceOverlay, sans: list[str], sessions: int, tag: str
+) -> None:
+    """Games that ended on a FAILED user move, the last of ``sans``."""
+    reached = len(sans) - 1
+    _lay(overlay, sans[:reached], sessions, tag)
+    fens, ucis = _path(sans)
     parent, child = fens[reached], fens[reached + 1]
+    session_ids = {f"{tag}-{i}" for i in range(sessions)}
     node = overlay.nodes.setdefault(parent, NodeEvidence(parent))
-    node.live_attempts += 1
-    node.live_fails += 1
-    node.quality_sum += MIX_FAIL_QUALITY
-    node.quality_count += 1
-    node.session_ids.add("fail-0")
+    node.live_attempts += sessions
+    node.live_fails += sessions
+    node.quality_sum += MIX_FAIL_QUALITY * sessions
+    node.quality_count += sessions
+    node.session_ids |= session_ids
     node.last_live_at = NOW - timedelta(days=1)
     edge = overlay.edges.setdefault(
         (parent, child), EdgeEvidence(parent, child, ucis[reached])
     )
-    edge.traversal_count += 1
-    edge.session_ids.add("fail-0")
-    edge.live_attempts += 1
+    edge.traversal_count += sessions
+    edge.session_ids |= session_ids
+    edge.live_attempts += sessions
+    edge.live_fails += sessions
+    edge.quality_sum += MIX_FAIL_QUALITY * sessions
+    edge.quality_count += sessions
 
 
 def _mix_overlay(shape: MixShape, drills: int) -> EvidenceOverlay:
@@ -809,7 +835,8 @@ def _mix_overlay(shape: MixShape, drills: int) -> EvidenceOverlay:
         specs.append((MIX_BASE_SANS, MATURE_SESSIONS, "base"))
     overlay = _build_overlay(specs)
     if shape.fail_first:
-        _lay_failed_new_move(overlay)
+        # One game that reached the mix node and then FAILED the new move.
+        _lay_failed_last(overlay, MIX_NEW_SANS[:NEW_MOVE_PLIES], 1, "fail")
     # One _lay per run of equally deep drills, each run under its own session tag.
     for i, (plies, run) in enumerate(
         groupby(shape.plies_at(drill) for drill in range(1, drills + 1))
@@ -1236,6 +1263,86 @@ def run_anchors() -> None:
         )
 
 
+# ------------------------------------------------------------------------ past-book
+
+# The Petrov Millennium Attack: the shipped book ends after 5.Bd3.
+BOOK_END_SANS = ["e4", "e5", "Nf3", "Nf6", "Nxe5", "d6", "Nf3", "Nxe4", "Bd3"]
+PAST_BOOK_ROWS = {"book ends (5.Bd3)": 9, "after 3.Nxe5": 5}
+_USUAL = [*BOOK_END_SANS, "d5", "O-O"]
+_NEW_REPLY = [*BOOK_END_SANS, "Nc5", "O-O"]
+_FURTHER = ["Be7", "Re1"]
+_TRANSPOSED = [*BOOK_END_SANS, "Be7", "O-O"]
+# 20 earlier bad games that reached the position after 5.Bd3 Be7 by another move order.
+_OTHER_ORDER = [*BOOK_END_SANS[:7], "Be7", "Bd3", "Nxe4"]
+_OTHER_ORDER_GAMES = {
+    "bad by another order": [*_OTHER_ORDER, "h4"],
+    "same move, bad by order": [*_OTHER_ORDER, "O-O"],
+}
+# What the earlier games played, then what each game after them plays, at what quality.
+PAST_BOOK_SHAPES = {
+    "new reply": (_USUAL, _NEW_REPLY, 1.0),
+    "same line, further": (_USUAL, [*_USUAL, *_FURTHER], 1.0),
+    "new reply, both further": ([*_USUAL, *_FURTHER], [*_NEW_REPLY, *_FURTHER], 1.0),
+    "new reply, played badly": (_USUAL, _NEW_REPLY, 0.2),
+    # See _OTHER_ORDER_GAMES: what was bad there is another move, or the same one.
+    "bad by another order": (_USUAL, _TRANSPOSED, 1.0),
+    "same move, bad by order": (_USUAL, _TRANSPOSED, 1.0),
+    # The earlier games stopped where the book does.
+    "finished, then on": (BOOK_END_SANS, _USUAL, 1.0),
+    "finished, then badly": (BOOK_END_SANS, _USUAL, 0.2),
+}
+PAST_BOOK_CAPS = (5.0, 10.0, 20.0, 1000.0)
+
+
+def pooled_config(cap: float) -> RootCalcConfig:
+    return RootCalcConfig(past_book_replies="pooled", past_book_finished_cap=cap)
+
+
+def past_book_series(
+    shape: str, earlier: int, later: int, config: RootCalcConfig
+) -> list[dict[str, float]]:
+    """Reported rows after ``earlier`` games and after each of ``later`` more, on the
+    shipped book. The book-end row shows only once a game has gone past it."""
+    from app.opening_graph import get_opening_graph
+
+    base, extra, quality = PAST_BOOK_SHAPES[shape]
+    fens, _ = _path(BOOK_END_SANS)
+    series = []
+    for games in range(later + 1):
+        overlay = EvidenceOverlay(1, "white")
+        _lay(overlay, base, earlier, "earlier", 1.0)
+        if shape in _OTHER_ORDER_GAMES:
+            _lay(overlay, _OTHER_ORDER_GAMES[shape], 20, "other", 0.2)
+        _lay(overlay, extra, games, "later", quality)
+        calc = _SharedCalculator(
+            "white",
+            get_opening_graph(),
+            overlay,
+            _roots_for([fens[ply] for ply in PAST_BOOK_ROWS.values()]),
+            config,
+            NOW,
+            seeds=[fens[min(PAST_BOOK_ROWS.values())]],
+        )
+        series.append(
+            {row: calc._direct_metrics(fens[ply])[0] for row, ply in PAST_BOOK_ROWS.items()}
+        )
+    return series
+
+
+def run_past_book(later: int = 10) -> None:
+    """Games that go on after the book has ended, one after the other."""
+    print(f"served axes, shipped book: reported score before, then after 1..{later} later games")
+    configs = {"uniform": RootCalcConfig()}
+    configs |= {f"pooled/{cap:g}": pooled_config(cap) for cap in PAST_BOOK_CAPS}
+    for shape in PAST_BOOK_SHAPES:
+        for earlier in (10, 40):
+            for name, config in configs.items():
+                series = past_book_series(shape, earlier, later, config)
+                for row in PAST_BOOK_ROWS:
+                    scores = " ".join(f"{point[row]:5.1f}" for point in series)
+                    print(f"{shape:<24} {earlier:>3} {name:<11} {row:<18} {scores}")
+
+
 MODES = {
     "sweep": run_sweep,
     "mass": run_mass,
@@ -1246,6 +1353,7 @@ MODES = {
     "breadth": run_breadth,
     "fold": run_fold,
     "anchors": run_anchors,
+    "past-book": run_past_book,
 }
 
 
@@ -1298,6 +1406,18 @@ def main(argv: list[str] | None = None) -> None:
         default=None,
         help="sessions scale of 1 - exp(-n / k) for --readiness-ramp sessions",
     )
+    parser.add_argument(
+        "--past-book-replies",
+        choices=sorted(PAST_BOOK_REPLY_MODES),
+        default="uniform",
+        help="how replies the book does not list are scored; needs --branch-norm ratio",
+    )
+    parser.add_argument(
+        "--past-book-finished-cap",
+        type=float,
+        default=None,
+        help="how many games that ended at the position count, under --past-book-replies pooled",
+    )
     args = parser.parse_args(argv)
     if args.branch_share is not None and args.branch_norm != "ratio":
         parser.error("--branch-share is inert under --branch-norm sums")
@@ -1309,6 +1429,8 @@ def main(argv: list[str] | None = None) -> None:
         frontier_unprepared_credit=args.frontier_unprepared_credit,
         readiness_ramp=args.readiness_ramp,
         readiness_ramp_k=args.readiness_ramp_k,
+        past_book_replies=args.past_book_replies,
+        past_book_finished_cap=args.past_book_finished_cap,
     )
     try:
         _config(axes=axes)

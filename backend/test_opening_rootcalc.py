@@ -19,6 +19,7 @@ from app.opening_graph import OpeningGraph, OpeningGraphNode, get_opening_graph
 from app.opening_rootcalc import (
     BRANCH_NORM_MODES,
     FRONTIER_CREDIT_MODES,
+    PAST_BOOK_REPLY_MODES,
     READINESS_RAMP_MODES,
     REPORT_FOLD_SCOPES,
     REPORT_SCORER_CONTRACT_ID,
@@ -5315,3 +5316,232 @@ def test_displayed_coverage_is_byte_identical_under_every_frontier_axis():
         # Nothing here is unprepared, so only the other arms can move the score.
         moved = selected.opening_score != charge.opening_score
         assert moved == ("unprepared" not in name), name
+
+
+# ---------------------------------------------------------------------------
+# Replies the book does not list (g-past-book-drag).
+#
+# "pooled" scores the evidence behind all of them together. It is not served: sm-v2-7
+# keeps "uniform", whose limit test_opening_cache.py pins on real session rows.
+# ---------------------------------------------------------------------------
+
+_POOLED = sign_test.pooled_config(10)
+_UNCAPPED = sign_test.pooled_config(1000)
+_BOOK_END, _AFTER_NXE5 = sign_test.PAST_BOOK_ROWS
+
+
+def _past_book_calc(*games, config=_POOLED) -> tuple[_SharedCalculator, str]:
+    """A calculator over ``(moves past the book, sessions, quality)`` and the FEN of the
+    opponent position where the shipped book ends."""
+    overlay = EvidenceOverlay(1, "white")
+    for i, (sans, sessions, quality) in enumerate(games):
+        sign_test._lay(
+            overlay, [*sign_test.BOOK_END_SANS, *sans], sessions, f"g{i}", quality
+        )
+    fens, _ = sign_test._path(sign_test.BOOK_END_SANS)
+    calc = _SharedCalculator(
+        "white", get_opening_graph(), overlay, sign_test._roots_for([fens[-1]]),
+        config, sign_test.NOW, seeds=[fens[0]],
+    )
+    return calc, _normalized(fens[-1])
+
+
+def test_past_book_replies_is_off_by_default_and_moves_the_fingerprint():
+    assert RootCalcConfig().past_book_replies == "uniform"
+    assert PAST_BOOK_REPLY_MODES == {"uniform", "pooled"}
+    assert root_calc_config_fingerprint(RootCalcConfig()) == GOLDEN
+    fingerprints = {root_calc_config_fingerprint(c) for c in (_POOLED, _UNCAPPED)}
+    assert len(fingerprints | {GOLDEN}) == 3
+    assert sign_test.pooled_config(10.0) == _POOLED
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: RootCalcConfig(past_book_replies="weighted"),
+        lambda: _sm_v2_6_config(past_book_replies="pooled", past_book_finished_cap=10),
+        lambda: replace(_POOLED, coverage_fold="gate_x_cov"),
+        lambda: replace(
+            _POOLED,
+            frontier_credit="neutral",
+            frontier_unprepared_credit=None,
+        ),
+        lambda: RootCalcConfig(past_book_replies="pooled"),
+        lambda: RootCalcConfig(past_book_finished_cap=10),
+        lambda: sign_test.pooled_config(-1),
+        lambda: sign_test.pooled_config(math.inf),
+    ],
+    ids=[
+        "unknown", "sums", "gate_x_cov", "neutral", "no-cap", "inert-cap", "negative",
+        "infinite",
+    ],
+)
+def test_past_book_replies_rejects_what_it_cannot_score(build):
+    with pytest.raises(ValueError, match="past_book_"):
+        build()
+
+
+def test_pooled_scores_every_observation_past_the_book_together():
+    """By hand: 6 games met 5...d5, 2 met 5...Nc5 (one move each, quality 0.5), 4 ended
+    at 5.Bd3. No reply has a continuation, so the last factor is 1."""
+    calc, book_end = _past_book_calc(
+        (["d5", "O-O"], 6, 1.0), (["Nc5", "O-O"], 2, 0.5), ([], 4, 1.0)
+    )
+    good, bad = 6 + 2 * 0.5 + 4 + 1, 2 * 0.5 + 2
+    total = good + bad
+    bound = good / total - math.sqrt(good * bad / (total**2 * (total + 1)))
+    assert calc._calc(book_end)[0] == pytest.approx(bound * (1 - math.exp(-12)))
+
+
+def test_pooled_equals_uniform_for_one_reply_and_where_the_book_lists_replies():
+    one_reply = (["d5", "O-O", "Be7", "Re1"], 5, 0.9)
+    pooled, book_end = _past_book_calc(one_reply)
+    uniform, _ = _past_book_calc(one_reply, config=RootCalcConfig())
+    assert pooled._calc(book_end)[0] == pytest.approx(uniform._calc(book_end)[0])
+
+    # A second reply moves this position and the rows above it, in the score only.
+    games = (one_reply, (["Nc5", "O-O"], 1, 1.0))
+    pooled, _ = _past_book_calc(*games)
+    uniform, _ = _past_book_calc(*games, config=RootCalcConfig())
+    start = _normalized(sign_test._path(["e4"])[0][-1])
+    for fen in (book_end, start):
+        assert pooled._calc(fen)[0] > uniform._calc(fen)[0]
+        assert pooled._calc(fen)[1:] == uniform._calc(fen)[1:]
+        assert pooled._calc(fen, True) == uniform._calc(fen, True)
+
+
+@pytest.mark.parametrize("earlier", [1, 10, 40])
+def test_pooled_new_reply_past_the_book_never_lowers_a_row(earlier):
+    """The case uniform gets wrong: 92.2 to 54.8 at 40 earlier games."""
+    series = sign_test.past_book_series("new reply", earlier, 4, _POOLED)
+    for row in sign_test.PAST_BOOK_ROWS:
+        assert all(b[row] > a[row] for a, b in pairwise(series)), row
+
+
+@pytest.mark.parametrize(("config", "cost"), [(_POOLED, 9.4), (_UNCAPPED, 3.0)])
+def test_pooled_playing_further_costs_the_finished_line_once(config, cost):
+    """KNOWN LIMIT: a finished line keeps full credit until someone plays past it. A lower
+    cap on finished games makes that first game cost more."""
+    series = sign_test.past_book_series("same line, further", 40, 4, config)
+    first, *later = [b[_BOOK_END] - a[_BOOK_END] for a, b in pairwise(series)]
+    assert first == pytest.approx(-cost, abs=0.1)  # uniform: -33.7
+    assert all(step > 0 for step in later)
+
+
+def test_pooled_thinly_practised_continuations_still_cost_a_little():
+    """KNOWN LIMIT: pooling covers the moves right after the book, not what follows."""
+    series = sign_test.past_book_series("new reply, both further", 40, 4, _POOLED)
+    falls = [a[_BOOK_END] - b[_BOOK_END] for a, b in pairwise(series)]
+    assert 0.3 < max(falls) < 1.0  # uniform: 39.0
+
+
+@pytest.mark.parametrize("earlier", [2, 10, 40])
+def test_pooled_mistakes_past_the_book_still_lower_rows(earlier):
+    series = sign_test.past_book_series("new reply, played badly", earlier, 4, _POOLED)
+    for row in sign_test.PAST_BOOK_ROWS:
+        assert all(b[row] < a[row] for a, b in pairwise(series)), row
+
+
+def test_pooled_first_mistake_after_a_single_game_raises_the_book_end():
+    """KNOWN LIMIT: with one earlier game the readiness ramp opens faster than the bad
+    game lowers the mastery."""
+    series = sign_test.past_book_series("new reply, played badly", 1, 2, _POOLED)
+    start, first, second = (point[_BOOK_END] for point in series)
+    assert start < first < start + 5
+    assert second < first
+
+
+@pytest.mark.parametrize("earlier", [10, 40])
+def test_pooled_ignores_another_move_played_badly_by_another_move_order(earlier):
+    """5...Be7 reaches a position where 20 games by another move order played 6.h4 badly.
+    Perfect games that play 6.O-O there score as if those games did not exist."""
+    series = sign_test.past_book_series("bad by another order", earlier, 10, _POOLED)
+    assert all(b[_BOOK_END] > a[_BOOK_END] for a, b in pairwise(series))
+    clean, book_end = _past_book_calc(
+        (["d5", "O-O"], earlier, 1.0), (["Be7", "O-O"], 10, 1.0)
+    )
+    assert series[10][_BOOK_END] == pytest.approx(100 * clean._calc(book_end)[0])
+
+
+def test_pooled_counts_the_same_move_by_its_share_of_the_games():
+    """KNOWN LIMIT: if the other move order's bad games played the same move, perfect
+    games count at that move's average. Rare: the same move nearly always gets the same
+    grade."""
+    for earlier, floor in ((10, 69.0), (40, 90.0)):  # all its observations: 38.6, 66.3
+        start, first, *_, last = (
+            point[_BOOK_END]
+            for point in sign_test.past_book_series(
+                "same move, bad by order", earlier, 10, _POOLED
+            )
+        )
+        assert floor < first < start
+        assert last < first - 5
+
+
+@pytest.mark.parametrize("last_move_fails", [False, True])
+def test_pooled_ignores_games_that_ended_on_a_bad_move(last_move_fails):
+    """20 drills failed on 5.Ng5 say nothing good about what comes after it.
+
+    KNOWN LIMIT: a drill with a limit below 50 cp can fail on a move that passes here.
+    Its games still count as clean finishes, as in the ``False`` case."""
+    sans = [*sign_test.BOOK_END_SANS[:-1], "Ng5"]
+    fens, _ = sign_test._path(sans)
+    scores = {}
+    for config in (_POOLED, RootCalcConfig()):
+        overlay = EvidenceOverlay(1, "white")
+        if last_move_fails:
+            sign_test._lay_failed_last(overlay, sans, 20, "drill")
+        else:
+            sign_test._lay(overlay, sans, 20, "drill")
+        sign_test._lay(overlay, [*sans, "Nxg5", "d4"], 1, "game", 0.2)
+        if last_move_fails:  # the same move, so the same verdict in the later game
+            edge = overlay.edges[fens[-2], fens[-1]]
+            edge.live_passes, edge.live_fails = 0, edge.live_attempts
+        calc = _SharedCalculator(
+            "white", get_opening_graph(), overlay, sign_test._roots_for([fens[-1]]),
+            config, sign_test.NOW, seeds=[fens[0]],
+        )
+        scores[config] = calc._calc(_normalized(fens[-1]))[0]
+    assert scores[RootCalcConfig()] == pytest.approx(0.06, abs=0.001)
+    if last_move_fails:
+        assert scores[_POOLED] == pytest.approx(scores[RootCalcConfig()])
+    else:
+        assert scores[_POOLED] > 0.6
+
+
+def test_pooled_caps_what_finished_games_can_hide():
+    """40 games that ended at 5.Bd3, then ten bad ones past it."""
+    capped, uncapped = (
+        sign_test.past_book_series("finished, then badly", 40, 10, config)[1:]
+        for config in (_POOLED, _UNCAPPED)
+    )
+    assert capped[0][_BOOK_END] == pytest.approx(69.7, abs=0.1)  # uncapped: 90.0
+    assert capped[-1][_BOOK_END] == pytest.approx(46.4, abs=0.1)
+    assert uncapped[-1][_BOOK_END] == pytest.approx(75.8, abs=0.1)
+    assert all(b[_BOOK_END] < a[_BOOK_END] for a, b in pairwise(capped))
+
+
+def test_pooled_keeps_finished_games_when_a_reply_was_never_answered():
+    """The opponent's last move is not evidence against the user's finished line."""
+    calc, book_end = _past_book_calc(([], 10, 1.0), (["Nc5"], 1, 1.0))
+    assert calc._calc(book_end)[0] > 0.7
+    # With nothing but unanswered replies there is no evidence to credit.
+    calc, book_end = _past_book_calc((["Nc5"], 1, 1.0))
+    assert calc._calc(book_end)[0] == 0.0
+
+
+def test_pooled_refuses_traversed_edges_without_sessions():
+    calc, book_end = _past_book_calc((["d5", "O-O"], 2, 1.0))
+    for edge in calc._overlay_edges.values():
+        edge.session_ids = set()
+    with pytest.raises(ValueError, match="needs session_ids"):
+        calc._calc(book_end)
+
+
+def test_pooled_refuses_quality_that_is_missing_from_the_moves():
+    """Edges rebuilt from stored rows carry none; reading them as unplayed would be wrong."""
+    calc, book_end = _past_book_calc((["d5", "O-O"], 2, 1.0))
+    for edge in calc._overlay_edges.values():
+        edge.quality_sum, edge.quality_count = 0.0, 0
+    with pytest.raises(ValueError, match="quality observation"):
+        calc._calc(book_end)

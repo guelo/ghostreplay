@@ -818,6 +818,121 @@ The `Petrov's Defense: Millennium Attack` row (`1.e4 e5 2.Nf3 Nf6 3.Nxe5 d6 4.Nf
 Accepted for sm-v2-7 and tracked in `g-past-book-drag`. Pinned by
 `test_playing_on_past_the_book_still_lowers_rows` in `backend/test_opening_cache.py`.
 
+##### Candidate: pooling the replies past the book — **not served**
+
+`past_book_replies="pooled"` (default `"uniform"`) replaces the score of an opponent position
+the book lists no reply for. The book does not say which replies matter there, so they are
+scored as one thing, playing on from this position. With `n_j` sessions through reply `j` and
+`e` clean finishes at the position, at most `past_book_finished_cap` of them:
+
+```text
+S = ramp(all those sessions, uncapped)
+    * mastery(the replies' observations together, plus e clean ones)
+    * (e + sum_j n_j * continuation_j) / (e + sum_j n_j)
+
+continuation_j = S(child_j) / mastery(child_j)
+```
+
+- **A clean finish** is a session that ended there after a move that passed. A session whose last
+  move lost 50 centipawns or more, such as a game resigned right after a blunder, ends there too
+  but counts for nothing.
+- **A reply's observations** are taken per move the player made there, each by the share of that
+  move's sessions that came through this position. The rest reached it by another move order.
+
+Only the score channel changes. With one reply, no finished game and no other move order it
+equals `"uniform"`, and positions where the book lists replies are untouched. The book-end row
+above, 40 earlier games, cap 10, after each of five more (`sign_test_opening_score.py
+past-book`):
+
+| the extra games | `"uniform"` | `"pooled"` |
+| --- | --- | --- |
+| perfect, new reply | 92.2 -> 54.8 / 63.4 / 69.3 / 73.3 / 76.2 | 92.2 -> 92.3 / 92.5 / 92.7 / 92.8 / 93.0 |
+| perfect, same line further | 92.2 -> 58.5 / 65.6 / 70.6 / 74.0 / 76.5 | 92.2 -> 82.8 / 83.5 / 84.2 / 84.8 / 85.4 |
+| perfect, new reply, both lines further | 89.0 -> 50.0 / 56.7 / 62.2 / 66.2 / 69.2 | 89.0 -> 88.4 / 88.2 / 88.1 / 88.2 / 88.3 |
+| perfect, where 20 games by another move order played a different move badly | 92.2 -> 54.3 / 55.7 / 57.0 / 58.3 / 59.5 | 92.2 -> 92.4 / 92.5 / 92.7 / 92.8 / 93.0 |
+| perfect, where those 20 games played the same move badly | 92.2 -> 54.3 / 55.7 / 57.0 / 58.3 / 59.5 | 92.2 -> 90.1 / 88.4 / 87.0 / 85.8 / 84.7 |
+| bad (quality 0.2), new reply | 92.2 -> 49.1 / 50.3 / 50.8 / 51.1 / 51.3 | 92.2 -> 90.0 / 88.0 / 86.1 / 84.4 / 82.8 |
+
+The last line is a second fault of `"uniform"`: after the first bad game, more bad games
+against the same reply raise the row, because each one opens the readiness ramp further.
+
+**The cap is a trade-off to settle in calibration.** Finished games keep the first perfect game
+past them cheap, but they also hide a player who handles what comes next badly. Book-end row,
+40 earlier games:
+
+| `past_book_finished_cap` | same line further, 1 perfect game | games ended at 5.Bd3, then 1 perfect past it | ended at 5.Bd3, then 1 / 10 bad past it |
+| --- | --- | --- | --- |
+| 5 | 92.2 -> 77.8 | 64.6 | 54.2 / 33.0 |
+| 10 | 92.2 -> 82.8 | 76.7 | 69.7 / 46.4 |
+| 20 | 92.2 -> 86.7 | 86.1 | 81.9 / 61.8 |
+| no limit | 92.2 -> 89.2 | 92.3 | 90.0 / 75.8 |
+| `"uniform"` | 92.2 -> 58.5 | 17.5 | 6.0 / 11.8 |
+
+With a cap, the cost of the first perfect game further along the same line does not shrink as
+practice grows, and getting back takes only a little less than today:
+
+| `past_book_finished_cap` | cost after 10 games | after 40 | after 100 | perfect games to get back to 92.2 (after 40) |
+| --- | --- | --- | --- | --- |
+| 5 | 10.4 | 14.3 | 15.2 | 34 |
+| 10 | 6.2 | 9.4 | 10.0 | 31 |
+| 20 | 6.2 | 5.5 | 5.9 | 26 |
+| no limit | 6.2 | 3.0 | 1.4 | 19 |
+| `"uniform"` | 26.4 | 33.7 | 35.5 | 37 |
+
+What is left, all pinned in `test_opening_rootcalc.py`:
+
+- **The first game past a finished line still costs once**, by the amounts above. A finished
+  line keeps full credit until someone plays past it.
+- **A new reply played on deep can cost a little** (0.6 in the first game above), because
+  what follows the reply is averaged by sessions, not pooled.
+- **If bad games by another move order played the same move, perfect games with that move keep
+  lowering the row for a while** (75.0 to 58.6 over ten games after 10 earlier ones). Evidence
+  holds one quality total per move, so each of them counts at that move's average. It should be
+  rare, because the same move from the same position nearly always gets the same grade.
+- **With a single earlier game, the first bad game raises the row** (17.5 to 20.5), because the
+  readiness ramp opens faster than mastery falls. From two earlier games on, bad games lower it.
+
+**Drills failed on a small loss still count as clean finishes.** A drill's limit is set from 0 to
+50 centipawns: Strict starts at 0, Standard at 25, Lenient at 50. The scorer only sees whether a
+move lost 50 or more, so a drill with a lower limit can fail on a move that passes here. After 20
+drills failed on a 30 centipawn loss at 5.Ng5, then one bad game past it, that row shows 69.7 at cap
+10, against 6.0 under `"uniform"`. A full fix records in the evidence that the drill failed. That
+changes the frozen calibration data, so decide it before the data is frozen again.
+
+Simulated players with one move per position, 60 games each over the same book end, against
+four replies of unequal frequency, with a fifth of the games bad in half of the runs. Counted
+over the perfect games, at cap 10: how many lowered any row by more than 0.05 points. Caps of
+20 and no limit give the same counts, cap 5 one fall fewer.
+
+| games go on for | perfect games | `"uniform"`: falls / over 5 points | `"pooled"`: falls / over 5 points |
+| --- | --- | --- | --- |
+| 2 plies | 861 | 36 / 29 | 0 / 0 |
+| up to 10 plies | 841 | 265 / 126 | 12 / 2 |
+| 0, 2, 4 or 10 plies, mixed | 853 | 144 / 55 | 76 / 5 |
+
+The seven larger `"pooled"` falls go up to 21.8 points. Traced on an earlier version that counted
+every finish and every observation, four of its seven (5.9 to 7.5 points) were the first game
+past a line finished 3 to 6 times before, and three came from players whose random moves shuffle
+pieces back into earlier positions. The simulation was a throwaway script.
+
+What it costs: a reply the player handles badly weighs only as much as it is met, and the row
+above no longer shows it as sharply. The reply's own row still does. Scores past the book rise
+for players who meet many replies, so turning it on shifts displayed scores.
+
+Rejected, measured on the same rows with throwaway subclasses:
+
+- **Weighting replies by how often they were met** (a finished game counting as 100). The
+  first new reply costs 1.8 instead of 37.4, but the row keeps falling for several more
+  perfect games, because each one moves weight onto the least practised reply.
+- **Pooling without counting finished games.** Playing the same line further still costs 33.7.
+- **Not scoring anything past the book.** Nothing falls, but mistakes there stop counting.
+
+Turning it on needs a model version bump and the calibration run, and `GridCell` has no
+`past_book_replies` or `past_book_finished_cap` axis yet. The calibration should sweep caps 5,
+10 and 20. The score explanations (`src/openings/explainScore.ts`) also need new wording for
+replies past the book met once: under `"pooled"` more games against that one reply are not
+worth more than games against another.
+
 #### Status
 
 sm-v2-7 serves `branch_norm="ratio"` at the inherited `branch_share`,
