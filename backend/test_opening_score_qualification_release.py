@@ -1381,6 +1381,131 @@ def test_a_fresh_sentinel_for_this_run_is_accepted():
     capture.assert_sentinel(("run1", capture.SNAPSHOT_TEMPLATE, "fresh"), "run1")
 
 
+class _CommentedEngine:
+    """Holds one database's COMMENT, as PostgreSQL does, and nothing else."""
+
+    def __init__(self):
+        self.comment = None
+
+    def connect(self):
+        return self
+
+    def execution_options(self, **_options):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def dispose(self):
+        pass
+
+    def execute(self, statement, *_args):
+        sql = str(statement)
+        if sql.startswith("COMMENT ON DATABASE"):
+            self.comment = sql.split(" IS ", 1)[1].strip("'")
+        value = self.comment if "shobj_description" in sql else "capture_db"
+        return mock.Mock(
+            scalar_one=lambda: value, scalar_one_or_none=lambda: value
+        )
+
+
+@pytest.mark.parametrize(
+    "create,template,other",
+    [
+        ("clone_snapshot", "gr_snap_base", "no_template"),
+        ("create_fixture_database", "no_template", "gr_snap_base"),
+    ],
+)
+def test_a_capture_database_never_names_a_template_it_was_not_created_from(
+    monkeypatch, create, template, other
+):
+    # The SF fixture is created empty, yet was stamped gr_snap_base — and the
+    # flip to "used" restamped it, so both writes have to keep the truth.
+    from sqlalchemy.engine import make_url
+
+    engine = _CommentedEngine()
+    monkeypatch.setattr(
+        capture,
+        "_admin_engine",
+        lambda: (engine, make_url("postgresql+psycopg://u:p@127.0.0.1:55440/postgres")),
+    )
+    monkeypatch.setattr(capture, "assert_cluster_identity", lambda *a, **k: {})
+
+    getattr(capture, create)("run1")
+    guarded = capture.assert_capture_guard(engine, "run1", template)
+    assert guarded["sentinel"] == f"run1|{template}|fresh"
+    with pytest.raises(qual.QualificationRefusal, match="template"):
+        capture.assert_capture_guard(engine, "run1", other)
+
+    capture.mark_used(engine, "run1")
+    assert engine.comment == f"run1|{template}|used"
+    with pytest.raises(qual.QualificationRefusal, match="never reuses"):
+        capture.assert_capture_guard(engine, "run1", template)
+
+
+class _GuardPassed(Exception):
+    pass
+
+
+@pytest.mark.parametrize("path", ["capture", "control_recompute", "capture_fixture"])
+def test_each_capture_path_passes_the_guard_on_the_database_it_created(
+    monkeypatch, tmp_path, path
+):
+    # Each path has to ask the guard for the template its own database was
+    # stamped with; a mismatch would otherwise surface only in a real capture.
+    import argparse
+
+    from sqlalchemy.engine import make_url
+
+    engine = _CommentedEngine()
+    url = make_url("postgresql+psycopg://u:p@127.0.0.1:55440/postgres")
+
+    def stop(*_a, **_k):
+        raise _GuardPassed
+
+    monkeypatch.setenv(capture.CAPTURE_DATABASE_ENV, "")
+    monkeypatch.setattr(capture, "_admin_engine", lambda: (engine, url))
+    monkeypatch.setattr(capture, "engine_for", lambda _url: engine)
+    monkeypatch.setattr(capture, "bootstrap_database_url", lambda **_k: url)
+    monkeypatch.setattr(capture, "assert_resolved_engine", lambda _url: None)
+    monkeypatch.setattr(capture, "assert_cluster_identity", lambda *a, **k: {})
+    monkeypatch.setattr(capture, "assert_private_store", lambda p: p)
+    monkeypatch.setattr(capture, "assert_census_shape", lambda _c: None)
+    # Reaching the next step does not show the guard ran, so record its returns.
+    guarded = []
+    guard = capture.assert_capture_guard
+    monkeypatch.setattr(
+        capture,
+        "assert_capture_guard",
+        lambda *a, **k: guarded.append(guard(*a, **k)),
+    )
+    # The first step after the guard on each path.
+    monkeypatch.setattr(capture, "run_migrations", stop)
+    monkeypatch.setattr(capture, "assert_spike_schema", stop)
+    census = tmp_path / "census.json"
+    census.write_text("{}")
+    request = tmp_path / "pair.json"
+    request.write_text(
+        json.dumps(
+            {"user_id": 1, "color": "black", "computed_at": "2026-01-01T00:00:00+00:00"}
+        )
+    )
+    if path == "control_recompute":
+        # Its parent, closure_check, creates the clone it runs against.
+        capture.clone_snapshot("run1")
+
+    with pytest.raises(_GuardPassed):
+        getattr(capture, path)(
+            argparse.Namespace(
+                run_id="run1", census=census, user_id_from_capture=request
+            )
+        )
+    assert len(guarded) == 1
+
+
 def test_the_session_dependent_table_list_is_complete():
     # A cutoff that moved only game_sessions would leave that session's moves and
     # blunders visible, and the scorer would read evidence for a session the

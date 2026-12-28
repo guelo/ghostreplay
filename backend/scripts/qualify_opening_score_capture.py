@@ -48,6 +48,10 @@ from scripts.qualify_opening_score_storage import (
 
 SENTINEL_FRESH = "fresh"
 SENTINEL_USED = "used"
+# The template component of a database that was not cloned from one. The SF
+# fixture is created empty, so naming ``SNAPSHOT_TEMPLATE`` there would claim
+# production lineage for synthetic rows.
+NO_TEMPLATE = "no_template"
 
 # Every table that references ``game_sessions``. Enumerated explicitly rather
 # than left to a join, and asserted against the live metadata below so a new
@@ -209,15 +213,19 @@ def parse_sentinel(comment: str | None) -> tuple[str, str, str]:
     return parts[0], parts[1], parts[2]
 
 
-def assert_sentinel(parts: tuple[str, str, str], run_id: str) -> None:
+def assert_sentinel(
+    parts: tuple[str, str, str],
+    run_id: str,
+    expected_template: str = SNAPSHOT_TEMPLATE,
+) -> None:
     stamped_run, template, state = parts
     if stamped_run != run_id:
         raise QualificationRefusal(
             f"capture database belongs to run {stamped_run!r}, not {run_id!r}"
         )
-    if template != SNAPSHOT_TEMPLATE:
+    if template != expected_template:
         raise QualificationRefusal(
-            f"clone template was {template!r}, not {SNAPSHOT_TEMPLATE!r}"
+            f"clone template was {template!r}, not {expected_template!r}"
         )
     if state != SENTINEL_FRESH:
         raise QualificationRefusal(
@@ -236,30 +244,38 @@ def read_sentinel(engine) -> tuple[str, str, str]:
     return parse_sentinel(comment)
 
 
-def assert_capture_guard(engine, run_id: str) -> dict:
+def assert_capture_guard(
+    engine, run_id: str, expected_template: str = SNAPSHOT_TEMPLATE
+) -> dict:
     """The §1.3 guard — a DIFFERENT shape from the measurement guard's.
 
     The capture database is a POPULATED clone of the production snapshot, so it
     violates the measurement guard's empty-on-entry rule by construction; its
-    name pattern differs for exactly that reason.
+    name pattern differs for exactly that reason. The SF fixture passes
+    ``NO_TEMPLATE``; each path refuses the other's database.
     """
     with engine.connect() as conn:
         identity = assert_cluster_identity(
             conn, expected_database_pattern=CAPTURE_DATABASE_PATTERN
         )
     parts = read_sentinel(engine)
-    assert_sentinel(parts, run_id)
+    assert_sentinel(parts, run_id, expected_template)
     return {**identity, "sentinel": "|".join(parts)}
 
 
 def mark_used(engine, run_id: str) -> None:
-    """Flip the sentinel as soon as the first cutoff publishes, not at the end."""
+    """Flip the sentinel as soon as the first cutoff publishes, not at the end.
+
+    Only the state changes. The template component is carried over from the
+    stamp, so a fixture database is not relabelled as a snapshot clone.
+    """
+    _, template, _ = read_sentinel(engine)
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         name = conn.execute(text("SELECT current_database()")).scalar_one()
         conn.execute(
             text(
                 f"COMMENT ON DATABASE \"{name}\" IS "
-                f"'{run_id}|{SNAPSHOT_TEMPLATE}|{SENTINEL_USED}'"
+                f"'{run_id}|{template}|{SENTINEL_USED}'"
             )
         )
 
@@ -1020,8 +1036,9 @@ def create_fixture_database(run_id: str) -> str:
 
     It is NOT cloned from ``gr_snap_base`` — that template exists only on
     QC-PROD, and the fixture's rows are ``build_timeline``'s deterministic
-    synthetic sessions. The sentinel is still stamped, so the guard, the
-    reuse refusal and their tests are the same ones the real capture uses.
+    synthetic sessions. The sentinel is still stamped, with ``NO_TEMPLATE`` in
+    the template component, so the guard and the reuse refusal are the same
+    ones the real capture uses.
     """
     name = f"gr_score_capture_fx_{run_id}"
     if not re.fullmatch(CAPTURE_DATABASE_PATTERN, name):
@@ -1033,7 +1050,7 @@ def create_fixture_database(run_id: str) -> str:
             conn.execute(
                 text(
                     f"COMMENT ON DATABASE \"{name}\" IS "
-                    f"'{run_id}|{SNAPSHOT_TEMPLATE}|{SENTINEL_FRESH}'"
+                    f"'{run_id}|{NO_TEMPLATE}|{SENTINEL_FRESH}'"
                 )
             )
     finally:
@@ -1091,7 +1108,9 @@ def capture_fixture(args) -> int:
     assert_resolved_engine(url)
     engine = engine_for(url)
     try:
-        identity = assert_capture_guard(engine, args.run_id)
+        identity = assert_capture_guard(
+            engine, args.run_id, expected_template=NO_TEMPLATE
+        )
         # NO MIGRATIONS HERE, and the omission is the whole of SF's validity.
         # ``build_timeline`` calls ``Base.metadata.create_all`` itself
         # (``opening_score_storage_workload.py:306``) and then maintains the
