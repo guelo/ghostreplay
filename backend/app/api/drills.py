@@ -74,6 +74,7 @@ from app.opening_score_delta import (
     compute_opening_score_delta,
 )
 from app.posthog_client import capture
+from app.rating import MAX_OPPONENT_RATING, MIN_OPPONENT_RATING
 from app.row_locks import for_no_key_update
 from app.security import TokenPayload, get_current_user
 from app.session_activity import records_session_activity
@@ -145,7 +146,7 @@ class DrillStartRequest(BaseModel):
     # persists the supplied route; auto keeps graph-first/strict off-book routing.
     opening_key: str = Field(..., min_length=1)
     player_color: PlayerColor
-    engine_elo: int
+    engine_elo: int = Field(..., ge=MIN_OPPONENT_RATING, le=MAX_OPPONENT_RATING)
     strictness: DrillStrictness
     strictness_cp: int | None = Field(None, ge=0, le=50)
     line: list[str] | None = None

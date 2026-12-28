@@ -569,7 +569,7 @@ function renderStartPanel(seedSelection: React.ComponentProps<typeof StartPanel>
     onClose={vi.fn()} onSwitchToPlayMode={vi.fn()} onSwitchToDrillMode={vi.fn()}
     maiaEloBins={[1000]} seedEngineElo={1000} seedStrictnessCp={25} seedColor="white"
     seedSelection={seedSelection}
-    playerRating={1200} isProvisional={false}
+    playerRating={1200} isNextProvisional={false}
     openingFamilies={[{ family_name: "Queen's Pawn Game", roots: [D02_ROOT] }]}
     isLoadingOpenings={false} onStartPlay={vi.fn()} onStartDrill={onStartDrill}
   />);

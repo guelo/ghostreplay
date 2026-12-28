@@ -53,7 +53,7 @@ type BoardStageProps = {
   // seed value itself is unchanged (null -> null after a rejected route).
   seedSelectionEpoch?: number;
   playerRating: number;
-  isProvisional: boolean;
+  isNextProvisional: boolean;
   onStartPlay: (side: "white" | "random" | "black", engineElo: number) => void;
   startError: string | null;
   showRevertWarning: boolean;
@@ -133,7 +133,7 @@ const BoardStage = ({
   seedSelection,
   seedSelectionEpoch,
   playerRating,
-  isProvisional,
+  isNextProvisional,
   onStartPlay,
   startError,
   showRevertWarning,
@@ -355,7 +355,7 @@ const BoardStage = ({
                 seedSelection={seedSelection}
                 seedSelectionEpoch={seedSelectionEpoch}
                 playerRating={playerRating}
-                isProvisional={isProvisional}
+                isNextProvisional={isNextProvisional}
                 openingFamilies={openingFamilies ?? null}
                 isLoadingOpenings={isLoadingOpenings}
                 onStartPlay={onStartPlay}

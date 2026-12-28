@@ -62,7 +62,13 @@ from app.opportunity_retention import RetentionInvariantError
 from app.opponent_retention import check_deadline, initialize_deadline, insert_decision
 from app.row_locks import for_no_key_update
 from app.glicko import CHESSCOM_INITIAL_RATING, LICHESS_INITIAL_RATING
-from app.rating import DEFAULT_RATING, RESULT_SCORES
+from app.rating import (
+    DEFAULT_RATING,
+    MAX_OPPONENT_RATING,
+    MIN_OPPONENT_RATING,
+    RESULT_SCORES,
+)
+from app.rating_chain import rate_pending_imports
 from app.rating_scores import compute_rating_tracks, latest_rating_order, rating_score, scores_for_row
 from app.security import TokenPayload, get_current_user
 from app.session_activity import records_session_activity
@@ -73,6 +79,7 @@ from app.session_contracts import (
     utcnow,
 )
 from app.srs_math import (
+    as_utc,
     OPPORTUNITY_POWER,
     calculate_opportunity_overdue,
     calculate_urgency,
@@ -622,7 +629,12 @@ class PlayerColor(str, Enum):
 
 
 class GameStartRequest(BaseModel):
-    engine_elo: int = Field(..., description="Engine ELO rating")
+    engine_elo: int = Field(
+        ...,
+        ge=MIN_OPPONENT_RATING,
+        le=MAX_OPPONENT_RATING,
+        description="Engine ELO rating",
+    )
     player_color: PlayerColor = Field(
         PlayerColor.WHITE,
         description="Player color (white|black)",
@@ -658,6 +670,8 @@ class RatingChange(BaseModel):
 class RatingScore(BaseModel):
     rating: int
     is_provisional: bool
+    # Whether the player's NEXT rated game is provisional. Only on a current Elo.
+    next_is_provisional: bool | None = None
     rd: float | None = None
     volatility: float | None = None
 
@@ -985,6 +999,17 @@ def end_game(
             db.query(User.id).filter(User.id == user.user_id)
         ).one_or_none() is None:
             raise HTTPException(status_code=500, detail="User record not found")
+        # Imports whose import run never reached its rating step are rated first, so
+        # the change reported below is this game's alone. The savepoint keeps a failure
+        # from stopping this end: the imports then stay pending for a later rebuild, and
+        # this game continues from the stored head. Opening the savepoint flushes, so
+        # flush first: a failed write of the game itself is not an import failure.
+        db.flush()
+        try:
+            with db.begin_nested():
+                rate_pending_imports(db, user.user_id)
+        except Exception:
+            logger.exception("Rating pending imports failed for user %s", user.user_id)
         latest = (
             db.query(RatingHistory)
             .filter(RatingHistory.user_id == user.user_id)
@@ -1009,7 +1034,12 @@ def end_game(
             lichess_rating=lichess.rating if lichess else None,
             lichess_rd=lichess.rd if lichess else None,
             lichess_volatility=lichess.volatility if lichess else None,
-            recorded_at=session.ended_at,
+            # Never before the head: two ends at once, a skewed clock or an import can
+            # leave this game's own end earlier, and a rebuild by date would then swap
+            # them and change ratings already shown.
+            recorded_at=as_utc(session.ended_at)
+            if latest is None
+            else max(as_utc(session.ended_at), as_utc(latest.recorded_at)),
         )
         db.add(rating_row)
 

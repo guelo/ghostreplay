@@ -44,7 +44,8 @@ type StartPanelProps = {
 
   // For locally derived win/loss stakes.
   playerRating: number;
-  isProvisional: boolean;
+  // Whether the game about to start is rated as provisional.
+  isNextProvisional: boolean;
 
   // Drill data
   openingFamilies: Array<{ family_name: string; roots: OpeningRootItem[] }> | null;
@@ -69,7 +70,7 @@ const StartPanel = ({
   seedSelection,
   seedSelectionEpoch = 0,
   playerRating,
-  isProvisional,
+  isNextProvisional,
   openingFamilies,
   isLoadingOpenings,
   onStartPlay,
@@ -121,7 +122,7 @@ const StartPanel = ({
   }
 
   const botLabel = MAIA_BOT_NAMES[draftElo as keyof typeof MAIA_BOT_NAMES];
-  const { winDelta, lossDelta } = eloStakes(playerRating, draftElo, isProvisional);
+  const { winDelta, lossDelta } = eloStakes(playerRating, draftElo, isNextProvisional);
 
   return (
     <div className={`chess-start-panel${isDrillMode ? " chess-start-panel--drill" : ""}`}>

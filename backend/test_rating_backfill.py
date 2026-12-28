@@ -1,9 +1,29 @@
+import concurrent.futures
 from datetime import datetime, timedelta, timezone
 import uuid
 
-from app.models import GameSession, RatingHistory
+from sqlalchemy import text
+
+from app.models import GameSession, RatingHistory, User
 from app.rating import DEFAULT_RATING, compute_new_rating
-from scripts.backfill_glicko_ratings import backfill_glicko_ratings
+from app.rating_chain import pending_imports_query, rate_pending_imports, replay
+from app.row_locks import for_no_key_update
+from conftest import TestingSessionLocal, pg_required
+import scripts.backfill_glicko_ratings as backfill
+from scripts.backfill_glicko_ratings import backfill_glicko_ratings, dry_run
+from sql_capture import capture_statements
+from test_rating_chain import (
+    USER_ID,
+    add_import,
+    add_played,
+    add_row,
+    assert_is_replay,
+    day,
+    play_rated,
+    session_ids,
+    snapshot,
+)
+from test_rating_serialize import _await_waiter
 
 
 def _end_session(db_session, session_id: str, *, result: str, ended_at: datetime | None) -> None:
@@ -194,3 +214,158 @@ def test_backfill_ignores_uncontinued_drills_and_includes_converted(
     }
     assert converted in rows
     assert uncontinued not in rows
+
+
+def test_preserve_mode_leaves_a_pending_import_to_the_next_rated_end(
+    client, auth_headers, create_game_session, db_session
+):
+    first = play_rated(db_session, day(1), 1400)
+    second = play_rated(db_session, day(3), 1600, "resign")
+    imported = add_import(db_session, day(2), 1900, "win")
+    before = snapshot(db_session)
+
+    assert backfill_glicko_ratings(db_session) == (0, 2)
+    assert snapshot(db_session) == before
+    assert pending_imports_query(db_session, USER_ID).count() == 1
+
+    ending = create_game_session()
+    response = client.post(
+        "/api/game/end",
+        json={"session_id": ending, "result": "draw", "pgn": "1. e4 e5"},
+        headers=auth_headers(user_id=USER_ID),
+    )
+    assert response.status_code == 200
+    assert_is_replay(
+        db_session,
+        [first, imported, second, db_session.get(GameSession, uuid.UUID(ending))],
+        [(1400, "checkmate_win"), (1900, "win"), (1600, "resign"), (1500, "draw")],
+    )
+
+    # An import with a row is treated like any other row.
+    rated = snapshot(db_session)
+    assert backfill_glicko_ratings(db_session) == (0, 4)
+    assert snapshot(db_session) == rated
+
+
+def test_recompute_adds_missing_games_and_pending_imports(db_session):
+    first = play_rated(db_session, day(1), 1400)
+    missing = add_played(db_session, day(2), 1600, "resign")
+    # At the date of a rated game: it comes after that game.
+    tied = add_played(db_session, day(1), 1700, "draw", session_id=uuid.UUID(int=1))
+    imported = add_import(db_session, day(0), 1900, "win")
+    last = play_rated(db_session, day(4), 1300)
+
+    with TestingSessionLocal() as db:
+        db.autoflush = False  # As in app.db.SessionLocal.
+        assert backfill_glicko_ratings(db, recompute_elo=True) == (3, 2)
+    assert_is_replay(
+        db_session,
+        [imported, first, tied, missing, last],
+        [(1900, "win"), (1400, "checkmate_win"), (1700, "draw"), (1600, "resign"),
+         (1300, "checkmate_win")],
+    )
+    rows = snapshot(db_session)
+    assert backfill_glicko_ratings(db_session, recompute_elo=True) == (0, 5)
+    assert snapshot(db_session) == rows
+
+
+def test_each_user_is_locked_first_and_committed_alone(db_session):
+    users = (201, 202)
+    for user_id in users:
+        play_rated(db_session, day(1), user_id=user_id)
+        add_played(db_session, day(2), user_id=user_id)
+    for recompute_elo in (True, False):
+        with capture_statements() as log:
+            backfill_glicko_ratings(db_session, recompute_elo=recompute_elo)
+        # Without the listing of the users, which comes before the first lock.
+        events = log.events[1:]
+        commits = [i for i, (kind, _sql) in enumerate(events) if kind == "commit"]
+        assert len(commits) == len(users) and commits[-1] == len(events) - 1
+        for start in (0, commits[0] + 1):
+            assert "from users" in events[start][1]
+            assert "rating_history" in events[start + 1][1]
+
+
+def test_dry_run_reports_both_cases_and_writes_nothing(db_session):
+    # 301: a reset in the numbering, so the current Elo is wrong too.
+    games = [(1500, "checkmate_win"), (1500, "checkmate_win")]
+    states = replay(games)
+    reset = [add_played(db_session, day(i), *g, user_id=301) for i, g in enumerate(games)]
+    add_row(db_session, reset[0], states[0])
+    add_row(db_session, reset[1], states[0])
+    # 302: only an older row differs.
+    games = [(1500, "checkmate_win"), (1500, "resign"), (1500, "draw")]
+    states = replay(games)
+    older = [add_played(db_session, day(i), *g, user_id=302) for i, g in enumerate(games)]
+    add_row(db_session, older[0], states[0])
+    add_row(db_session, older[1], states[1], rating=states[1].rating + 5)
+    add_row(db_session, older[2], states[2])
+    # 303 and 304: correct as stored, with a game that is not rated yet.
+    play_rated(db_session, day(1), user_id=303)
+    add_played(db_session, day(0), user_id=303)
+    play_rated(db_session, day(1), user_id=304)
+    add_import(db_session, day(0), user_id=304)
+    # 305: values from before the limits.
+    odd = add_played(db_session, day(1), 1_000_000, user_id=305)
+    add_row(db_session, odd, replay([(4000, "checkmate_win")])[0], lichess_volatility=1514.0)
+
+    users = range(301, 306)
+    before = {user_id: snapshot(db_session, user_id) for user_id in users}
+    with capture_statements() as log:
+        report = dry_run(db_session)
+    assert all(kind == "sql" and sql.lstrip().startswith("select") for kind, sql in log.events)
+    assert {user_id: snapshot(db_session, user_id) for user_id in users} == before
+
+    assert report.users == 5
+    stored, added = report.existing_rows, report.with_unrated_games
+    assert (stored.current_elo, stored.any_row) == (1, 2)
+    assert (added.current_elo, added.any_row) == (3, 4)
+    assert (report.missing_played_games, report.missing_played_users) == (1, 1)
+    assert (report.pending_imports, report.pending_import_users) == (1, 1)
+    assert (report.glicko_outside_limits, report.engine_elo_outside_limits) == (1, 1)
+
+    backfill_glicko_ratings(db_session, recompute_elo=True)
+    heads = {user_id: (before[user_id][-1], snapshot(db_session, user_id)) for user_id in users}
+    # User 301 has two rows with number 1; the later one is the head.
+    heads[301] = (max(before[301], key=lambda row: row[2]), heads[301][1])
+    changes = [abs(rows[-1][3] - head[3]) for head, rows in heads.values()]
+    assert added.current_elo == sum(change > 0 for change in changes)
+    assert added.largest_elo_change == max(changes)
+    after = dry_run(db_session)
+    assert after.existing_rows == after.with_unrated_games == backfill.ChainChanges()
+
+
+def test_dry_run_command_writes_nothing(db_session, monkeypatch, capsys):
+    add_played(db_session, day(1))
+    monkeypatch.setattr(backfill, "SessionLocal", TestingSessionLocal)
+    assert backfill.main(["--dry-run", "--recompute-elo"]) == 0
+    assert "Rated played games without a row: 1 (users: 1)" in capsys.readouterr().out
+    assert session_ids(db_session) == []
+
+
+@pg_required
+def test_pg_script_waits_for_a_rebuild_in_progress(pg_session_factory):
+    user_id = 4949
+    with pg_session_factory() as db:
+        played_id = play_rated(db, day(10), 1400, user_id=user_id).id
+        imported_id = add_import(db, day(5), 1900, "win", user_id=user_id).id
+
+    def script():
+        with pg_session_factory() as db:
+            return backfill_glicko_ratings(db)
+
+    with pg_session_factory() as db, concurrent.futures.ThreadPoolExecutor(1) as pool:
+        for_no_key_update(db.query(User.id).filter(User.id == user_id)).one()
+        assert rate_pending_imports(db, user_id) is True
+        future = pool.submit(script)
+        waited = _await_waiter(db, db.execute(text("SELECT pg_backend_pid()")).scalar())
+        db.commit()
+        assert future.result(timeout=30) == (0, 2)
+    assert waited
+    with pg_session_factory() as db:
+        assert_is_replay(
+            db,
+            [db.get(GameSession, i) for i in (imported_id, played_id)],
+            [(1900, "win"), (1400, "checkmate_win")],
+            user_id,
+        )

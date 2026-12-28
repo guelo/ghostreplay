@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from app.glicko import (
     CHESSCOM_INITIAL_RATING,
     INITIAL_RD,
@@ -10,7 +12,21 @@ from app.glicko import (
     compute_lichess_glicko2,
 )
 from app.models import RatingHistory
-from app.rating import DEFAULT_RATING, compute_new_rating
+from app.rating import DEFAULT_RATING, PROVISIONAL_THRESHOLD, compute_new_rating
+
+
+@dataclass(frozen=True, slots=True)
+class RatingState:
+    """The rating columns of one ``rating_history`` row, under the same names."""
+
+    rating: int
+    is_provisional: bool
+    games_played: int
+    chesscom_rating: float | None
+    chesscom_rd: float | None
+    lichess_rating: float | None
+    lichess_rd: float | None
+    lichess_volatility: float | None
 
 
 def latest_rating_order(model=RatingHistory):
@@ -18,9 +34,11 @@ def latest_rating_order(model=RatingHistory):
 
     ``games_played`` first (g-rating-serial): the serialized games-played chain is
     strictly monotone because each rated end reads the head under the users-row
-    lock and inserts ``head + 1``. Ordering by it first makes the head immune to
-    application clock skew — a row with a higher ``games_played`` but an earlier
-    ``recorded_at`` still wins. ``recorded_at DESC, id DESC`` only break ties.
+    lock and inserts ``head + 1``. ``recorded_at DESC, id DESC`` only break ties.
+    A new row is never dated before the head, and a rebuild (app.rating_chain)
+    numbers the games in date order. So a higher ``games_played`` with an earlier
+    ``recorded_at`` exists only in rows written before g-import-rating (application
+    clock skew), and wins only until that user's next rebuild.
     This matches ``idx_rating_history_user_chain (user_id, games_played DESC,
     recorded_at DESC, id DESC)`` so a head read is an index-order LIMIT 1 with no
     Sort node. The chronological history time series keeps its own recorded_at ASC
@@ -42,14 +60,19 @@ def rating_score(rating: int, is_provisional: bool, rd: float | None = None, vol
 
 
 def scores_for_row(row: RatingHistory | None) -> dict:
+    # ``is_provisional`` says how the row's own game was rated. The stakes of the next
+    # game differ from it after exactly PROVISIONAL_THRESHOLD games.
     if row is None:
         return {
-            "elo": rating_score(DEFAULT_RATING, True),
+            "elo": {**rating_score(DEFAULT_RATING, True), "next_is_provisional": True},
             "chesscom": None,
             "lichess": None,
         }
     return {
-        "elo": rating_score(row.rating, row.is_provisional),
+        "elo": {
+            **rating_score(row.rating, row.is_provisional),
+            "next_is_provisional": row.games_played < PROVISIONAL_THRESHOLD,
+        },
         "chesscom": None
         if row.chesscom_rating is None
         else rating_score(round(row.chesscom_rating), row.is_provisional, row.chesscom_rd),
@@ -60,7 +83,7 @@ def scores_for_row(row: RatingHistory | None) -> dict:
 
 
 def compute_rating_tracks(
-    latest: RatingHistory | None,
+    latest: RatingHistory | RatingState | None,
     opponent_rating: int,
     result: str,
 ) -> tuple[int, bool, GlickoState | None, GlickoState | None]:

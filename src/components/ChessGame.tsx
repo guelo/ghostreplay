@@ -3193,7 +3193,9 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 seedSelection={drillSelection}
                 seedSelectionEpoch={drillSelectionEpoch}
                 playerRating={playerRating}
-                isProvisional={isProvisional}
+                isNextProvisional={
+                  ratingScores.elo.next_is_provisional ?? isProvisional
+                }
                 onStartPlay={handleStartPlay}
                 startError={startError}
                 showRevertWarning={showRevertWarning}

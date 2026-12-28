@@ -117,14 +117,14 @@ def _roots_for(root_fen: str) -> OpeningRoots:
     return OpeningRoots({root_fen: root}, {root_fen: frozenset([root_fen])})
 
 
-def _start_drill(client, auth_headers, *, user_id: int = 123):
+def _start_drill(client, auth_headers, *, user_id: int = 123, engine_elo: int = 1500):
     with patch("app.api.drills.get_opening_roots", return_value=_roots()):
         return client.post(
             "/api/drills/start",
             json={
                 "opening_key": ROOT_FEN,
                 "player_color": "black",
-                "engine_elo": 1500,
+                "engine_elo": engine_elo,
                 "strictness": "standard",
             },
             headers=auth_headers(user_id=user_id),
@@ -178,6 +178,14 @@ def test_drill_conversion_absent_from_openapi(client):
     schema = response.json()
     assert "/api/drills/{session_id}/continue" not in schema["paths"]
     assert "DrillContinueRequest" not in schema["components"]["schemas"]
+
+
+@pytest.mark.parametrize("engine_elo, status", [
+    (-1, 422), (0, 422), (1, 201), (4000, 201), (4001, 422), (1_000_000, 422),
+])
+def test_start_drill_limits_engine_elo(client, auth_headers, db_session, engine_elo, status):
+    assert _start_drill(client, auth_headers, engine_elo=engine_elo).status_code == status
+    assert db_session.query(GameSession).count() == (status == 201)
 
 
 def test_start_drill_persists_contract(client, auth_headers, db_session):

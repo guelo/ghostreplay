@@ -227,7 +227,7 @@ def get_rating_history(
     query = (
         db.query(RatingHistory)
         .filter(RatingHistory.user_id == user.user_id)
-        .order_by(RatingHistory.recorded_at.asc())
+        .order_by(RatingHistory.recorded_at.asc(), RatingHistory.games_played.asc())
     )
 
     if range != "all":

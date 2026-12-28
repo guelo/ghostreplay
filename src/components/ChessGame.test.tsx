@@ -7739,6 +7739,28 @@ describe("ChessGame remount persistence", () => {
     // But player rating should still be updated
     expect(useGameStore.getState().playerRating).toBe(1800);
   });
+
+  it("shows the stakes of the next game when the last provisional game is over", async () => {
+    // After exactly 20 rated games the latest one was provisional, the next is not.
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const elo = { rating: MAIA_ELO_BINS[0], is_provisional: true };
+    fetchCurrentRatingMock.mockResolvedValue({
+      current_rating: elo.rating,
+      is_provisional: true,
+      games_played: 20,
+      scores: {
+        elo: { ...elo, next_is_provisional: false },
+        chesscom: null,
+        lichess: null,
+      },
+    });
+
+    render(<ChessGame />);
+    fireEvent.click(screen.getByRole("button", { name: /new game/i }));
+
+    expect(await screen.findByText("Win +10")).toBeInTheDocument();
+    expect(screen.getByText("Loss -10")).toBeInTheDocument();
+  });
 });
 
 describe("ChessGame blunder board rewind", () => {

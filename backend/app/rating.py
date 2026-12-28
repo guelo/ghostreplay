@@ -6,6 +6,10 @@ DEFAULT_RATING = 1200
 PROVISIONAL_THRESHOLD = 20
 K_PROVISIONAL = 40
 K_STABLE = 20
+# Requests and imports outside these limits are refused or stored as unrated. The
+# calculations limit the opponent themselves too, because older sessions were never checked.
+MIN_OPPONENT_RATING = 1
+MAX_OPPONENT_RATING = 4000
 
 # Map game result strings to Elo score values
 RESULT_SCORES: dict[str, float] = {
@@ -13,7 +17,14 @@ RESULT_SCORES: dict[str, float] = {
     "checkmate_loss": 0.0,
     "resign": 0.0,
     "draw": 0.5,
+    # An imported game decided without mate or resignation (time, abandonment, ...).
+    "win": 1.0,
+    "loss": 0.0,
 }
+
+
+def limit_opponent_rating(rating: int) -> int:
+    return min(MAX_OPPONENT_RATING, max(MIN_OPPONENT_RATING, rating))
 
 
 def expected_score(player_rating: int, opponent_rating: int) -> float:
@@ -31,8 +42,8 @@ def compute_new_rating(
 
     Args:
         current_rating: Player's current rating.
-        opponent_rating: Opponent's engine_elo.
-        result: Game result string (checkmate_win, checkmate_loss, resign, draw).
+        opponent_rating: The bot's engine_elo, or an imported opponent's rating.
+        result: Game result string, one of RESULT_SCORES.
         games_played: Number of rated games played so far (before this game).
 
     Returns:
@@ -48,7 +59,7 @@ def compute_new_rating(
     is_provisional = games_played < PROVISIONAL_THRESHOLD
     k = K_PROVISIONAL if is_provisional else K_STABLE
 
-    e = expected_score(current_rating, opponent_rating)
+    e = expected_score(current_rating, limit_opponent_rating(opponent_rating))
     new_rating = round(current_rating + k * (score - e))
 
     return new_rating, is_provisional

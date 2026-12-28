@@ -22,7 +22,6 @@ from app.models import (
     Move,
     OpponentDecision,
     Position,
-    RatingHistory,
     SessionMove,
 )
 from app.opportunity_store import ensure_summary
@@ -282,7 +281,7 @@ def test_an_import_is_reviewed_by_its_owner_only(client, auth_headers, db_sessio
 
 
 @pytest.mark.parametrize("is_rated", [True, False])
-def test_imports_change_no_play_stats_or_rating(client, auth_headers, db_session, is_rated):
+def test_imports_change_the_rating_but_no_play_stats(client, auth_headers, db_session, is_rated):
     headers = auth_headers(user_id=USER_ID)
     played = _add_session(db_session, source="ghostreplay")
     db_session.flush()
@@ -311,12 +310,16 @@ def test_imports_change_no_play_stats_or_rating(client, auth_headers, db_session
     assert before["/api/stats/achievements"]["perfect_streak"]["personal_best"] > 0
 
     add_import(db_session, is_rated=is_rated)
+    # Rating reads never write: a pending import is not in the Elo yet.
     assert figures() == before
 
-    # The repair script reads engine_elo, which an import does not have.
     backfill_glicko_ratings(db_session, recompute_elo=True)
-    assert figures() == before
-    assert db_session.query(RatingHistory).count() == 1
+    after = figures()
+    if is_rated:  # An import with a rated opponent counts toward the Elo, and only there.
+        for path in ("/api/stats/rating-history", "/api/stats/current-rating"):
+            assert after.pop(path)["games_played"] == 2
+            del before[path]
+    assert after == before
 
 
 def _guarded_request(name, session_id, blunder_id):

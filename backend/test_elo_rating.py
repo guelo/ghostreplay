@@ -127,3 +127,11 @@ def test_large_rating_gap_loss():
     """Losing to a much lower-rated opponent gives a large drop."""
     new, _ = compute_new_rating(2000, 800, "checkmate_loss", games_played=0)
     assert 2000 - new > K_PROVISIONAL * 0.9
+
+
+@pytest.mark.parametrize("opponent, limit", [(-1_000_000, 1), (0, 1), (4001, 4000), (1_000_000, 4000)])
+def test_opponent_rating_is_limited(opponent, limit):
+    for result in RESULT_SCORES:
+        assert compute_new_rating(1500, opponent, result, 30) == compute_new_rating(
+            1500, limit, result, 30
+        )

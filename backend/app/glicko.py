@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
-from app.rating import RESULT_SCORES
+from app.rating import RESULT_SCORES, limit_opponent_rating
 
 CHESSCOM_INITIAL_RATING = 1200.0
 LICHESS_INITIAL_RATING = 1500.0
@@ -14,6 +14,12 @@ INITIAL_VOLATILITY = 0.06
 ENGINE_RD = 75.0
 MIN_RD = 30.0
 MAX_RD = 350.0
+# Without these a long, uneven history makes the Glicko-2 volatility and rating grow
+# without end, until the next game cannot be calculated. Both limits are needed.
+MIN_RATING = 0.0
+MAX_RATING = 4000.0
+MIN_VOLATILITY = 0.01
+MAX_VOLATILITY = 0.1
 GLICKO2_TAU = 0.5
 GLICKO2_SCALE = 173.7178
 
@@ -36,6 +42,17 @@ def _clamp_rd(rd: float) -> float:
     return min(MAX_RD, max(MIN_RD, rd))
 
 
+def limit_state(state: GlickoState) -> GlickoState:
+    """The nearest state that the next game can always be calculated from."""
+    return GlickoState(
+        rating=min(MAX_RATING, max(MIN_RATING, state.rating)),
+        rd=_clamp_rd(state.rd),
+        volatility=None
+        if state.volatility is None
+        else min(MAX_VOLATILITY, max(MIN_VOLATILITY, state.volatility)),
+    )
+
+
 def compute_chesscom_glicko(
     current: GlickoState,
     opponent_rating: int,
@@ -46,7 +63,9 @@ def compute_chesscom_glicko(
     """Compute one-game Glicko-1 update using a Chess.com-style starting state."""
     q = math.log(10.0) / 400.0
     score = _score(result)
-    rd = _clamp_rd(current.rd)
+    current = limit_state(current)
+    opponent_rating = limit_opponent_rating(opponent_rating)
+    rd = current.rd
     opponent_rd = _clamp_rd(opponent_rd)
 
     g = 1.0 / math.sqrt(1.0 + (3.0 * q * q * opponent_rd * opponent_rd) / (math.pi * math.pi))
@@ -55,7 +74,7 @@ def compute_chesscom_glicko(
     new_rating = current.rating + (q / ((1.0 / (rd * rd)) + (1.0 / d_squared))) * g * (score - expected)
     new_rd = math.sqrt(1.0 / ((1.0 / (rd * rd)) + (1.0 / d_squared)))
 
-    return GlickoState(rating=new_rating, rd=_clamp_rd(new_rd))
+    return limit_state(GlickoState(rating=new_rating, rd=new_rd))
 
 
 def _glicko2_g(phi: float) -> float:
@@ -76,8 +95,10 @@ def compute_lichess_glicko2(
 ) -> GlickoState:
     """Compute one-game Glicko-2 update using a Lichess-style starting state."""
     score = _score(result)
+    current = limit_state(current)
+    opponent_rating = limit_opponent_rating(opponent_rating)
     rating = current.rating
-    rd = _clamp_rd(current.rd)
+    rd = current.rd
     volatility = current.volatility if current.volatility is not None else INITIAL_VOLATILITY
 
     mu = (rating - LICHESS_INITIAL_RATING) / GLICKO2_SCALE
@@ -127,8 +148,8 @@ def compute_lichess_glicko2(
     new_phi = 1.0 / math.sqrt((1.0 / (phi_star * phi_star)) + (1.0 / v))
     new_mu = mu + new_phi * new_phi * g * (score - expected)
 
-    return GlickoState(
+    return limit_state(GlickoState(
         rating=LICHESS_INITIAL_RATING + GLICKO2_SCALE * new_mu,
-        rd=_clamp_rd(GLICKO2_SCALE * new_phi),
+        rd=GLICKO2_SCALE * new_phi,
         volatility=new_volatility,
-    )
+    ))

@@ -1194,7 +1194,10 @@ export interface RatingScore {
   rating: number
   rd?: number
   volatility?: number
+  /** How the player's latest rated game was rated. */
   is_provisional: boolean
+  /** How the next one will be. Only on a current Elo; absent from an older backend. */
+  next_is_provisional?: boolean | null
 }
 
 export type RatingScores = {

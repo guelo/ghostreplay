@@ -358,6 +358,9 @@ REQUIRED_PG_GATE_TESTS = frozenset({
     # rated game-end users-row lock + games_played-first durable head (g-rating-serial)
     "test_rating_serialize.py::test_concurrent_double_end_one_session_loser_gets_400",
     "test_rating_serialize.py::test_cursor_writer_completes_while_end_paused_in_rating",
+    "test_rating_backfill.py::test_pg_script_waits_for_a_rebuild_in_progress",
+    "test_rating_serialize.py::test_pg_failed_rebuild_statement_never_stops_a_rated_end",
+    "test_rating_serialize.py::test_pg_rebuild_and_rated_end_leave_one_chain",
     "test_rating_serialize.py::test_same_user_distinct_session_ends_chain_cleanly",
     "test_rating_serialize.py::test_users_lock_prevents_lost_games_played_update",
     # session /moves shared-graph advisory serialization (g-graph-lock)

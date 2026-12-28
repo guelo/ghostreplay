@@ -23,20 +23,24 @@ from __future__ import annotations
 
 import concurrent.futures
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+import pytest
 from sqlalchemy import text
 from sqlalchemy.dialects import postgresql
 
 import app.api.game as game_api
+import app.rating_chain as rating_chain
 from app.models import GameSession, RatingHistory, User
 from app.opening_cache import bump_evidence_seq, current_evidence_seq
 from app.rating_scores import latest_rating_order
 from app.row_locks import for_no_key_update
 from conftest import await_pg_lock, pg_required
 from sql_capture import capture_statements, cursor_last_before_commit
+from test_rating_chain import add_import, assert_is_replay, day, play_rated, snapshot
 
 
 def _count_users_selects(statements: list[str]) -> int:
@@ -180,6 +184,32 @@ def test_rating_and_terminal_writes_flush_before_cursor_which_is_last(client, au
 
     db_session.expire_all()
     assert current_evidence_seq(db_session, user_id, "white") == seq_before + 1
+
+
+def test_pending_import_keeps_the_lock_and_bump_order(client, auth_headers, db_session):
+    """Rating a pending import adds no second users lock, reads nothing from the chain
+    before the lock, and leaves the cursor bump last."""
+    user_id = 4107
+    headers = auth_headers(user_id=user_id)
+    play_rated(db_session, day(10), user_id=user_id)
+    add_import(db_session, day(5), user_id=user_id)
+    session_id = _start(client, auth_headers, user_id)
+
+    with patch("app.opening_score_scheduler.request_recompute"), \
+         capture_statements() as log:
+        resp = client.post(
+            "/api/game/end",
+            json={"session_id": session_id, "result": "checkmate_win", "pgn": "1. e4 e5", "is_rated": True},
+            headers=headers,
+        )
+
+    assert resp.status_code == 200, resp.text
+    assert _count_users_selects(log.statements()) == 1
+    pre, cursor_idx = cursor_last_before_commit(log)
+    lock_idx = next(i for i, s in enumerate(pre) if "from users" in s)
+    chain = [i for i, s in enumerate(pre) if "rating_history" in s]
+    assert lock_idx < min(chain) and max(chain) < cursor_idx
+    assert len(snapshot(db_session, user_id)) == 3
 
 
 def test_clock_skew_durable_head_is_games_played_first(client, auth_headers, db_session):
@@ -600,3 +630,89 @@ def test_cursor_writer_completes_while_end_paused_in_rating(
     finally:
         verify.close()
     assert seq == 2  # external bump + the game end's own bump-last
+
+
+def _await_waiter(db, holder_pid: int) -> bool:
+    """Whether some other backend comes to wait for a lock that ``holder_pid`` holds."""
+    deadline = time.monotonic() + _HANDSHAKE_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        # Not pg_stat_activity: it keeps its first answer until the transaction ends.
+        waiting = db.execute(
+            text(
+                "SELECT count(*) FROM pg_locks "
+                "WHERE NOT granted AND :pid = ANY(pg_blocking_pids(pid))"
+            ),
+            {"pid": holder_pid},
+        ).scalar()
+        if waiting:
+            return True
+        threading.Event().wait(0.01)
+    return False
+
+
+@pytest.fixture
+def pg_import_case(pg_client, pg_session_factory, auth_headers):
+    """A played game, an older import that is not rated yet, and a game to end."""
+    user_id = 4848
+    with pg_session_factory() as db:
+        played_id = play_rated(db, day(10), 1400, user_id=user_id).id
+        imported_id = add_import(db, day(5), 1900, "win", user_id=user_id).id
+    session_id = _pg_start(pg_client, auth_headers, user_id)
+
+    def end():
+        return pg_client.post(
+            "/api/game/end",
+            json={"session_id": session_id, "result": "draw", "pgn": "1. e4 e5", "is_rated": True},
+            headers=auth_headers(user_id=user_id),
+        )
+
+    return user_id, played_id, imported_id, uuid.UUID(session_id), end
+
+
+@pg_required
+def test_pg_rebuild_and_rated_end_leave_one_chain(pg_session_factory, pg_import_case):
+    """An import run rates its games while a rated game ends: the end waits for the
+    users lock, then continues from the rebuilt head."""
+    user_id, played_id, imported_id, session_id, end = pg_import_case
+    with pg_session_factory() as db, concurrent.futures.ThreadPoolExecutor(1) as pool:
+        for_no_key_update(db.query(User.id).filter(User.id == user_id)).one()
+        assert rating_chain.rate_pending_imports(db, user_id) is True
+        future = pool.submit(end)
+        waited = _await_waiter(db, db.execute(text("SELECT pg_backend_pid()")).scalar())
+        db.commit()
+        response = future.result(timeout=_HANDSHAKE_TIMEOUT_SECONDS)
+    assert waited
+    assert response.status_code == 200, response.text
+    with pg_session_factory() as db:
+        assert_is_replay(
+            db,
+            [db.get(GameSession, i) for i in (imported_id, played_id, session_id)],
+            [(1900, "win"), (1400, "checkmate_win"), (1500, "draw")],
+            user_id,
+        )
+
+
+@pg_required
+def test_pg_failed_rebuild_statement_never_stops_a_rated_end(
+    pg_session_factory, pg_import_case, monkeypatch
+):
+    """A failed statement aborts a PostgreSQL transaction. The savepoint keeps the rest
+    of the end usable, and nothing of the partial rebuild is saved."""
+    user_id, played_id, _imported_id, session_id, end = pg_import_case
+    rebuild = rating_chain.rebuild_rating_chain
+
+    def broken(db, user_id, **kwargs):
+        rebuild(db, user_id, **kwargs)
+        db.execute(text("SELECT * FROM no_such_table"))
+
+    monkeypatch.setattr(rating_chain, "rebuild_rating_chain", broken)
+    response = end()
+    assert response.status_code == 200, response.text
+    with pg_session_factory() as db:
+        assert_is_replay(
+            db,
+            [db.get(GameSession, i) for i in (played_id, session_id)],
+            [(1400, "checkmate_win"), (1500, "draw")],
+            user_id,
+        )
+        assert rating_chain.pending_imports_query(db, user_id).count() == 1

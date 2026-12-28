@@ -103,7 +103,7 @@ const makeProps = () => {
     seedColor: "white" as const,
     seedSelection: null,
     playerRating: 1200,
-    isProvisional: false,
+    isNextProvisional: false,
     onStartPlay,
     onStartDrill,
     startError: null,

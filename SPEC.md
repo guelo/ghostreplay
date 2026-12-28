@@ -436,6 +436,11 @@ filter the list by source. A rated terminal outcome also
 persists an Elo result and returns its change for the post-game experience;
 unrated and abandoned games have no rating result.
 
+An imported game against a rated opponent counts toward the Elo at the date it was
+played, so rating one [recalculates the player's history](backend/app/rating_chain.py)
+in date order. An import without a rating row is picked up when the player's next
+rated game ends; reading a rating never changes it. Play statistics leave imports out.
+
 When a regular game ends, the play surface itself summarizes the outcome before
 the player leaves it: the banner gathers that rating change, the session
 accuracy once it resolves, and one line per opening whose score moved, above the

@@ -12,6 +12,8 @@ import random
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+import pytest
+
 from conftest import TestingSessionLocal
 
 import app.opening_cache as oc
@@ -143,7 +145,7 @@ def test_start_game_with_player_color_black(client, auth_headers, db_session):
 
 
 def test_start_game_low_elo(client, auth_headers):
-    """Test that low ELO values are accepted (no validation)."""
+    """A level below the bots' own is accepted: the limits are not the bot ladder."""
     response = client.post(
         "/api/game/start",
         json={"engine_elo": 400},
@@ -156,7 +158,7 @@ def test_start_game_low_elo(client, auth_headers):
 
 
 def test_start_game_high_elo(client, auth_headers):
-    """Test that high ELO values are accepted (no validation)."""
+    """A level above the bots' own is accepted: the limits are not the bot ladder."""
     response = client.post(
         "/api/game/start",
         json={"engine_elo": 3000},
@@ -166,6 +168,17 @@ def test_start_game_high_elo(client, auth_headers):
     assert response.status_code == 201
     data = response.json()
     assert data["engine_elo"] == 3000
+
+
+@pytest.mark.parametrize("engine_elo, status", [
+    (-1, 422), (0, 422), (1, 201), (4000, 201), (4001, 422), (1_000_000, 422),
+])
+def test_start_game_limits_engine_elo(client, auth_headers, db_session, engine_elo, status):
+    response = client.post(
+        "/api/game/start", json={"engine_elo": engine_elo}, headers=auth_headers()
+    )
+    assert response.status_code == status
+    assert db_session.query(GameSession).count() == (status == 201)
 
 
 def test_start_game_missing_auth(client):

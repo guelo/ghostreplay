@@ -82,7 +82,7 @@ const baseProps = () => ({
   seedColor: "white" as const,
   seedSelection: null as DrillSelection | null,
   playerRating: 1200,
-  isProvisional: false,
+  isNextProvisional: false,
   openingFamilies: [{ family_name: "Sicilian", roots: [registered] }],
   isLoadingOpenings: false,
   onStartPlay: vi.fn(),
