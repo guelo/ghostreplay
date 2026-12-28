@@ -1,6 +1,6 @@
 # Render Migration Runbook
 
-This runbook moves the Ghost Replay backend and Postgres database from Railway to Render.
+This runbook moves the Chess Ghosts backend and Postgres database from Railway to Render.
 
 ## Render Resources
 
@@ -40,7 +40,9 @@ Schedule a brief downtime window so no writes are missed.
 
 4. In Render, trigger a fresh deploy of `ghostreplay-api` so Alembic verifies the restored schema is at head.
 5. Smoke-test auth, game start/end, history, openings, drills, and `/health` against the Render URL.
-6. Update the frontend deployment's `VITE_API_URL` to the Render backend URL, then redeploy the frontend.
+6. Point the frontend at Render, then redeploy it:
+   - In `vercel.json`, change the `/api/:match*` rewrite's `destination` from the Railway host to the Render backend URL. This is what moves production: `chessghosts.com` and `*.vercel.app` always use the same-origin `/api` path and ignore an absolute `VITE_API_URL`.
+   - Update the deployment's `VITE_API_URL` to the same URL. It applies only on other hosts.
 7. If you use a custom backend domain, move DNS from Railway to the Render web service after the smoke tests pass.
 
 For large databases, use directory format for the backup if you want parallel dump/restore:

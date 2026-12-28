@@ -1,1 +1,1 @@
-"""Ghost Replay backend application package."""
+"""Chess Ghosts backend application package."""

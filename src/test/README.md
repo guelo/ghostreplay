@@ -1,6 +1,6 @@
 # Testing Setup
 
-This directory contains test utilities and setup for the Ghost Replay application.
+This directory contains test utilities and setup for the Chess Ghosts application.
 
 ## Overview
 

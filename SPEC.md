@@ -1,4 +1,4 @@
-# Ghost Replay
+# Chess Ghosts
 
 > **Scope of this guide.** `SPEC.md` is the project overview: stable product
 > capabilities, system boundaries, and paths to authoritative detail. Exact
@@ -24,7 +24,7 @@
 
 ## Purpose and core training loop
 
-Ghost Replay is a chess-training application that turns a player’s earlier
+Chess Ghosts is a chess-training application that turns a player’s earlier
 mistakes into future decision points. Rather than only presenting a completed
 analysis, it can guide a future opponent move sequence toward a position that
 the same player needs to practice.
@@ -37,6 +37,11 @@ the same player needs to practice.
    reachable.
 5. **Review.** The repeated decision receives a binary pass/fail result, which
    updates the target’s review history and future priority.
+
+The product was previously called Ghost Replay, which is now only the name of
+the feature that replays past mistakes. Identifiers keep the old name: `ghostreplay`
+for the repository, services, environment variables, and some browser storage
+keys, and `ghost_replay` for the sign-in storage keys.
 
 ## Feature map and user journeys
 

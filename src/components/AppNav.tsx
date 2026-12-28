@@ -185,12 +185,12 @@ function AppNav({ showLogo = false }: AppNavProps) {
             <img
               className="nav-bar__logo"
               src="/branding/ghost-logo-option-4-scholar.svg"
-              alt="Ghost Replay logo"
+              alt="Chess Ghosts logo"
             />
-            <span>Ghost Replay</span>
+            <span>Chess Ghosts</span>
           </>
         ) : (
-          "Ghost Replay"
+          "Chess Ghosts"
         )}
       </Link>
       <button
@@ -227,7 +227,7 @@ function AppNav({ showLogo = false }: AppNavProps) {
             aria-label="Navigation menu"
           >
             <div className="nav-drawer__header">
-              <span className="nav-drawer__title">Ghost Replay</span>
+              <span className="nav-drawer__title">Chess Ghosts</span>
               <button
                 ref={drawerCloseButtonRef}
                 className="nav-drawer__close"

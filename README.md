@@ -1,6 +1,6 @@
-# Ghost Replay Client
+# Chess Ghosts Client
 
-This repository contains the Ghost Replay web client. It is a React + Vite (TypeScript) workspace that future tasks will build upon for the Milestone 1 experience described in `SPEC.md`.
+This repository contains the Chess Ghosts web client. It is a React + Vite (TypeScript) workspace that future tasks will build upon for the Milestone 1 experience described in `SPEC.md`.
 
 The app now separates a landing experience (`/`) from the playable game page (`/game`).
 

@@ -1,6 +1,6 @@
 # Ghost Mascot Logo Options
 
-These SVGs are intended as mascot/logo candidates for Ghost Replay.
+These SVGs are intended as mascot/logo candidates for Chess Ghosts.
 
 - `ghost-logo-option-1-buddy.svg`: round-eyed, extra cute baseline mascot.
 - `ghost-logo-option-2-smart.svg`: round glasses, "smart + playful" direction.

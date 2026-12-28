@@ -1,5 +1,5 @@
 /**
- * API client for Ghost Replay backend
+ * API client for the Chess Ghosts backend
  */
 import { captureEvent } from '../analytics/posthog'
 import {
@@ -11,8 +11,12 @@ import {
 const isLocalHostname = (hostname: string): boolean =>
   hostname === 'localhost' || hostname === '127.0.0.1'
 
-const isVercelHostname = (hostname: string): boolean =>
-  hostname === 'vercel.app' || hostname.endsWith('.vercel.app')
+/** Hosts Vercel serves, where the `/api` rewrite in vercel.json is available. */
+const isVercelServedHostname = (hostname: string): boolean =>
+  hostname === 'chessghosts.com' ||
+  hostname === 'www.chessghosts.com' ||
+  hostname === 'vercel.app' ||
+  hostname.endsWith('.vercel.app')
 
 export const resolveApiBaseUrl = (
   configuredUrl?: string,
@@ -32,7 +36,7 @@ export const resolveApiBaseUrl = (
   }
 
   if (configuredUrl) {
-    if (isVercelHostname(currentLocation.hostname)) {
+    if (isVercelServedHostname(currentLocation.hostname)) {
       try {
         const parsed = new URL(configuredUrl, currentLocation.origin)
         if (parsed.origin !== currentLocation.origin) {

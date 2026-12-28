@@ -372,7 +372,7 @@ export const buildIndex = (): void => {
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Ghost Replay — Screenshot Gallery</title>
+<title>Chess Ghosts — Screenshot Gallery</title>
 <style>
   :root { color-scheme: dark; }
   body { margin: 0; font-family: system-ui, sans-serif; background: #14161a; color: #e8eaed; }
@@ -390,7 +390,7 @@ export const buildIndex = (): void => {
 </head>
 <body>
 <header>
-  <h1>Ghost Replay — Screenshot Gallery</h1>
+  <h1>Chess Ghosts — Screenshot Gallery</h1>
   <div class="meta">${shots.length} screenshots · generated ${new Date().toISOString()}</div>
 </header>
 ${sections.join("")}

@@ -1,6 +1,6 @@
 # Weekly cohort scorecard
 
-`cohort_scorecard.py` prints who tried Ghost Replay, who got as far as reviewing
+`cohort_scorecard.py` prints who tried Chess Ghosts, who got as far as reviewing
 one of their own mistakes, and who came back. It is the repeatable read for the
 weekly review in `g-2th2` (section 8). It only reads, in one read-only
 transaction, and prints counts: no usernames, IDs or games.

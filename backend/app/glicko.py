@@ -1,4 +1,4 @@
-"""Deterministic Glicko rating calculations for Ghost Replay."""
+"""Deterministic Glicko rating calculations for Chess Ghosts."""
 
 from __future__ import annotations
 

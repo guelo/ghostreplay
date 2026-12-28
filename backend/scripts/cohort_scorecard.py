@@ -1,4 +1,4 @@
-"""Weekly cohort scorecard: who tried Ghost Replay, who reviewed a mistake, who came back.
+"""Weekly cohort scorecard: who tried Chess Ghosts, who reviewed a mistake, who came back.
 
 Read-only. Prints plain text with aggregate counts only, no names or IDs.
 Definitions and the production command are in COHORT_SCORECARD.md.
@@ -304,7 +304,7 @@ def _group_table(
 def render(card: Scorecard) -> str:
     people = card.people
     lines = [
-        "GHOST REPLAY COHORT SCORECARD",
+        "CHESS GHOSTS COHORT SCORECARD",
         f"As of {card.as_of.astimezone(card.timezone):%Y-%m-%d %H:%M}. "
         f"Days are calendar days in {card.timezone.key}.",
         "",

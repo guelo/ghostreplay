@@ -1,6 +1,6 @@
 # Migration-Bearing Deployment Rollback Runbook
 
-This runbook defines the production rollback policy for Ghost Replay releases
+This runbook defines the production rollback policy for Chess Ghosts releases
 that advance the Alembic migration head.
 
 ## Non-negotiable rule
@@ -10,7 +10,7 @@ Use a new forward-revert deployment that retains the complete migration
 history.
 
 Railway's image rollback restores application artifacts and service settings;
-it does not downgrade PostgreSQL. The Ghost Replay start command runs
+it does not downgrade PostgreSQL. The Chess Ghosts start command runs
 `alembic upgrade head` before Uvicorn. If the database is stamped at a
 revision missing from the selected image, Alembic exits before the health
 endpoint binds.

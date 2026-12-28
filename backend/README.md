@@ -1,6 +1,6 @@
-# Ghost Replay Backend
+# Chess Ghosts Backend
 
-This directory contains the FastAPI backend skeleton for Ghost Replay.
+This directory contains the FastAPI backend skeleton for Chess Ghosts.
 
 ## Getting started
 

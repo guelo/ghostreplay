@@ -2,7 +2,7 @@
   "name": "ghostreplay",
   "private": true,
   "version": "0.1.0",
-  "description": "Ghost Replay training client built with React and Vite",
+  "description": "Chess Ghosts training client built with React and Vite",
   "type": "module",
   "scripts": {
     "dev": "vite --host ",

@@ -179,9 +179,9 @@ shape of the ratio, not as a target.
 ## Verifying the tags survive the proxy
 
 Prod browsers reach the API through Vercel's `/api/:match*` rewrite (see
-`resolveApiBaseUrl` — a `.vercel.app` host always forces the same-origin `/api`
-base), so `DNT` must survive that hop for the denominator to be correct. If the
-proxy stripped it, every request would look ungated and the
+`resolveApiBaseUrl` — `chessghosts.com` and `.vercel.app` hosts always force the
+same-origin `/api` base), so `DNT` must survive that hop for the denominator to
+be correct. If the proxy stripped it, every request would look ungated and the
 canary would over-fire.
 
 **Verified 2026-07-28: the rewrite forwards DNT intact.** Matched DNT and

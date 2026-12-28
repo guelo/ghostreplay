@@ -6,7 +6,7 @@ global store.
 
 ## Current model
 
-Ghost Replay uses React state, contexts, and narrow Zustand stores together:
+Chess Ghosts uses React state, contexts, and narrow Zustand stores together:
 
 | State or owner | Current authority | Lifetime and boundary |
 | --- | --- | --- |

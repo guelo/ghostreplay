@@ -1,4 +1,4 @@
-# Ghost Replay Project Memory
+# Chess Ghosts Project Memory
 
 ## Multi-Agent Workspace Rules
 - NEVER stash, reset, checkout, or revert files you didn't edit

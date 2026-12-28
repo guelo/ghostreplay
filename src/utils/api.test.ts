@@ -76,13 +76,25 @@ describe('resolveApiBaseUrl', () => {
     ).toBe('/api')
   })
 
-  it('rewrites absolute cross-origin config to same-origin api path on Vercel', () => {
+  it.each(['ghostreplay.vercel.app', 'chessghosts.com', 'www.chessghosts.com'])(
+    'rewrites absolute cross-origin config to same-origin api path on %s',
+    (hostname) => {
+      expect(
+        resolveApiBaseUrl('https://ghostreplay-production.up.railway.app', {
+          hostname,
+          origin: `https://${hostname}`,
+        }),
+      ).toBe('/api')
+    },
+  )
+
+  it('keeps absolute config on hosts without the Vercel rewrite', () => {
     expect(
-      resolveApiBaseUrl('https://ghostreplay-production.up.railway.app', {
-        hostname: 'ghostreplay.vercel.app',
-        origin: 'https://ghostreplay.vercel.app',
+      resolveApiBaseUrl('https://api.example.com', {
+        hostname: 'notchessghosts.com',
+        origin: 'https://notchessghosts.com',
       }),
-    ).toBe('/api')
+    ).toBe('https://api.example.com')
   })
 
   it('keeps explicit same-origin-relative config intact', () => {

@@ -233,7 +233,7 @@ function App() {
               <span className="home-hero__accent">past you.</span>
             </h1>
             <p className="home-hero__lede">
-              Ghost Replay turns your own games into training: it haunts you with
+              Chess Ghosts turns your own games into training: it haunts you with
               the blunders you keep making, and drills the openings you want to
               own — until both become second nature.
             </p>

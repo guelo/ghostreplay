@@ -1,4 +1,4 @@
-"""Elo rating calculation for Ghost Replay."""
+"""Elo rating calculation for Chess Ghosts."""
 
 from __future__ import annotations
 

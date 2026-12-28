@@ -1,6 +1,6 @@
 # Analysis evidence contract
 
-This document records the cross-cutting rules that let Ghost Replay reuse chess
+This document records the cross-cutting rules that let Chess Ghosts reuse chess
 analysis without presenting a weak, malformed, or wrongly scoped result as
 canonical. It is an architecture contract, not a schema or HTTP reference:
 the current model, routes, policies, and tests named below are authoritative
