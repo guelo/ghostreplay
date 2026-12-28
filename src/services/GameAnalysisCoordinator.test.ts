@@ -1675,7 +1675,7 @@ describe('GameAnalysisCoordinator', () => {
       await vi.advanceTimersByTimeAsync(0)
 
       await expect(grade).resolves.toEqual({
-        grade: 'pass', bestMove: 'c2c4', source: 'position', lossCp: null,
+        grade: 'pass', bestMove: 'c2c4', source: 'position', lossCp: null, evals: null,
       })
       // Pure side channel: no published result, no resolved outcome, worker not
       // cancelled, uploads never dirtied (analysisMap stays empty).
@@ -1701,7 +1701,7 @@ describe('GameAnalysisCoordinator', () => {
       await vi.advanceTimersByTimeAsync(0)
 
       await expect(grade).resolves.toEqual({
-        grade: 'fail', bestMove: 'c2c4', source: 'position', lossCp: null,
+        grade: 'fail', bestMove: 'c2c4', source: 'position', lossCp: null, evals: null,
       })
     })
 
@@ -1716,7 +1716,7 @@ describe('GameAnalysisCoordinator', () => {
       await vi.advanceTimersByTimeAsync(0)
 
       await expect(grade).resolves.toEqual({
-        grade: 'pass', bestMove: 'g1f3', source: 'worker', lossCp: 0,
+        grade: 'pass', bestMove: 'g1f3', source: 'worker', lossCp: 0, evals: { playedCp: 0, bestCp: 0 },
       })
     })
 
@@ -1740,7 +1740,7 @@ describe('GameAnalysisCoordinator', () => {
 
       // loss 30 > strictness 20 -> fail, from the position channel, no worker msg.
       await expect(grade).resolves.toEqual({
-        grade: 'fail', bestMove: 'd2d4', source: 'position', lossCp: 30,
+        grade: 'fail', bestMove: 'd2d4', source: 'position', lossCp: 30, evals: { playedCp: 20, bestCp: 50 },
       })
       expect(coordinator.store.getState().analysisMap.size).toBe(0)
     })
@@ -1763,7 +1763,7 @@ describe('GameAnalysisCoordinator', () => {
 
       // Worker delta 10 <= strictness 20 -> pass, from the worker channel.
       await expect(grade).resolves.toEqual({
-        grade: 'pass', bestMove: 'e2e4', source: 'worker', lossCp: 10,
+        grade: 'pass', bestMove: 'e2e4', source: 'worker', lossCp: 10, evals: { playedCp: 0, bestCp: 0 },
       })
     })
 
@@ -1787,7 +1787,7 @@ describe('GameAnalysisCoordinator', () => {
       expect(coordinator.store.getState().analysisMap.get(0)?.delta).toBe(200)
 
       const grade = await coordinator.waitForDrillGrade(0, 'e2e4', 20)
-      expect(grade).toEqual({ grade: 'fail', bestMove: 'd2d4', source: 'position', lossCp: 30 })
+      expect(grade).toEqual({ grade: 'fail', bestMove: 'd2d4', source: 'position', lossCp: 30, evals: { playedCp: -150, bestCp: -120 } })
     })
 
     it('fast settlement worker source: grades from analysisMap when truth settled null', async () => {
@@ -1802,7 +1802,7 @@ describe('GameAnalysisCoordinator', () => {
       // Called AFTER settlement; truth record is null -> worker fallback reads the
       // settled analysisMap result, never rejecting "not pending".
       const grade = await coordinator.waitForDrillGrade(0, 'e2e4', 20)
-      expect(grade).toEqual({ grade: 'fail', bestMove: 'd2d4', source: 'worker', lossCp: 80 })
+      expect(grade).toEqual({ grade: 'fail', bestMove: 'd2d4', source: 'worker', lossCp: 80, evals: { playedCp: 0, bestCp: 0 } })
     })
 
     it('full-trust hit publishes the snapshot delta while drill grades from the backend loss', async () => {
@@ -1829,7 +1829,56 @@ describe('GameAnalysisCoordinator', () => {
       expect(published?.bestMove).toBe('d2d4')      // honest position best, never `?? move`
       await expect(grade).resolves.toEqual({
         grade: 'fail', bestMove: 'd2d4', source: 'position', lossCp: 30, // graded from 30, not 200
+        evals: { playedCp: -150, bestCp: -120 }, // the graded pair, not best_eval 50
       })
+    })
+
+    it.each([
+      ['White', 0, 'white', 30, 50],
+      ['Black', 1, 'black', 30, -10],
+      // The graded loss is capped at 1000; the evals must not be.
+      ['a loss over the cap', 0, 'white', 1500, 1520],
+    ] as const)('rebuilds the best eval from the raw cache loss for %s', async (
+      _name, moveIndex, color, loss, bestCp,
+    ) => {
+      lookupAnalysisCacheMock.mockResolvedValueOnce(new Map([
+        ['fen-0::e2e4', {
+          drill_best_move_uci: 'd2d4', best_move_uci: 'd2d4',
+          best_eval: 777, played_eval: 20, position_eval_loss_cp: loss,
+        }],
+      ]))
+      coordinator.startSession('s')
+      coordinator.analyzeMove('fen-0', 'e2e4', color, moveIndex, 20)
+      const grade = coordinator.waitForDrillGrade(moveIndex, 'e2e4', 20)
+      await vi.advanceTimersByTimeAsync(200)
+
+      expect((await grade).evals).toEqual({ playedCp: 20, bestCp })
+    })
+
+    it('shows worker evals from White\'s side when Black missed', async () => {
+      coordinator.startSession('s')
+      const requestId = coordinator.analyzeMove('fen-0', 'e7e5', 'black', 1, 20)
+      const grade = coordinator.waitForDrillGrade(1, 'e7e5', 20)
+      await vi.advanceTimersByTimeAsync(200)
+      sendWorker(requestId, {
+        move: 'e7e5', bestMove: 'c7c5', bestEval: -20, playedEval: -90, delta: 70,
+      })
+
+      await expect(grade).resolves.toMatchObject({
+        grade: 'fail', evals: { playedCp: 90, bestCp: 20 },
+      })
+    })
+
+    it('gives no evals when the worker scored the missed move above the best one', async () => {
+      coordinator.startSession('s')
+      const requestId = coordinator.analyzeMove('fen-0', 'g1f3', 'white', 0, 20)
+      const grade = coordinator.waitForDrillGrade(0, 'g1f3', 0)
+      await vi.advanceTimersByTimeAsync(200)
+      sendWorker(requestId, {
+        move: 'g1f3', bestMove: 'c2c4', bestEval: 20, playedEval: 25, delta: -5,
+      })
+
+      await expect(grade).resolves.toMatchObject({ grade: 'fail', evals: null })
     })
 
     it('re-analyzing the same index rejects the awaiting drill-truth waiter', async () => {
@@ -3545,7 +3594,7 @@ describe('GameAnalysisCoordinator', () => {
       vi.advanceTimersByTime(200)
       await vi.advanceTimersByTimeAsync(0)
       await expect(grade).resolves.toEqual({
-        grade: 'pass', bestMove: 'c2c4', source: 'position', lossCp: null,
+        grade: 'pass', bestMove: 'c2c4', source: 'position', lossCp: null, evals: null,
       })
     })
 

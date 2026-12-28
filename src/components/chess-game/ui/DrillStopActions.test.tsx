@@ -165,6 +165,51 @@ describe("DrillStopActions", () => {
     expect(container.querySelector(".drill-stop-banner__detail")).toBeNull();
   });
 
+  const miss = {
+    playedSan: "a3",
+    bestSan: "Nf3",
+    limitCp: 50,
+    evals: { playedCp: -32, bestCp: 35 },
+  };
+  const LIMIT_SENTENCE = "That move exceeded this drill's centipawn limit";
+
+  it.each([
+    ["none", "Bad move"],
+    ["saved", "Line cleared"],
+  ] as const)(
+    "gives the numbers behind a miss once, with a clear that is %s",
+    (clearStatus, headline) => {
+      const { container } = render(
+        <DrillStopActions
+          {...baseProps}
+          clearStatus={clearStatus}
+          correction={correction}
+          miss={miss}
+        />,
+      );
+
+      expect(screen.getByText(headline)).toBeInTheDocument();
+      expect(moveLines(container)).toEqual(["You: a3 (−0.32)", "Best: Nf3 (+0.35)"]);
+      expect(screen.getByText("Loss: 67 cp · limit 50 cp")).toBeInTheDocument();
+      expect(screen.queryByText(LIMIT_SENTENCE)).toBeNull();
+    },
+  );
+
+  it("falls back to the sentence when the best move is unknown", () => {
+    render(<DrillStopActions {...baseProps} miss={{ ...miss, bestSan: null }} />);
+    expect(screen.getByText(LIMIT_SENTENCE)).toBeInTheDocument();
+  });
+
+  it("ignores a miss for an off-route stop", () => {
+    const { container } = render(
+      <DrillStopActions {...baseProps} terminalReason="off_route" miss={miss} />,
+    );
+    expect(moveLines(container)).toEqual([]);
+    expect(
+      screen.getByText("That's not how you get to the opening"),
+    ).toBeInTheDocument();
+  });
+
   it("omits the suggestion line when the correction has none", () => {
     const { container } = render(
       <DrillStopActions

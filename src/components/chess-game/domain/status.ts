@@ -1,3 +1,7 @@
+import type { DrillEvals } from "../../../types/analysis";
+import { cpToMate } from "../../../workers/analysisUtils";
+import { formatWhiteEval } from "../../MoveRow.helpers";
+
 // How a finished game reached its terminal state. Optional on GameResult so
 // existing/synthetic constructions (and any untagged pseudo-end) stay valid and
 // fall back to a type-derived default (see deriveEndGameAnnouncement).
@@ -226,6 +230,68 @@ export const deriveDrillCorrectionLines = ({
         ? { label: suggestionLabel, moves: suggestionSans.join(", ") }
         : null,
   };
+};
+
+/** Why an accuracy stop failed its move, in the numbers that decided it. */
+export type DrillMiss = {
+  playedSan: string | null;
+  bestSan: string | null;
+  /** The limit the move was graded with. 0 accepts only the best move. */
+  limitCp: number;
+  /** "pending" while the engine is still working; null when there are none to show. */
+  evals: DrillEvals | "pending" | null;
+};
+
+export type DrillMissLine = DrillCorrectionLine & { evalText: string | null };
+
+/** Two decimals, because limits are 0-50 cp and one could show equal evals on a miss. */
+const drillEvalText = (cp: number): string => {
+  const mate = cpToMate(cp);
+  if (mate !== null) return formatWhiteEval(null, mate);
+  const sign = cp > 0 ? "+" : cp < 0 ? "−" : "";
+  return `${sign}${(Math.abs(cp) / 100).toFixed(2)}`;
+};
+
+/**
+ * Banner lines for an accuracy stop: both moves with their evals, then the loss
+ * against the limit. Labels are short so each line fits the 180px moves column.
+ * Null when a move is unknown. The loss is the difference between the two evals
+ * shown, never the capped graded loss, so the three numbers always agree.
+ */
+export const drillMissLines = ({
+  playedSan,
+  bestSan,
+  limitCp,
+  evals,
+}: DrillMiss): {
+  played: DrillMissLine;
+  best: DrillMissLine;
+  limit: string;
+} | null => {
+  if (playedSan === null || bestSan === null) return null;
+  const limit = limitCp > 0 ? `${limitCp} cp` : "best only";
+  const lines = (
+    playedEval: string | null,
+    bestEval: string | null,
+    limitLine: string,
+  ) => ({
+    played: { label: "You:", moves: playedSan, evalText: playedEval },
+    best: { label: "Best:", moves: bestSan, evalText: bestEval },
+    limit: limitLine,
+  });
+
+  if (evals === null) return lines(null, null, `Limit: ${limit}`);
+  const allowed = limitCp > 0 ? `limit ${limit}` : limit;
+  if (evals === "pending") return lines("…", "…", `Loss: … · ${allowed}`);
+  const { playedCp, bestCp } = evals;
+  const hasMate = cpToMate(playedCp) !== null || cpToMate(bestCp) !== null;
+  return lines(
+    drillEvalText(playedCp),
+    drillEvalText(bestCp),
+    hasMate
+      ? `Limit: ${limit}`
+      : `Loss: ${Math.abs(bestCp - playedCp)} cp · ${allowed}`,
+  );
 };
 
 /** The same stop and moves as one screen-reader announcement. */

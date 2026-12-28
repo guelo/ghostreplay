@@ -145,7 +145,7 @@ import type {
   AnalysisOutcome,
   LineSyncDiagnostic,
 } from "../services/GameAnalysisCoordinator";
-import { gradeDrillMove } from "../workers/analysisUtils";
+import { drillEvalsFromAnalysis, gradeDrillMove } from "../workers/analysisUtils";
 import { resetOpeningRootsCacheForTests } from "../openings/openingRootsLoader";
 
 // Fresh coordinator-lifetime DecisionOwner per test (g-2m0p). The controller
@@ -329,6 +329,7 @@ const defaultWaitForDrillGrade = async (
     bestMove: analysis.bestMove,
     source: "worker" as const,
     lossCp: analysis.delta,
+    evals: drillEvalsFromAnalysis(analysis, moveIndex),
   };
 };
 
@@ -633,6 +634,13 @@ const drillCorrectionMoves = () =>
   [...document.querySelectorAll(".drill-stop-banner__move")].map(
     (line) => line.textContent,
   );
+
+/** The move list's button for a move; the stop banner can show the same SAN. */
+const moveListButton = (san: string): HTMLElement =>
+  screen
+    .getAllByText(san)
+    .map((element) => element.closest("button"))
+    .find((button) => button !== null) as HTMLElement;
 
 describe("ChessGame characterization safeguards", () => {
   beforeEach(() => {
@@ -1714,6 +1722,7 @@ describe("ChessGame characterization safeguards", () => {
       useGameStore.setState({
         drillOpeningKey: "target-fen",
         drillState: "root_reached",
+        drillStrictness: "standard",
         drillStrictnessCp: 25,
       });
     });
@@ -1782,10 +1791,42 @@ describe("ChessGame characterization safeguards", () => {
       "data-arrow-count",
       "2",
     );
-    expect(drillCorrectionMoves()).toEqual(["You played e4", "Better move d4"]);
+    // g-9pxsn: with the evals, the loss and the limit that decided it.
+    const expectNumbers = () => {
+      expect(drillCorrectionMoves()).toEqual(["You: e4 (+0.10)", "Best: d4 (+0.40)"]);
+      expect(screen.getByText("Loss: 30 cp · limit 25 cp")).toBeInTheDocument();
+    };
+    expectNumbers();
     expect(
       screen.getAllByText("Bad move. You played e4. Better move d4."),
     ).toHaveLength(1);
+
+    // They outlast the arrows, which navigation clears.
+    await act(async () => {
+      fireEvent.click(moveListButton("e4"));
+    });
+    expect(screen.getByTestId("chessboard")).toHaveAttribute("data-arrow-count", "0");
+    expectNumbers();
+
+    // And the component, which unmounts for /drill-analysis.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Analyze" }));
+    });
+    await waitFor(() => {
+      expect(useDrillAnalysisStore.getState().snapshot).not.toBeNull();
+    });
+    await act(async () => {});
+    cleanup();
+    mockLocation = {
+      state: {
+        returnFromDrillAnalysis: { sourceSessionId: "session-characterization" },
+      },
+      pathname: "/play",
+    };
+    await act(async () => {
+      render(<ChessGame />);
+    });
+    expectNumbers();
   });
 
   it("omits the suggestion when an accuracy stop has no trusted best move", async () => {
@@ -1809,6 +1850,8 @@ describe("ChessGame characterization safeguards", () => {
       grade: "fail",
       bestMove: null,
       source: "position",
+      lossCp: 30,
+      evals: null,
     });
 
     await act(async () => {
@@ -1895,6 +1938,8 @@ describe("ChessGame characterization safeguards", () => {
       grade: "fail",
       bestMove: "g1f3",
       source: "position",
+      lossCp: 50,
+      evals: { playedCp: -10, bestCp: 40 },
     });
     mockAnalyzeMove.mockImplementation(
       (_fen: string, move: string, _color: string, moveIndex: number) => {
@@ -1930,7 +1975,7 @@ describe("ChessGame characterization safeguards", () => {
       expect(useGameStore.getState().drillState).toBe("failed");
     });
 
-    expect(drillCorrectionMoves()).toEqual(["You played Na3", "Better move Nf3"]);
+    expect(drillCorrectionMoves()).toEqual(["You: Na3 (−0.10)", "Best: Nf3 (+0.40)"]);
     expect(document.querySelector(".end-game-fanfare")).toBeNull();
     await act(async () => {
       fireEvent.click(document.querySelector(".srs-fail-scrim") as HTMLElement);
@@ -1974,6 +2019,8 @@ describe("ChessGame characterization safeguards", () => {
       grade: "fail",
       bestMove: "f7f8",
       source: "position",
+      lossCp: 900,
+      evals: { playedCp: 0, bestCp: 900 },
     });
 
     render(<ChessGame />);
@@ -2004,7 +2051,7 @@ describe("ChessGame characterization safeguards", () => {
         ".end-game-fanfare--drill-stop .end-game-fanfare__headline",
       )?.textContent,
     ).toBe("Bad move");
-    expect(drillCorrectionMoves()).toEqual([]);
+    expect(drillCorrectionMoves()).toEqual(["You: Qe6 (0.00)", "Best: Qf8# (+9.00)"]);
     expect(screen.queryByText(/^Bad move\. You played/)).toBeNull();
   });
 
@@ -2269,6 +2316,8 @@ describe("ChessGame characterization safeguards", () => {
       grade: "fail",
       bestMove: "c2c4",
       source: "position",
+      lossCp: null,
+      evals: null,
     });
 
     await act(async () => {
@@ -2335,12 +2384,101 @@ describe("ChessGame characterization safeguards", () => {
     expect(useGameStore.getState().drillState).not.toBe("failed");
   });
 
-  /** The move list's button for a move; the stop banner can show the same SAN. */
-  const moveListButton = (san: string): HTMLElement =>
-    screen
-      .getAllByText(san)
-      .map((element) => element.closest("button"))
-      .find((button) => button !== null) as HTMLElement;
+  describe("evals that arrive after an exact-best stop", () => {
+    /** Miss at limit 0 on a cache grade without evals, with the engine still running. */
+    const stopBeforeAnalysis = async () => {
+      let resolve!: (analysis: AnalysisResult) => void;
+      let reject!: (error: Error) => void;
+      mockCoordinator.waitForAnalysis.mockReset();
+      mockCoordinator.waitForAnalysis.mockReturnValue(
+        new Promise<AnalysisResult>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        }),
+      );
+      useGameStore.setState({
+        sessionId: "session-late-evals",
+        isGameActive: true,
+        playerColor: "white",
+        boardOrientation: "white",
+        drillStrictnessCp: 0,
+        liveFen: STARTING_FEN,
+      });
+      render(<ChessGame />);
+      act(() => {
+        useGameStore.setState({
+          drillOpeningKey: "target-fen",
+          drillState: "root_reached",
+          drillStrictnessCp: 0,
+        });
+      });
+      mockCoordinator.waitForDrillGrade.mockResolvedValueOnce({
+        grade: "fail",
+        bestMove: "c2c4",
+        source: "position",
+        lossCp: null,
+        evals: null,
+      });
+      await act(async () => {
+        capturedPieceDrop?.({ sourceSquare: "e2", targetSquare: "e4" });
+      });
+      await waitFor(() => {
+        expect(useGameStore.getState().drillState).toBe("failed");
+      });
+      expect(drillCorrectionMoves()).toEqual(["You: e4 (…)", "Best: c4 (…)"]);
+      expect(screen.getByText("Loss: … · best only")).toBeInTheDocument();
+      return {
+        settle: (overrides: Partial<AnalysisResult> = {}) =>
+          act(async () => {
+            resolve({
+              ...benignResult(0, "e2e4"),
+              bestMove: "c2c4",
+              bestEval: 30,
+              playedEval: 18,
+              delta: 12,
+              ...overrides,
+            });
+          }),
+        fail: () =>
+          act(async () => {
+            reject(new Error("worker crashed"));
+          }),
+      };
+    };
+    const expectNoEvals = () => {
+      expect(drillCorrectionMoves()).toEqual(["You: e4", "Best: c4"]);
+      expect(screen.getByText("Limit: best only")).toBeInTheDocument();
+    };
+
+    it("fills them in when the engine finishes", async () => {
+      const { settle } = await stopBeforeAnalysis();
+      await settle();
+      expect(drillCorrectionMoves()).toEqual(["You: e4 (+0.18)", "Best: c4 (+0.30)"]);
+      expect(screen.getByText("Loss: 12 cp · best only")).toBeInTheDocument();
+    });
+
+    it("shows none when the engine prefers a different move", async () => {
+      const { settle } = await stopBeforeAnalysis();
+      await settle({ bestMove: "d2d4" });
+      expectNoEvals();
+    });
+
+    it("shows none when the analysis fails", async () => {
+      const { fail } = await stopBeforeAnalysis();
+      await fail();
+      expectNoEvals();
+    });
+
+    it.each([
+      ["a new drill", () => useGameStore.getState().beginSession("session-next")],
+      ["the new-game reset", () => useGameStore.getState().clearDrillProgress()],
+    ])("discards them after %s", async (_name, reset) => {
+      const { settle } = await stopBeforeAnalysis();
+      act(reset);
+      await settle();
+      expect(useGameStore.getState().drillMiss).toBeNull();
+    });
+  });
 
   const driveOffRouteFail = async () => {
     await startGameAsWhite();
@@ -9077,6 +9215,7 @@ describe("ChessGame drill finish", () => {
       bestMove: "d7d6",
       source: "position",
       lossCp: 61,
+      evals: { playedCp: 81, bestCp: 20 },
     });
     await drop(MOVES[3]);
     await waitFor(() =>
@@ -9136,8 +9275,9 @@ describe("ChessGame drill finish", () => {
     });
     const panel = screen.getByRole("region", { name: /drill stopped/i });
     expect(within(panel).getByText("Line cleared")).toBeInTheDocument();
+    expect(drillCorrectionMoves()).toEqual(["You: Be7 (+0.81)", "Best: d6 (+0.20)"]);
     expect(
-      within(panel).getByText(/exceeded this drill's centipawn limit/),
+      within(panel).getByText("Loss: 61 cp · limit 25 cp"),
     ).toBeInTheDocument();
     expect(useGameStore.getState().drillClearStatus).toBe("saved");
   });

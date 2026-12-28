@@ -49,6 +49,9 @@ export type BrowserAnalysisProvenance = {
   hash_mb: number
 }
 
+/** White-relative evals of a drill move and of the best move. Mates are pseudo-cp. */
+export type DrillEvals = { playedCp: number; bestCp: number }
+
 export type AnalysisResult = {
   id: string
   move: string

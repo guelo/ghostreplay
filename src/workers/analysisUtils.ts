@@ -10,7 +10,7 @@ import { parseUciInfoLine } from './parseInfo'
 // workers -> hooks cycle). MoveClassification is re-exported below so existing
 // consumers that import it from analysisUtils keep working unchanged.
 import { MATE_BASE_CP } from '../types/analysis'
-import type { MoveClassification, AnalysisResult } from '../types/analysis'
+import type { MoveClassification, AnalysisResult, DrillEvals } from '../types/analysis'
 
 export type { MoveClassification }
 
@@ -37,6 +37,18 @@ export const mateToCp = (movesToMate: number) => {
   return sign * (MATE_BASE_CP - Math.abs(movesToMate) * mateDecay)
 }
 
+/**
+ * The mate count behind a `mateToCp` value, or null for an ordinary eval. The sign
+ * is kept for mate in 1 to 100. Both ±MATE_BASE_CP are mate 0: a perspective flip
+ * turns mateToCp's −10000 into +10000 for the side that delivered it.
+ */
+export const cpToMate = (cp: number): number | null => {
+  const decay = MATE_BASE_CP - Math.abs(cp)
+  if (decay === 0) return 0
+  if (decay < 0 || decay > 1000 || decay % 10 !== 0) return null
+  return (Math.sign(cp) * decay) / 10
+}
+
 export const normalizeScore = (score: EngineScore | null, sideToMove: 'w' | 'b') => {
   if (!score) {
     return null
@@ -56,6 +68,25 @@ export const toWhitePerspective = (
   }
 
   return moveIndex % 2 === 0 ? moverPerspectiveEval : -moverPerspectiveEval
+}
+
+/**
+ * White-relative evals of the played and best moves, for display beside a drill
+ * miss. Null when either is missing, or when the played move scored higher than the
+ * "best" one: the two are searched separately, and such a pair explains nothing.
+ * That check must not read `delta`, which the backend has already raised to 0.
+ */
+export const drillEvalsFromAnalysis = (
+  { bestEval, playedEval }: Pick<AnalysisResult, 'bestEval' | 'playedEval'>,
+  moveIndex: number,
+): DrillEvals | null => {
+  if (!Number.isFinite(bestEval) || !Number.isFinite(playedEval)) return null
+  if (bestEval! < playedEval!) return null
+  // `+ 0` turns the -0 of a flipped level eval into 0.
+  return {
+    playedCp: toWhitePerspective(playedEval, moveIndex)! + 0,
+    bestCp: toWhitePerspective(bestEval, moveIndex)! + 0,
+  }
 }
 
 /** Convert a player-perspective eval to white perspective. */

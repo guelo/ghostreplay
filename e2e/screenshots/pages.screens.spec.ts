@@ -1171,7 +1171,7 @@ test.describe("play", () => {
   // shared seeded account, which moves the live opening-lineage scores every
   // later /play capture renders. Kept here, nothing downstream sees it.
   //
-  // Two of the three endings come out of one Sicilian drill: the opponent's
+  // The first two endings come out of one Sicilian drill: the opponent's
   // steered 1...c5 REACHES the root — the drill's goal, and the end of its
   // routed phase — and a non-best second move then STOPS the drill on accuracy.
   // Strict (0cp) is deliberate: at that tier the grade is "was this the engine's
@@ -1248,4 +1248,82 @@ test.describe("play", () => {
       waitFor: drillStopActions,
     });
   });
+
+  // The stop panel's numbers (g-9pxsn) at a limit above 0, where the loss is
+  // compared with the limit. 2.Ke2 loses far more than either tier allows, whatever
+  // the opponent has replied.
+  for (const { name, tier, goodMoves, headline, state } of [
+    {
+      name: "drill stopped (over the limit)",
+      tier: "Standard",
+      goodMoves: [],
+      headline: "Bad move",
+      state: "drill-stopped-over-limit",
+    },
+    {
+      name: "drill stopped (after a clear)",
+      tier: "Lenient",
+      // The Closed Sicilian, well inside the Lenient limit. The replies are scripted
+      // because the E2E backend has no engine to play past the known line.
+      goodMoves: [
+        { from: "b1", to: "c3", reply: { uci: "b8c6", san: "Nc6" } },
+        { from: "g2", to: "g3", reply: { uci: "g7g6", san: "g6" } },
+        { from: "f1", to: "g2", reply: { uci: "f8g7", san: "Bg7" } },
+      ],
+      headline: "Line cleared",
+      state: "drill-stopped-cleared",
+    },
+  ] as const) {
+    test(name, async ({ page, loginAs }) => {
+      test.setTimeout(300_000);
+      await prepareDeterministicPage(page);
+      await loginAs(page, "due");
+      await page.goto("/play");
+      await waitForPinnedDrillOpponent(page);
+      await startSicilianDrillAsWhite(page, tier);
+
+      await playMove(page, "e2", "e4");
+      await waitForMoveCountAtLeast(page, 2);
+      await expect(page.locator(".chess-start-error")).toContainText(
+        "Opening root reached. Drill is live.",
+        { timeout: 60_000 },
+      );
+      for (const [index, { from, to, reply }] of goodMoves.entries()) {
+        await page.route(
+          "**/api/game/next-opponent-move",
+          (route) =>
+            route.fulfill({
+              json: {
+                mode: "engine",
+                move: reply,
+                target_blunder_id: null,
+                target_blunder_srs: null,
+                target_fen: null,
+                decision_source: "backend_engine",
+                drill_route: null,
+              },
+            }),
+          { times: 1 },
+        );
+        await playMove(page, from, to);
+        await waitForMoveCountAtLeast(page, 2 * index + 4);
+      }
+
+      await playMove(page, "e1", "e2");
+      await expect(drillStopActions(page)).toBeVisible({ timeout: 60_000 });
+      await expect(drillStopActions(page)).toContainText(headline);
+      await expect(drillStopActions(page)).toContainText(/Loss: \d+ cp · limit/);
+      await waitForLiveMoveAnalysis(page);
+      await expect(
+        drillStopActions(page).getByRole("button", { name: "Again", exact: true }),
+      ).toBeVisible({ timeout: 60_000 });
+      await settleDrillSurroundings(page);
+
+      await captureAcrossViewports(page, test.info(), {
+        pageKey: "play",
+        state,
+        waitFor: drillStopActions,
+      });
+    });
+  }
 });

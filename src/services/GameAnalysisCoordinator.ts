@@ -17,6 +17,8 @@ import {
   gradeDrillMove,
   canResolveReusableAnalysis,
   reconcileTrustedBest,
+  drillEvalsFromAnalysis,
+  toWhitePerspective,
 } from '../workers/analysisUtils'
 import { sessionAnalysisDepth } from '../workers/deviceAnalysisTier'
 import { workerTupleProvenance } from '../workers/browserProvenance'
@@ -34,7 +36,7 @@ import type {
   TruncateSessionMovesResponse,
 } from '../utils/api'
 import { gameAnalysisStore } from '../stores/createAnalysisStore'
-import type { AnalysisResult } from '../types/analysis'
+import type { AnalysisResult, DrillEvals } from '../types/analysis'
 import { useGameStore } from '../stores/useGameStore'
 import { buildSessionMoveUploadsForIndices } from '../components/chess-game/domain/sessionUpload'
 import type { MoveRecord } from '../components/chess-game/domain/movePresentation'
@@ -125,7 +127,12 @@ type ReleaseReason = 'cache-miss' | 'untrusted' | 'cache-error' | 'timeout' | 'w
  * drill: browser evidence does not hold DRILL_GRADE, so its rows leave both fields
  * null and the drill falls back to the worker.
  */
-type DrillTruth = { best_move_uci: string; positionEvalLossCp: number | null }
+type DrillTruth = {
+  best_move_uci: string
+  positionEvalLossCp: number | null
+  /** White-relative eval of the played move, from the row the loss was computed on. */
+  playedEvalCp: number | null
+}
 
 /**
  * PUBLICATION truth: the exact best move this consumer may RECONCILE against
@@ -161,6 +168,22 @@ export type DrillGrade = {
    * source had none. An exact-best (0cp) grade needs no loss and never waits for one.
    */
   lossCp: number | null
+  /** The evals behind the grade, for display only. Null when the source had no usable pair. */
+  evals: DrillEvals | null
+}
+
+/**
+ * The evals behind a cache grade. The best eval is rebuilt from the played one and
+ * the raw loss, because the lookup's `best_eval` can describe a different row than
+ * the one that graded the move.
+ */
+const drillEvalsFromTruth = (truth: DrillTruth, moveIndex: number): DrillEvals | null => {
+  const { playedEvalCp, positionEvalLossCp } = truth
+  if (playedEvalCp === null || positionEvalLossCp === null) return null
+  return {
+    playedCp: playedEvalCp,
+    bestCp: playedEvalCp + toWhitePerspective(positionEvalLossCp, moveIndex)!,
+  }
 }
 
 /**
@@ -1305,6 +1328,7 @@ export class GameAnalysisCoordinator {
           bestMove: truth.best_move_uci,
           source: 'position',
           lossCp: evalLoss(truth.positionEvalLossCp),
+          evals: drillEvalsFromTruth(truth, moveIndex),
         }
       }
       return this.workerDrillFallback(moveIndex, playedMoveUci, strictnessCp)
@@ -1320,6 +1344,7 @@ export class GameAnalysisCoordinator {
         bestMove: truth.best_move_uci,
         source: 'position',
         lossCp: evalLoss(truth.positionEvalLossCp),
+        evals: drillEvalsFromTruth(truth, moveIndex),
       }
     }
     return this.workerDrillFallback(moveIndex, playedMoveUci, strictnessCp)
@@ -1336,6 +1361,7 @@ export class GameAnalysisCoordinator {
       bestMove: analysis.bestMove,
       source: 'worker',
       lossCp: evalLoss(analysis.delta),
+      evals: drillEvalsFromAnalysis(analysis, moveIndex),
     }
   }
 
@@ -2315,6 +2341,7 @@ export class GameAnalysisCoordinator {
             this.recordDrillTruth(pending.moveIndex, pending.requestId, {
               best_move_uci: cached.drill_best_move_uci,
               positionEvalLossCp: cached.position_eval_loss_cp ?? null,
+              playedEvalCp: cached.played_eval ?? null,
             })
           }
 

@@ -190,10 +190,15 @@ panel's icon-led banner names the reason and gives the same moves in chess notat
 screen readers get one announcement. The arrows clear when the player navigates; the
 banner stays for as long as the drill stays stopped.
 
+After a bad move, the banner also gives both moves' evals from White's side, the loss
+between them and the drill's limit. An exact-best drill can stop before the engine has
+those evals, in which case they are filled in when it finishes; they never change the
+verdict.
+
 A drill-failing move that also ends the game keeps the final position on the board, with
 no arrows. It gets the same brief, skippable fanfare a finished game uses, because that
-path records no game result and so never reaches the game-end fanfare. Its banner explains
-the reason in a sentence instead of listing moves.
+path records no game result and so never reaches the game-end fanfare. Its banner still
+gives the numbers for a bad move, and explains an off-route move in a sentence.
 
 Stopped drills remain unrated and outside normal game history. The former
 "Continue as normal game" action and its API endpoint have been removed. Historical

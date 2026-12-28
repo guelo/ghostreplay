@@ -3,7 +3,8 @@ import { create } from "zustand";
 import type { DrillSelection } from "../openings/drillSelection";
 import type { DrillRouteMode, OpeningRootItem, DrillSessionState, DrillStrictness, OpeningScoreDeltaItem, RatingChange, RatingScoreKey, RatingScores } from "../utils/api";
 import type { MoveRecord } from "../components/chess-game/domain/movePresentation";
-import type { DrillClearStatus, GameResult } from "../components/chess-game/domain/status";
+import type { DrillClearStatus, DrillMiss, GameResult } from "../components/chess-game/domain/status";
+import type { DrillEvals } from "../types/analysis";
 import {
   getSoundMuted,
   getSoundVolume,
@@ -130,6 +131,9 @@ export type GameState = {
   drillRecord: { bestRun: number | null; previouslyCleared: boolean } | null;
   /** Whether this drill's finish was earned, and whether the server has it. */
   drillClearStatus: DrillClearStatus;
+  /** The numbers behind an accuracy stop. In the store because the stop panel outlives
+   *  history navigation and the /drill-analysis round trip. */
+  drillMiss: DrillMiss | null;
   /** A departing drill is saving its moves. No move may be applied or graded until it
    *  has gone, because it would be missing from the line that was just uploaded. */
   isLeavingDrill: boolean;
@@ -187,6 +191,9 @@ export type GameActions = {
   setDrillAcceptedPly: (ply: number | null) => void;
   setDrillRecord: (record: GameState["drillRecord"]) => void;
   setDrillClearStatus: (status: DrillClearStatus) => void;
+  setDrillMiss: (miss: DrillMiss) => void;
+  /** Fill in late evals, unless the miss they belong to is no longer the current one. */
+  settleDrillMissEvals: (miss: DrillMiss, evals: DrillEvals | null) => void;
   setIsLeavingDrill: (isLeaving: boolean) => void;
   /** Forget the drill's run, record and pending exit when its session is dropped. */
   clearDrillProgress: () => void;
@@ -245,6 +252,7 @@ const NO_DRILL_PROGRESS = {
   drillAcceptedPly: null,
   drillRecord: null,
   drillClearStatus: "none",
+  drillMiss: null,
   isLeavingDrill: false,
 } satisfies Partial<GameState>;
 
@@ -354,6 +362,9 @@ export const useGameStore = create<GameState & GameActions>((set) => ({
   setDrillAcceptedPly: (drillAcceptedPly) => set({ drillAcceptedPly }),
   setDrillRecord: (drillRecord) => set({ drillRecord }),
   setDrillClearStatus: (drillClearStatus) => set({ drillClearStatus }),
+  setDrillMiss: (drillMiss) => set({ drillMiss }),
+  settleDrillMissEvals: (miss, evals) =>
+    set((s) => (s.drillMiss === miss ? { drillMiss: { ...miss, evals } } : {})),
   setIsLeavingDrill: (isLeavingDrill) => set({ isLeavingDrill }),
   setPlayerRating: (u) =>
     set((s) => ({ playerRating: resolve(u, s.playerRating) })),

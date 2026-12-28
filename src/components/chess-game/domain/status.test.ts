@@ -6,7 +6,9 @@ import {
   deriveDrillStopAnnouncement,
   deriveDrillStopBanner,
   deriveEndGameAnnouncement,
+  drillMissLines,
   drillStopEngineMessage,
+  type DrillMiss,
   type DrillStopCorrection,
   type DrillTerminalReason,
   type GameEndReason,
@@ -201,6 +203,91 @@ describe("drill stop correction", () => {
         correction({ reason: "off_route", suggestionSans: [] }),
       ),
     ).toBe("Off route. You played a3.");
+  });
+});
+
+describe("drillMissLines", () => {
+  const text = (overrides: Partial<DrillMiss> = {}) => {
+    const lines = drillMissLines({
+      playedSan: "a3",
+      bestSan: "e4",
+      limitCp: 50,
+      evals: { playedCp: -32, bestCp: 35 },
+      ...overrides,
+    });
+    if (!lines) return null;
+    return [
+      ...[lines.played, lines.best].map(
+        ({ label, moves, evalText }) =>
+          `${label} ${moves}${evalText === null ? "" : ` (${evalText})`}`,
+      ),
+      lines.limit,
+    ];
+  };
+
+  it.each<[string, Partial<DrillMiss>, string[]]>([
+    [
+      "a limit above 0",
+      {},
+      ["You: a3 (−0.32)", "Best: e4 (+0.35)", "Loss: 67 cp · limit 50 cp"],
+    ],
+    [
+      "Black, where the worse move has the higher eval",
+      { evals: { playedCp: 90, bestCp: 20 } },
+      ["You: a3 (+0.90)", "Best: e4 (+0.20)", "Loss: 70 cp · limit 50 cp"],
+    ],
+    [
+      "limit 0",
+      { limitCp: 0 },
+      ["You: a3 (−0.32)", "Best: e4 (+0.35)", "Loss: 67 cp · best only"],
+    ],
+    [
+      "equal evals at limit 0",
+      { limitCp: 0, evals: { playedCp: 0, bestCp: 0 } },
+      ["You: a3 (0.00)", "Best: e4 (0.00)", "Loss: 0 cp · best only"],
+    ],
+    [
+      "evals still running",
+      { limitCp: 0, evals: "pending" },
+      ["You: a3 (…)", "Best: e4 (…)", "Loss: … · best only"],
+    ],
+    [
+      "no evals at limit 0",
+      { limitCp: 0, evals: null },
+      ["You: a3", "Best: e4", "Limit: best only"],
+    ],
+    [
+      "no evals at a limit above 0",
+      { evals: null },
+      ["You: a3", "Best: e4", "Limit: 50 cp"],
+    ],
+    [
+      "a loss over the 1000 cp cap",
+      { evals: { playedCp: -1032, bestCp: 35 } },
+      ["You: a3 (−10.32)", "Best: e4 (+0.35)", "Loss: 1067 cp · limit 50 cp"],
+    ],
+    [
+      "a move that allows mate",
+      { evals: { playedCp: -9970, bestCp: 35 } },
+      ["You: a3 (−M3)", "Best: e4 (+0.35)", "Limit: 50 cp"],
+    ],
+    [
+      "a mate in one missed by White",
+      { evals: { playedCp: 120, bestCp: 10000 } },
+      ["You: a3 (+1.20)", "Best: e4 (#)", "Limit: 50 cp"],
+    ],
+    [
+      "a mate in one missed by Black",
+      { limitCp: 0, evals: { playedCp: -120, bestCp: -10000 } },
+      ["You: a3 (−1.20)", "Best: e4 (#)", "Limit: best only"],
+    ],
+  ])("covers %s", (_name, overrides, expected) => {
+    expect(text(overrides)).toEqual(expected);
+  });
+
+  it("has nothing to show when a move is unknown", () => {
+    expect(text({ bestSan: null })).toBeNull();
+    expect(text({ playedSan: null })).toBeNull();
   });
 });
 

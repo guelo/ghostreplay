@@ -2,6 +2,8 @@ import { memo } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import type {
   DrillClearStatus,
+  DrillMiss,
+  DrillMissLine,
   DrillStopCorrection,
   DrillTerminalReason,
 } from "../domain/status";
@@ -9,6 +11,7 @@ import {
   deriveDrillCorrectionLines,
   deriveDrillStopBanner,
   drillClearText,
+  drillMissLines,
 } from "../domain/status";
 import DrillAgainButton from "./DrillAgainButton";
 import SettingsGearIcon from "./SettingsGearIcon";
@@ -18,6 +21,8 @@ type DrillStopActionsProps = {
   terminalReason: DrillTerminalReason;
   /** The moves behind the board's correction arrows; null when there are none. */
   correction?: DrillStopCorrection | null;
+  /** The numbers behind an accuracy stop. Other stops ignore it. */
+  miss?: DrillMiss | null;
   /** This drill's finish, which a later miss does not undo. */
   clearStatus?: DrillClearStatus;
   /** The run against the previous best. Null when the target was never reached. */
@@ -45,9 +50,23 @@ type DrillStopActionsProps = {
   errorMessage?: string | null;
 };
 
+const MissLine = ({
+  line: { label, moves, evalText },
+  tone,
+}: {
+  line: DrillMissLine;
+  tone: "played" | "better";
+}) => (
+  <p className={`drill-stop-banner__move drill-stop-banner__move--${tone}`}>
+    {label} <strong>{moves}</strong>
+    {evalText !== null && ` (${evalText})`}
+  </p>
+);
+
 const DrillStopActions = ({
   terminalReason,
   correction = null,
+  miss = null,
   clearStatus = "none",
   runText = null,
   onRetryLine,
@@ -70,11 +89,15 @@ const DrillStopActions = ({
     terminalReason,
     clearStatus === "saved",
   );
-  const lines = correction ? deriveDrillCorrectionLines(correction) : null;
+  const missLines =
+    miss && terminalReason === "accuracy" ? drillMissLines(miss) : null;
+  const lines =
+    correction && !missLines ? deriveDrillCorrectionLines(correction) : null;
   // A fail headline already names the stop, so the moves replace the longer
   // explanation instead of adding to it. After a clear the headline is the clear,
-  // so the explanation stays.
-  const showDetail = detail !== null && !(lines && variant === "fail");
+  // so the explanation stays. The miss lines explain the stop under any headline.
+  const showDetail =
+    detail !== null && !missLines && !(lines && variant === "fail");
   // A miss before the clear leaves something to fix; after it, the line is done.
   const isRetryPrimary = onRetryLine !== undefined && clearStatus === "none";
   const retryButton = onRetryLine && (
@@ -101,6 +124,13 @@ const DrillStopActions = ({
         </div>
         {runText && <p className="drill-stop-banner__detail">{runText}</p>}
         {showDetail && <p className="drill-stop-banner__detail">{detail}</p>}
+        {missLines && (
+          <>
+            <MissLine line={missLines.played} tone="played" />
+            <MissLine line={missLines.best} tone="better" />
+            <p className="drill-stop-banner__detail">{missLines.limit}</p>
+          </>
+        )}
         {lines && (
           <p className="drill-stop-banner__move drill-stop-banner__move--played">
             {lines.played.label} <strong>{lines.played.moves}</strong>

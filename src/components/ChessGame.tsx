@@ -76,6 +76,7 @@ import {
   drillStopEngineMessage,
 } from "./chess-game/domain/status";
 import type {
+  DrillMiss,
   DrillStopCorrection,
   DrillTerminalReason,
   GameResult,
@@ -109,9 +110,11 @@ import {
 import { saveDrillClear, settleDrillClear } from "../services/drillClear";
 import {
   buildDrillAnalysisSnapshot,
+  parseUciToSan,
   type DrillAnalysisSnapshot,
 } from "./chess-game/domain/sessionUpload";
 import { useDrillAnalysisStore } from "../stores/drillAnalysisStore";
+import { drillEvalsFromAnalysis } from "../workers/analysisUtils";
 import MaterialDisplay from "./MaterialDisplay";
 import type { MoveMessage, SrsFailDetail } from "./MoveList";
 import {
@@ -596,6 +599,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   const drillAcceptedPly = useGameStore((s) => s.drillAcceptedPly);
   const drillRecord = useGameStore((s) => s.drillRecord);
   const drillClearStatus = useGameStore((s) => s.drillClearStatus);
+  const drillMiss = useGameStore((s) => s.drillMiss);
   const isLeavingDrill = useGameStore((s) => s.isLeavingDrill);
   // A converted drill is an ordinary game again.
   const isDrillSession = drillOpeningKey !== null && drillState !== "converted";
@@ -1815,7 +1819,8 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     async (
       sessionId: string,
       result: Extract<PlayerMoveApplyResult, { applied: true }>,
-      { bestMove, lossCp }: DrillGrade,
+      { bestMove, lossCp, source, evals }: DrillGrade,
+      limitCp: number,
     ) => {
       // Durably upload the full move history before failDrill computes the
       // opening-score delta, so the recompute sees this drill's complete chain
@@ -1835,6 +1840,28 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       const store = useGameStore.getState();
       store.setDrillState("failed");
       store.setDrillTerminalReason("accuracy");
+      // A cache grade without a loss compared moves, not evals, so the engine may
+      // still be working on them. Show the stop now and fill the numbers in later;
+      // they never change the verdict.
+      const awaitsEvals = evals === null && source === "position" && lossCp === null;
+      const miss: DrillMiss = {
+        playedSan: parseUciToSan(result.fenBefore, result.moveUci),
+        bestSan: bestMove ? parseUciToSan(result.fenBefore, bestMove) : null,
+        limitCp,
+        evals: awaitsEvals ? "pending" : evals,
+      };
+      store.setDrillMiss(miss);
+      if (awaitsEvals) {
+        void coordinator
+          .waitForAnalysis(result.moveIndex)
+          .then((analysis) =>
+            analysis.bestMove === bestMove
+              ? drillEvalsFromAnalysis(analysis, result.moveIndex)
+              : null,
+          )
+          .catch(() => null)
+          .then((late) => store.settleDrillMissEvals(miss, late));
+      }
       store.setTerminalOpeningDelta(
         sessionId,
         contract.opening_score_changes ?? null,
@@ -1864,6 +1891,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     },
     [
       chess,
+      coordinator,
       isPostRootMoveStillCurrent,
       presentDrillCorrection,
       uploadFullMoveHistoryBeforeEnd,
@@ -1981,7 +2009,12 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
         }
         if (drill.grade === "fail") {
           try {
-            await stopPostRootDrillForAccuracy(capturedSessionId, result, drill);
+            await stopPostRootDrillForAccuracy(
+              capturedSessionId,
+              result,
+              drill,
+              threshold,
+            );
           } catch (error) {
             if (!isPostRootMoveStillCurrent(capturedSessionId, result)) {
               return;
@@ -3123,6 +3156,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
               <DrillStopActions
                 terminalReason={drillTerminalReason}
                 correction={drillCorrection}
+                miss={drillMiss}
                 clearStatus={drillClearStatus}
                 runText={
                   drillRootReachedPly !== null

@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest'
 import {
   parseScoreInfo,
   mateToCp,
+  cpToMate,
+  drillEvalsFromAnalysis,
   normalizeScore,
   toWhitePerspective,
   toWhitePerspectiveMate,
@@ -142,6 +144,47 @@ describe('mateToCp', () => {
   it('always exceeds recordable failure threshold for any mate', () => {
     // Even mate in 100: 10000 - 100*10 = 9000 >> 50
     expect(Math.abs(mateToCp(100))).toBeGreaterThan(RECORDABLE_FAILURE_THRESHOLD_CP)
+  })
+})
+
+describe('cpToMate', () => {
+  it.each([1, 3, 100, -1, -3, -100])('undoes mateToCp for mate %i', (mate) => {
+    expect(cpToMate(mateToCp(mate))).toBe(mate)
+  })
+
+  it('reads checkmate on either side as mate 0', () => {
+    expect(cpToMate(10000)).toBe(0)
+    expect(cpToMate(-10000)).toBe(0)
+  })
+
+  it.each([0, 35, -1067, 8990, 9995, 10010])('is null for the ordinary eval %i', (cp) => {
+    expect(cpToMate(cp)).toBeNull()
+  })
+})
+
+describe('drillEvalsFromAnalysis', () => {
+  it('converts both evals to White\'s side', () => {
+    const analysis = { bestEval: 35, playedEval: -32 }
+    expect(drillEvalsFromAnalysis(analysis, 2)).toEqual({ playedCp: -32, bestCp: 35 })
+    expect(drillEvalsFromAnalysis(analysis, 3)).toEqual({ playedCp: 32, bestCp: -35 })
+  })
+
+  it('keeps a level eval at plain 0 for Black', () => {
+    expect(drillEvalsFromAnalysis({ bestEval: 0, playedEval: 0 }, 1)).toEqual({
+      playedCp: 0,
+      bestCp: 0,
+    })
+  })
+
+  it('is null when an eval is missing', () => {
+    expect(drillEvalsFromAnalysis({ bestEval: null, playedEval: 1 }, 0)).toBeNull()
+    expect(drillEvalsFromAnalysis({ bestEval: 1, playedEval: null }, 0)).toBeNull()
+  })
+
+  it('is null when the played move scored higher, even under a delta clamped to 0', () => {
+    const cached = { bestEval: 20, playedEval: 25, delta: 0 }
+    expect(drillEvalsFromAnalysis(cached, 0)).toBeNull()
+    expect(drillEvalsFromAnalysis(cached, 1)).toBeNull()
   })
 })
 
