@@ -120,7 +120,7 @@ const settledBoxes = async <K extends string>(
   ) as Record<K, Box>;
 };
 
-/** Land on the seeded game analysis for the stable user. */
+/** Land on the seeded game analysis of the signed-in user. */
 const openHistory = async (page: Page): Promise<void> => {
   await page.goto("/history");
   await expect(page.locator(".analysis-board")).toBeVisible();
@@ -137,16 +137,24 @@ const openGame = async (page: Page): Promise<void> => {
   });
   const data = (await res.json()) as { games?: { session_id?: string }[] };
   const sessionId = data?.games?.[0]?.session_id ?? null;
-  expect(sessionId, "seeded stable user must have a game in history").toBeTruthy();
+  expect(sessionId, "seeded user must have a game in history").toBeTruthy();
   await page.goto(`/game?id=${sessionId}`);
   await expect(page.locator(".analysis-board")).toBeVisible();
   await expect(page.locator(".history-stats-pane")).toBeVisible();
 };
 
+// The imported game adds a Lichess link to both pages and has a long opponent name.
 const PAGES = [
-  { name: "history", open: openHistory },
-  { name: "game", open: openGame },
-];
+  { name: "history", open: openHistory, account: "stable" },
+  { name: "game", open: openGame, account: "stable" },
+  { name: "history, imported", open: openHistory, account: "imported" },
+  { name: "game, imported", open: openGame, account: "imported" },
+] as const;
+
+const expectNoHorizontalOverflow = async (page: Page, width: number) =>
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(width);
 
 // --- Mode 1: stacked, graph + >=75% of the stats pane above the fold --------
 
@@ -161,7 +169,7 @@ for (const target of PAGES) {
       loginAs,
     }) => {
       await page.setViewportSize({ width, height });
-      await loginAs(page, "stable");
+      await loginAs(page, target.account);
       await target.open(page);
 
       const { graph, stats, board, col } = await settledBoxes(page, {
@@ -209,7 +217,7 @@ for (const target of PAGES) {
       loginAs,
     }) => {
       await page.setViewportSize({ width, height });
-      await loginAs(page, "stable");
+      await loginAs(page, target.account);
       await target.open(page);
 
       const { graph, plot, stats, board } = await settledBoxes(page, {
@@ -236,6 +244,8 @@ for (const target of PAGES) {
       // Trading the stacked stats row for a side-by-side one is what buys the
       // board its height back; it must be bigger than mode 1 would have left.
       expect(board.width).toBeGreaterThan(150);
+
+      await expectNoHorizontalOverflow(page, width);
 
       if (width <= 360) {
         await page
@@ -283,3 +293,41 @@ test("wide viewports keep their own board sizing and stats layout", async ({
   // The stats footer already rides beside the graph in this band.
   expect(stats.x).toBeGreaterThanOrEqual(graph.x + graph.width);
 });
+
+// --- The game selector with a long opponent name ----------------------------
+
+for (const { width, height } of [
+  { width: 320, height: 568 },
+  { width: 360, height: 640 },
+  { width: 721, height: 900 },
+  { width: 1440, height: 900 },
+]) {
+  test(`history: an imported game's selector fits at ${width}x${height}`, async ({
+    page,
+    loginAs,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await loginAs(page, "imported");
+    await openHistory(page);
+
+    // Nothing in the trigger spills over its neighbours.
+    const { trigger, date, link } = await settledBoxes(page, {
+      trigger: ".custom-dropdown__trigger",
+      date: ".custom-dropdown__trigger .custom-dropdown__date",
+      link: ".game-selector-row .lichess-link",
+    });
+    expect(date.x + date.width).toBeLessThanOrEqual(trigger.x + trigger.width);
+    expect(link.x).toBeGreaterThanOrEqual(trigger.x + trigger.width);
+
+    await page.locator(".custom-dropdown__trigger").click();
+    await expect(page.getByRole("group", { name: "Show games from" })).toBeVisible();
+    const { popup, optionDate } = await settledBoxes(page, {
+      popup: ".custom-dropdown__popup",
+      optionDate: ".custom-dropdown__option .custom-dropdown__date",
+    });
+    expect(popup.x).toBeGreaterThanOrEqual(0);
+    expect(popup.x + popup.width).toBeLessThanOrEqual(width);
+    expect(optionDate.x + optionDate.width).toBeLessThanOrEqual(popup.x + popup.width);
+    await expectNoHorizontalOverflow(page, width);
+  });
+}

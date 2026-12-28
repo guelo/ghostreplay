@@ -2214,35 +2214,66 @@ export interface SessionAnalysisSummary {
   accuracy: number | null
 }
 
+/** Where a game was played. */
+export type GameSource = 'ghostreplay' | 'lichess'
+
+export type HistorySourceFilter = 'all' | GameSource
+
 export interface HistoryGame {
   session_id: string
   started_at: string
   ended_at: string | null
   result: string | null
-  /** Null for an imported game. */
+  source: GameSource
+  /** The game's page on the site it was imported from; null for a played game. */
+  external_url: string | null
+  /** Null for an imported game, which has the opponent fields instead. */
   engine_elo: number | null
+  opponent_name: string | null
+  opponent_rating: number | null
   player_color: string
   opening_name: string | null
   summary: HistoryGameSummary
 }
 
-interface HistoryResponse {
+export interface HistoryPageResponse {
   games: HistoryGame[]
+  /** Pass it back as `cursor` for the next older page; null on the last page. */
+  next_cursor: string | null
+  /** Over all the player's games, not this page or the source filter. */
+  has_imported_games: boolean
 }
 
+/** What the wire carries: a backend from before paging omits the paging fields. */
+type HistoryPageWire = Pick<HistoryPageResponse, 'games'> & Partial<HistoryPageResponse>
+
 /**
- * Fetch game history for the current user
+ * Fetch one page of the current user's game history, newest first
  */
-export const fetchHistory = async (
-  limit: number = 50,
-): Promise<HistoryGame[]> => {
-  const params = new URLSearchParams({ limit: String(limit) })
-  const resp = await requestJson<HistoryResponse>(
+export const fetchHistory = async ({
+  source = 'all',
+  cursor,
+  limit = 50,
+  signal,
+}: {
+  source?: HistorySourceFilter
+  cursor?: string
+  limit?: number
+  signal?: AbortSignal
+} = {}): Promise<HistoryPageResponse> => {
+  const params = new URLSearchParams({ limit: String(limit), source })
+  if (cursor !== undefined) params.set('cursor', cursor)
+  const raw = await requestJson<HistoryPageWire>(
     `${API_BASE_URL}/api/history?${params}`,
-    { method: 'GET', headers: getAuthHeaders() },
+    { method: 'GET', headers: getAuthHeaders(), signal },
     { fallbackMessage: 'Failed to load game history' },
   )
-  return resp.games
+  // An absent cursor must read as "last page": sent back, it would load page 1 again.
+  return {
+    ...raw,
+    next_cursor: raw.next_cursor ?? null,
+    has_imported_games: raw.has_imported_games ?? false,
+  }
 }
 
 /**
@@ -2313,6 +2344,9 @@ export interface SessionAnalysis {
   analyzed_moves: number
   is_complete: boolean
   player_color: 'white' | 'black'
+  source: GameSource
+  /** The game's page on the site it was imported from; null for a played game. */
+  external_url: string | null
 }
 
 /**

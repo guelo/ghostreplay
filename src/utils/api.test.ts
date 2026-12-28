@@ -24,6 +24,7 @@ import {
   getStatsSummary,
   getStatsAchievements,
   submitAnalysisEvidence,
+  fetchHistory,
   fetchSessionOpenings,
   checkDrillRoute,
 } from './api'
@@ -1480,6 +1481,34 @@ describe('submitAnalysisEvidence', () => {
     const results = await submitAnalysisEvidence('sess-1', [])
     expect(fetchMock).not.toHaveBeenCalled()
     expect(results).toEqual([])
+  })
+})
+
+describe('fetchHistory', () => {
+  beforeEach(() => {
+    fetchMock.mockReset()
+    mockStore = {}
+  })
+
+  it('passes the paging fields through', async () => {
+    mockResponse({ games: [], next_cursor: 'c1', has_imported_games: true })
+
+    expect(await fetchHistory()).toEqual({
+      games: [],
+      next_cursor: 'c1',
+      has_imported_games: true,
+    })
+  })
+
+  it('reads a response without paging fields as the last page, without imports', async () => {
+    // What a backend from before paging sends, e.g. while a deploy is under way.
+    mockResponse({ games: [] })
+
+    expect(await fetchHistory()).toEqual({
+      games: [],
+      next_cursor: null,
+      has_imported_games: false,
+    })
   })
 })
 

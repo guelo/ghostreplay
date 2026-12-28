@@ -25,6 +25,7 @@ from app.models import (
     Blunder,
     BlunderReview,
     GameSession,
+    ImportedGame,
     Move,
     Position,
     SessionMove,
@@ -91,6 +92,10 @@ def _load_seed_users() -> dict[str, SeedUser]:
         "empty": SeedUser(
             username=os.getenv("E2E_EMPTY_USERNAME", "e2e_empty_user"),
             password=os.getenv("E2E_EMPTY_PASSWORD", "e2e-pass-123"),
+        ),
+        "imported": SeedUser(
+            username=os.getenv("E2E_IMPORTED_USERNAME", "e2e_imported_user"),
+            password=os.getenv("E2E_IMPORTED_PASSWORD", "e2e-pass-123"),
         ),
     }
 
@@ -296,6 +301,25 @@ def _seed_blunder_user(
         )
     )
 
+    _add_session_moves(
+        db,
+        session_id=session_id,
+        snapshots=snapshots,
+        blunder_index=blunder_index,
+        best_move_san=best_move_san,
+        eval_loss_cp=eval_loss_cp,
+    )
+
+
+def _add_session_moves(
+    db: Session,
+    *,
+    session_id: uuid.UUID,
+    snapshots: list[MoveSnapshot],
+    blunder_index: int,
+    best_move_san: str,
+    eval_loss_cp: int,
+) -> None:
     for idx, snapshot in enumerate(snapshots):
         classification = "blunder" if idx == blunder_index else "good"
         eval_delta = eval_loss_cp if idx == blunder_index else 15
@@ -315,6 +339,52 @@ def _seed_blunder_user(
                 classification=classification,
             )
         )
+
+
+def _seed_imported_game(db: Session, user: User) -> None:
+    """One game imported from Lichess, with an opponent name long enough to need cutting."""
+    ended_at = datetime.now(timezone.utc) - timedelta(days=1)
+    pgn, snapshots, _positions = _build_pgn_and_line([
+        "d4", "d5", "c4", "e6", "Nc3", "Nf6", "Bg5", "Be7",
+        "Bxf6", "Bxf6", "e3", "c5", "dxc5", "O-O", "Nf3",
+    ])
+    session = GameSession(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        source="lichess",
+        started_at=ended_at - timedelta(minutes=10),
+        ended_at=ended_at,
+        status="ended",
+        result="loss",
+        engine_elo=None,
+        is_rated=True,
+        player_color="white",
+        pgn=pgn,
+    )
+    db.add(session)
+    db.flush()
+    db.add(
+        ImportedGame(
+            session_id=session.id,
+            user_id=user.id,
+            source="lichess",
+            external_id="e2eGame1",
+            source_username="e2e_player",
+            opponent_name="an_opponent_with_a_long_name_",
+            opponent_rating=1834,
+            player_rating=1790,
+            speed="blitz",
+            termination="resign",
+        )
+    )
+    _add_session_moves(
+        db,
+        session_id=session.id,
+        snapshots=snapshots,
+        blunder_index=6,
+        best_move_san="Nf3",
+        eval_loss_cp=70,
+    )
 
 
 def _seed_due_review(db: Session, user: User) -> None:
@@ -388,6 +458,7 @@ def seed_database(database_url: str, *, reset: bool) -> dict[str, SeedUser]:
             review_passed=True,
             result="draw",
         )
+        _seed_imported_game(db, _get_or_create_user(db, users["imported"]))
 
         db.commit()
 

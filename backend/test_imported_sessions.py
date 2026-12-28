@@ -86,8 +86,10 @@ def _add_session(db, *, source, is_rated=True, user_id=USER_ID, hours_ago=2):
     return session
 
 
-def add_import(db, *, is_rated=True, user_id=USER_ID, family=None):
-    session = _add_session(db, source="lichess", is_rated=is_rated, user_id=user_id)
+def add_import(db, *, is_rated=True, user_id=USER_ID, family=None, hours_ago=2):
+    session = _add_session(
+        db, source="lichess", is_rated=is_rated, user_id=user_id, hours_ago=hours_ago
+    )
     db.add(ImportedGame(
         session_id=session.id,
         user_id=user_id,
@@ -167,7 +169,116 @@ def test_history_lists_an_import_without_an_engine_level(client, auth_headers, d
     (game,) = response.json()["games"]
     assert game["session_id"] == str(session.id)
     assert game["engine_elo"] is None
+    assert game["source"] == "lichess"
+    assert (game["opponent_name"], game["opponent_rating"]) == ("opponent", 1600)
     assert game["summary"]["total_moves"] == len(SANS)
+
+
+def history_pages(client, headers, *, limit, source="all"):
+    """Every page of /api/history, following next_cursor to the end."""
+    pages, params = [], {"limit": limit, "source": source}
+    while True:
+        response = client.get("/api/history", params=params, headers=headers)
+        assert response.status_code == 200
+        pages.append(response.json())
+        cursor = pages[-1]["next_cursor"]
+        if cursor is None:
+            return pages
+        assert len(pages[-1]["games"]) == limit
+        params["cursor"] = cursor
+
+
+def seed_paging_games(db):
+    """Games whose order needs the tie-break and the NULL fallback, newest first."""
+    base = datetime(2026, 3, 1, 12, 0, 0, 123456, tzinfo=timezone.utc)
+
+    def played(ended_at, started_at):
+        session = _add_session(db, source="ghostreplay")
+        session.ended_at, session.started_at = ended_at, started_at
+        return session
+
+    early = base - timedelta(days=5)
+    tied = [played(base, early) for _ in range(3)]
+    # Never ended: it sorts by its start, between the ties and the oldest game.
+    unended = played(None, base - timedelta(microseconds=1))
+    tied_with_unended = played(base - timedelta(microseconds=1), early)
+    oldest = played(base - timedelta(days=1), early)
+    db.commit()
+
+    def newest_id_first(*sessions):
+        return [str(i) for i in sorted((s.id for s in sessions), reverse=True)]
+
+    return [
+        *newest_id_first(*tied),
+        *newest_id_first(unended, tied_with_unended),
+        str(oldest.id),
+    ]
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3, 6, 100])
+def test_history_pages_return_every_game_once(client, auth_headers, db_session, limit):
+    expected = seed_paging_games(db_session)
+    _add_session(db_session, source="ghostreplay", user_id=456)
+    db_session.commit()
+    pages = history_pages(client, auth_headers(user_id=USER_ID), limit=limit)
+    assert [g["session_id"] for page in pages for g in page["games"]] == expected
+    assert len(pages) == -(-len(expected) // limit)
+
+
+def test_history_source_filter(client, auth_headers, db_session):
+    headers = auth_headers(user_id=USER_ID)
+    # The import is the oldest game, so it is not on the first page of one.
+    imported = add_import(db_session, hours_ago=9)
+    played = [_add_session(db_session, source="ghostreplay", hours_ago=h) for h in (1, 2, 3)]
+    db_session.commit()
+
+    def ids(source, limit):
+        pages = history_pages(client, headers, limit=limit, source=source)
+        assert all(page["has_imported_games"] for page in pages)
+        return [g["session_id"] for page in pages for g in page["games"]]
+
+    for limit in (1, 50):
+        assert ids("all", limit) == [str(s.id) for s in (*played, imported)]
+        assert ids("ghostreplay", limit) == [str(s.id) for s in played]
+        assert ids("lichess", limit) == [str(imported.id)]
+
+
+def test_has_imported_games_is_per_user(client, auth_headers, db_session):
+    add_import(db_session, user_id=456)
+    _add_session(db_session, source="ghostreplay")
+    db_session.commit()
+    headers = auth_headers(user_id=USER_ID)
+    for source in ("all", "lichess"):
+        body = client.get(f"/api/history?source={source}", headers=headers).json()
+        assert body["has_imported_games"] is False
+
+
+@pytest.mark.parametrize("color", ["white", "black"])
+def test_an_import_links_to_its_lichess_page(client, auth_headers, db_session, color):
+    headers = auth_headers(user_id=USER_ID)
+    imported = add_import(db_session)
+    imported.player_color = color
+    played = _add_session(db_session, source="ghostreplay")
+    db_session.commit()
+    external_id = db_session.get(ImportedGame, imported.id).external_id
+    expected = {
+        str(imported.id): ("lichess", f"https://lichess.org/game/{external_id}/{color}"),
+        str(played.id): ("ghostreplay", None),
+    }
+
+    games = client.get("/api/history", headers=headers).json()["games"]
+    assert {g["session_id"]: (g["source"], g["external_url"]) for g in games} == expected
+    for session_id, fields in expected.items():
+        body = client.get(f"/api/session/{session_id}/analysis", headers=headers).json()
+        assert (body["source"], body["external_url"]) == fields
+
+
+@pytest.mark.parametrize("view", ["analysis", "openings"])
+def test_an_import_is_reviewed_by_its_owner_only(client, auth_headers, db_session, view):
+    session = add_import(db_session)
+    url = f"/api/session/{session.id}/{view}"
+    assert client.get(url, headers=auth_headers(user_id=USER_ID)).status_code == 200
+    assert client.get(url, headers=auth_headers(user_id=456)).status_code == 403
 
 
 @pytest.mark.parametrize("is_rated", [True, False])

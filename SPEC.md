@@ -428,8 +428,11 @@ Both normal game completion and a drill's natural terminal result reconcile a
 verified missing PGN tail before exposing that session to opening evidence.
 
 The post-game view reads that account-owned saved session and its persisted
-move analysis. History lists ended sessions visible to that account, and
-selecting an item opens the same review journey. A rated terminal outcome also
+move analysis. History lists ended sessions visible to that account, newest
+first and in pages, so every game can be reached; selecting an item opens the
+same review journey. A game imported from Lichess is labeled there and on its
+analysis page with a link to the original, and a player who has such games can
+filter the list by source. A rated terminal outcome also
 persists an Elo result and returns its change for the post-game experience;
 unrated and abandoned games have no rating result.
 

@@ -153,6 +153,35 @@ const HISTORY_RESPONSE = [
   },
 ];
 
+/** One /api/history answer. */
+const historyPage = (games: unknown[], rest: Record<string, unknown> = {}) => ({
+  games,
+  next_cursor: null,
+  has_imported_games: false,
+  ...rest,
+});
+
+/** A played game with its own opening name, to find its row by. */
+const playedGame = (session_id: string, opening_name: string) => ({
+  ...HISTORY_RESPONSE[0],
+  session_id,
+  opening_name,
+  source: 'ghostreplay',
+  external_url: null,
+});
+
+const IMPORTED_GAME = {
+  ...HISTORY_RESPONSE[0],
+  session_id: 'imp-1',
+  result: 'loss',
+  engine_elo: null,
+  opening_name: 'Italian Game',
+  source: 'lichess',
+  external_url: 'https://lichess.org/game/abcd1234/white',
+  opponent_name: 'some_opponent',
+  opponent_rating: 1712,
+};
+
 const ANALYSIS_RESPONSE = {
   session_id: 'abc-123',
   player_color: 'white',
@@ -208,7 +237,7 @@ describe('HistoryPage', () => {
   });
 
   it('fetches history and analysis, then renders board with initialMoveIndex=0 for non-empty game', async () => {
-    mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+    mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
     mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
 
     render(
@@ -245,7 +274,7 @@ describe('HistoryPage', () => {
     ];
 
     it('drops the list and selection at sign-out and loads the next account', async () => {
-      mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+      mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
       mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
       const { rerender } = render(ui());
       await screen.findByTestId('analysis-board');
@@ -260,7 +289,7 @@ describe('HistoryPage', () => {
       expect(screen.getByText('Loading games...')).toBeInTheDocument();
       expect(mockFetchHistory).not.toHaveBeenCalled();
 
-      mockFetchHistory.mockResolvedValue(gamesOf('next-1', 'French Defense'));
+      mockFetchHistory.mockResolvedValue(historyPage(gamesOf('next-1', 'French Defense')));
       signIn(2);
       rerender(ui());
       expect(await screen.findByTestId('analysis-board')).toHaveAttribute(
@@ -279,11 +308,11 @@ describe('HistoryPage', () => {
       );
       const { rerender } = render(ui());
 
-      mockFetchHistory.mockResolvedValue([]);
+      mockFetchHistory.mockResolvedValue(historyPage([]));
       signIn(2);
       rerender(ui());
       await screen.findByText('No games played yet');
-      await act(async () => answerOldHistory(HISTORY_RESPONSE));
+      await act(async () => answerOldHistory(historyPage(HISTORY_RESPONSE)));
 
       expect(screen.getByText('No games played yet')).toBeInTheDocument();
       expect(mockFetchAnalysis).not.toHaveBeenCalled();
@@ -300,7 +329,7 @@ describe('HistoryPage', () => {
 
   it('cycles the board through the player union when the You header is clicked', async () => {
     const user = userEvent.setup();
-    mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+    mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
     // playerColor = white → player moves at even indices: blunder@0, mistake@2,
     // inaccuracy@4. Union sorted by index = [0, 2, 4].
     mockFetchAnalysis.mockResolvedValue({
@@ -342,7 +371,7 @@ describe('HistoryPage', () => {
         opening_name: 'French Defense',
       },
     ];
-    mockFetchHistory.mockResolvedValue(twoGames);
+    mockFetchHistory.mockResolvedValue(historyPage(twoGames));
     mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
 
     render(
@@ -367,7 +396,7 @@ describe('HistoryPage', () => {
 
   it('places the game selector inside the analysis board on narrow screens', async () => {
     setMatchMedia(true);
-    mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+    mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
     mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
 
     render(
@@ -384,7 +413,7 @@ describe('HistoryPage', () => {
   });
 
   it('fetches history and analysis, then renders board without initialMoveIndex for empty game', async () => {
-    mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+    mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
     mockFetchAnalysis.mockResolvedValue({ ...ANALYSIS_RESPONSE, moves: [] });
 
     render(
@@ -401,7 +430,7 @@ describe('HistoryPage', () => {
   });
 
   it('fetches and renders the opening lineage once analysis moves arrive', async () => {
-    mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+    mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
     mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
     mockFetchSessionOpenings.mockResolvedValue({
       player_color: 'white',
@@ -443,7 +472,7 @@ describe('HistoryPage', () => {
 
   it('clicking an opening chip jumps the board to the matching move index', async () => {
     const user = userEvent.setup();
-    mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+    mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
     mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
     mockFetchSessionOpenings.mockResolvedValue({
       player_color: 'white',
@@ -486,7 +515,7 @@ describe('HistoryPage', () => {
 
   it('does not jump the board when the crossing move is beyond the loaded analysis', async () => {
     const user = userEvent.setup();
-    mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+    mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
     // Analysis has only 3 moves loaded...
     mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
     mockFetchSessionOpenings.mockResolvedValue({
@@ -549,7 +578,7 @@ describe('HistoryPage', () => {
     screen.queryByRole('button', { name: /^Collapse .* details$/ });
 
   it('expands the lineage card the board is showing, following the board cursor', async () => {
-    mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+    mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
     mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
     mockFetchSessionOpenings.mockResolvedValue({
       player_color: 'white',
@@ -593,7 +622,7 @@ describe('HistoryPage', () => {
   });
 
   it('collapses the synchronized card when the board enters a variation', async () => {
-    mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+    mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
     mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
     mockFetchSessionOpenings.mockResolvedValue({
       player_color: 'white',
@@ -633,7 +662,7 @@ describe('HistoryPage', () => {
       HISTORY_RESPONSE[0],
       { ...HISTORY_RESPONSE[0], session_id: 'def-456', result: 'resign', opening_name: 'French Defense' },
     ];
-    mockFetchHistory.mockResolvedValue(twoGames);
+    mockFetchHistory.mockResolvedValue(historyPage(twoGames));
     mockFetchAnalysis.mockImplementation(async (id: string) => ({
       ...ANALYSIS_RESPONSE,
       session_id: id,
@@ -678,7 +707,7 @@ describe('HistoryPage', () => {
 
   it('Start Drill from an opening chip navigates to /play with drillSetup state', async () => {
     const user = userEvent.setup();
-    mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+    mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
     mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
     mockFetchSessionOpenings.mockResolvedValue({
       player_color: 'white',
@@ -726,7 +755,7 @@ describe('HistoryPage', () => {
   });
 
   it('does not fetch openings when analysis has no moves (avoids stale-empty race)', async () => {
-    mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+    mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
     mockFetchAnalysis.mockResolvedValue({ ...ANALYSIS_RESPONSE, moves: [] });
 
     render(
@@ -744,7 +773,7 @@ describe('HistoryPage', () => {
 
   it('selecting a different game in the dropdown updates the analysis', async () => {
     const user = userEvent.setup();
-    mockFetchHistory.mockResolvedValue([
+    mockFetchHistory.mockResolvedValue(historyPage([
       ...HISTORY_RESPONSE,
       {
         session_id: 'def-456',
@@ -755,7 +784,7 @@ describe('HistoryPage', () => {
         opening_name: 'French Defense',
         summary: { total_moves: 30, blunders: 1, mistakes: 0, inaccuracies: 1, average_centipawn_loss: 18, accuracy: 80 },
       },
-    ]);
+    ]));
     mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
 
     render(
@@ -785,11 +814,11 @@ describe('HistoryPage', () => {
       player_color,
       opening_name,
     });
-    mockFetchHistory.mockResolvedValue([
+    mockFetchHistory.mockResolvedValue(historyPage([
       game('g1', 'white', 'Ruy Lopez'),
       game('g2', 'white', 'Italian Game'),
       game('g3', 'black', 'French Defense'),
-    ]);
+    ]));
     mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
 
     render(
@@ -814,8 +843,177 @@ describe('HistoryPage', () => {
     await waitFor(() => expect(colours()).toEqual(['white', 'black']));
   });
 
+  describe('game list', () => {
+    const openSelector = async (user: ReturnType<typeof userEvent.setup>) => {
+      await screen.findByTestId('analysis-board');
+      await user.click(screen.getByRole('button', { name: /^(Win|Loss) vs/ }));
+    };
+    const openings = () =>
+      screen
+        .getAllByRole('option')
+        .map((row) => row.querySelector('.custom-dropdown__opening')?.textContent);
+    const deferred = () => {
+      let resolve: (value: unknown) => void = () => {};
+      const promise = new Promise((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+    const renderPage = () =>
+      render(
+        <MemoryRouter>
+          <HistoryPage />
+        </MemoryRouter>,
+      );
+    const NEW = playedGame('new', 'Ruy Lopez');
+    const OLD = playedGame('old', 'French Defense');
+
+    beforeEach(() => {
+      mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
+    });
+
+    it('has no source filter for a player without imports', async () => {
+      const user = userEvent.setup();
+      mockFetchHistory.mockResolvedValue(historyPage([NEW]));
+      renderPage();
+      await openSelector(user);
+      expect(screen.queryByRole('group', { name: 'Show games from' })).toBeNull();
+      expect(screen.queryByRole('link', { name: 'View this game on Lichess' })).toBeNull();
+    });
+
+    it('filters the list and leaves the selected game on the board', async () => {
+      const user = userEvent.setup();
+      mockFetchHistory.mockImplementation(async ({ source }: { source: string }) =>
+        historyPage(source === 'lichess' ? [IMPORTED_GAME] : [NEW, IMPORTED_GAME], {
+          has_imported_games: true,
+        }),
+      );
+      renderPage();
+      await openSelector(user);
+      await user.click(screen.getByRole('button', { name: 'Lichess' }));
+
+      await waitFor(() => expect(openings()).toEqual(['Italian Game']));
+      expect(mockFetchHistory).toHaveBeenLastCalledWith(
+        expect.objectContaining({ source: 'lichess' }),
+      );
+      expect(screen.getByTestId('analysis-board')).toHaveAttribute('data-session-id', 'new');
+      expect(mockFetchAnalysis).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows the list of the last filter chosen when an older answer arrives after it', async () => {
+      const user = userEvent.setup();
+      const lichess = deferred();
+      mockFetchHistory.mockImplementation(({ source }: { source: string }) =>
+        source === 'lichess'
+          ? lichess.promise
+          : Promise.resolve(
+              historyPage(source === 'all' ? [NEW, IMPORTED_GAME] : [NEW], {
+                has_imported_games: true,
+              }),
+            ),
+      );
+      renderPage();
+      await openSelector(user);
+      await user.click(screen.getByRole('button', { name: 'Lichess' }));
+      await user.click(screen.getByRole('button', { name: 'Ghost Replay' }));
+      await waitFor(() => expect(openings()).toEqual(['Ruy Lopez']));
+
+      await act(async () => lichess.resolve(historyPage([IMPORTED_GAME])));
+      expect(openings()).toEqual(['Ruy Lopez']);
+    });
+
+    it('keeps the board when a filter change fails, and can retry', async () => {
+      const user = userEvent.setup();
+      mockFetchHistory.mockResolvedValueOnce(
+        historyPage([NEW, IMPORTED_GAME], { has_imported_games: true }),
+      );
+      mockFetchHistory.mockRejectedValueOnce(new Error('Network error'));
+      renderPage();
+      await openSelector(user);
+      await user.click(screen.getByRole('button', { name: 'Lichess' }));
+
+      const retry = await screen.findByRole('button', { name: 'Retry' });
+      expect(screen.getByTestId('analysis-board')).toHaveAttribute('data-session-id', 'new');
+      expect(document.querySelector('.history-shell__error')).toBeNull();
+
+      mockFetchHistory.mockResolvedValue(
+        historyPage([IMPORTED_GAME], { has_imported_games: true }),
+      );
+      await user.click(retry);
+      await waitFor(() => expect(openings()).toEqual(['Italian Game']));
+      expect(mockFetchHistory).toHaveBeenLastCalledWith(
+        expect.objectContaining({ source: 'lichess' }),
+      );
+    });
+
+    it('loads older games into the open list and opens one', async () => {
+      const user = userEvent.setup();
+      mockFetchHistory.mockImplementation(async ({ cursor }: { cursor?: string }) =>
+        cursor === 'c1' ? historyPage([OLD]) : historyPage([NEW], { next_cursor: 'c1' }),
+      );
+      renderPage();
+      await openSelector(user);
+      await user.click(screen.getByRole('button', { name: 'Load older games' }));
+
+      await waitFor(() => expect(openings()).toEqual(['Ruy Lopez', 'French Defense']));
+      expect(screen.queryByRole('button', { name: 'Load older games' })).toBeNull();
+      await user.click(screen.getByText('French Defense'));
+      await waitFor(() => expect(mockFetchAnalysis).toHaveBeenLastCalledWith('old'));
+    });
+
+    it('keeps the loaded games when older ones fail to load, and can retry', async () => {
+      const user = userEvent.setup();
+      mockFetchHistory.mockResolvedValueOnce(historyPage([NEW], { next_cursor: 'c1' }));
+      mockFetchHistory.mockRejectedValueOnce(new Error('Network error'));
+      mockFetchHistory.mockResolvedValueOnce(historyPage([OLD]));
+      renderPage();
+      await openSelector(user);
+      await user.click(screen.getByRole('button', { name: 'Load older games' }));
+      const retry = await screen.findByRole('button', { name: 'Retry' });
+      expect(openings()).toEqual(['Ruy Lopez']);
+      expect(screen.getByTestId('analysis-board')).toBeInTheDocument();
+
+      await user.click(retry);
+      await waitFor(() => expect(openings()).toEqual(['Ruy Lopez', 'French Defense']));
+    });
+
+    it('drops older games that arrive after the filter has changed', async () => {
+      const user = userEvent.setup();
+      const older = deferred();
+      mockFetchHistory.mockImplementation(
+        ({ source, cursor }: { source: string; cursor?: string }) =>
+          cursor
+            ? older.promise
+            : Promise.resolve(
+                historyPage(source === 'lichess' ? [IMPORTED_GAME] : [NEW], {
+                  next_cursor: source === 'lichess' ? null : 'c1',
+                  has_imported_games: true,
+                }),
+              ),
+      );
+      renderPage();
+      await openSelector(user);
+      await user.click(screen.getByRole('button', { name: 'Load older games' }));
+      await user.click(screen.getByRole('button', { name: 'Lichess' }));
+      await waitFor(() => expect(openings()).toEqual(['Italian Game']));
+
+      await act(async () => older.resolve(historyPage([OLD])));
+      expect(openings()).toEqual(['Italian Game']);
+    });
+
+    it('links an imported game to its Lichess page', async () => {
+      mockFetchHistory.mockResolvedValue(
+        historyPage([IMPORTED_GAME], { has_imported_games: true }),
+      );
+      renderPage();
+      expect(
+        await screen.findByRole('link', { name: 'View this game on Lichess' }),
+      ).toHaveAttribute('href', IMPORTED_GAME.external_url);
+    });
+  });
+
   it('shows empty state when no games played', async () => {
-    mockFetchHistory.mockResolvedValue([]);
+    mockFetchHistory.mockResolvedValue(historyPage([]));
 
     render(
       <MemoryRouter>
@@ -837,7 +1035,7 @@ describe('HistoryPage', () => {
   // longer flicker in mid-poll as though it were the final answer.
   describe('no-analysis summary panel', () => {
     it('renders an em-dash for Avg CPL when no player move was evaluated', async () => {
-      mockFetchHistory.mockResolvedValue(UNANALYZED_HISTORY_RESPONSE);
+      mockFetchHistory.mockResolvedValue(historyPage(UNANALYZED_HISTORY_RESPONSE));
       mockFetchAnalysis.mockRejectedValue(new ApiError('no analysis', { status: 404 }));
 
       render(
@@ -854,7 +1052,7 @@ describe('HistoryPage', () => {
     });
 
     it('renders a genuine Avg CPL of 0 as "0" — perfect play, not missing data', async () => {
-      mockFetchHistory.mockResolvedValue([
+      mockFetchHistory.mockResolvedValue(historyPage([
         {
           ...UNANALYZED_HISTORY_RESPONSE[0],
           summary: {
@@ -863,7 +1061,7 @@ describe('HistoryPage', () => {
             average_centipawn_loss: 0,
           },
         },
-      ]);
+      ]));
       mockFetchAnalysis.mockRejectedValue(new ApiError('no analysis', { status: 404 }));
 
       render(
@@ -938,7 +1136,7 @@ describe('HistoryPage', () => {
       }));
 
     it('promotes a played move equal to the TRUSTED position best before computing stats', async () => {
-      mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+      mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
       mockFetchAnalysis.mockResolvedValue(PROJECTION_ANALYSIS(true));
 
       render(
@@ -964,7 +1162,7 @@ describe('HistoryPage', () => {
     });
 
     it('leaves the move alone when the position is UNTRUSTED — and the stats say so', async () => {
-      mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+      mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
       mockFetchAnalysis.mockResolvedValue(PROJECTION_ANALYSIS(false));
 
       render(
@@ -1054,7 +1252,7 @@ describe('HistoryPage', () => {
       );
 
     it('keeps the active processing notice while polls are still running', async () => {
-      mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+      mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
       mockFetchAnalysis.mockResolvedValue(INCOMPLETE);
 
       renderPage();
@@ -1088,7 +1286,7 @@ describe('HistoryPage', () => {
         ),
         summary: { ...unresolved.summary, accuracy: 87 },
       };
-      mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+      mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
       mockFetchAnalysis
         .mockResolvedValueOnce(unresolved)
         .mockResolvedValueOnce(repaired);
@@ -1113,8 +1311,66 @@ describe('HistoryPage', () => {
       expect(mockFetchAnalysis).toHaveBeenCalledTimes(2);
     });
 
+    describe('list refresh after waiting for an analysis', () => {
+      const row = (id: string, opening: string) => playedGame(id, opening);
+      const openings = () =>
+        screen
+          .getAllByRole('option')
+          .map((option) => option.querySelector('.custom-dropdown__opening')?.textContent);
+
+      /** Load two pages, then let the poll finish with `fresh` as the newest page. */
+      const refreshWith = async (fresh: unknown[]) => {
+        mockFetchAnalysis
+          .mockResolvedValueOnce(INCOMPLETE)
+          .mockResolvedValue(ANALYSIS_RESPONSE);
+        mockFetchHistory
+          .mockResolvedValueOnce(historyPage([row('g3', 'Old name')], { next_cursor: 'c1' }))
+          .mockResolvedValueOnce(historyPage([row('g2', 'French')], { next_cursor: 'c2' }))
+          .mockResolvedValueOnce(historyPage(fresh, { next_cursor: 'fresh' }));
+        renderPage();
+        await settle();
+        fireEvent.click(screen.getByRole('button', { name: /Win vs 1500/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Load older games' }));
+        await settle();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+        });
+        expect(mockFetchHistory).toHaveBeenCalledTimes(3);
+      };
+
+      it('updates and adds rows, and keeps the loaded pages, the cursor and the selection', async () => {
+        await refreshWith([row('g4', 'Caro-Kann'), row('g3', 'New name')]);
+
+        expect(openings()).toEqual(['Caro-Kann', 'New name', 'French']);
+        expect(screen.getByRole('button', { name: /Win vs 1500/ })).toHaveTextContent('New name');
+        expect(screen.getByTestId('analysis-board')).toHaveAttribute('data-session-id', 'g3');
+
+        mockFetchHistory.mockResolvedValueOnce(historyPage([row('g1', 'Dutch')]));
+        fireEvent.click(screen.getByRole('button', { name: 'Load older games' }));
+        await settle();
+        expect(mockFetchHistory).toHaveBeenLastCalledWith(
+          expect.objectContaining({ cursor: 'c2' }),
+        );
+        expect(openings()).toEqual(['Caro-Kann', 'New name', 'French', 'Dutch']);
+      });
+
+      it('drops a page that shares no game with the list', async () => {
+        await refreshWith([row('g9', 'Caro-Kann'), row('g8', 'Dutch')]);
+        expect(openings()).toEqual(['Old name', 'French']);
+      });
+
+      it('does not run when the first answer was complete', async () => {
+        mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
+        mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
+        renderPage();
+        await settle();
+        expect(screen.getByTestId('analysis-board')).toBeInTheDocument();
+        expect(mockFetchHistory).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('stays in the loading state through the retry window, claiming nothing about a payload it never got', async () => {
-      mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+      mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
       mockFetchAnalysis.mockRejectedValue(new Error('Network error'));
 
       renderPage();
@@ -1138,7 +1394,7 @@ describe('HistoryPage', () => {
       // Guards the unconditional setAnalysisLoading(false): the retry is not the initial
       // attempt, so an isInitial-guarded clear would leave the pane on "Loading
       // analysis..." forever with a good payload in hand.
-      mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+      mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
       mockFetchAnalysis
         .mockRejectedValueOnce(new Error('Network error'))
         .mockResolvedValue(ANALYSIS_RESPONSE);
@@ -1158,7 +1414,7 @@ describe('HistoryPage', () => {
     });
 
     it('goes terminal-incomplete when the payload never completes', async () => {
-      mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+      mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
       mockFetchAnalysis.mockResolvedValue(INCOMPLETE);
 
       renderPage();
@@ -1179,7 +1435,7 @@ describe('HistoryPage', () => {
     });
 
     it('keeps the board and goes stale when refresh polls fail transiently to exhaustion', async () => {
-      mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+      mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
       mockFetchAnalysis
         .mockResolvedValueOnce(INCOMPLETE)
         .mockRejectedValue(new Error('Network error'));
@@ -1195,7 +1451,7 @@ describe('HistoryPage', () => {
     });
 
     it('keeps the board and goes stale when a refresh poll fails permanently', async () => {
-      mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+      mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
       mockFetchAnalysis
         .mockResolvedValueOnce(INCOMPLETE)
         .mockRejectedValue(new ApiError('Game session not found', { status: 404 }));
@@ -1218,7 +1474,7 @@ describe('HistoryPage', () => {
     });
 
     it('surfaces an analysis load failure when no payload ever arrives', async () => {
-      mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+      mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
       mockFetchAnalysis.mockRejectedValue(new Error('Network error'));
 
       renderPage();
@@ -1231,7 +1487,7 @@ describe('HistoryPage', () => {
     });
 
     it('stops polling immediately on a permanent error on the initial fetch', async () => {
-      mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+      mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
       mockFetchAnalysis.mockRejectedValue(
         new ApiError('Game session not found', { status: 404 }),
       );
@@ -1247,7 +1503,7 @@ describe('HistoryPage', () => {
     });
 
     it('clears a terminal notice when a different game is selected', async () => {
-      mockFetchHistory.mockResolvedValue(TWO_GAMES);
+      mockFetchHistory.mockResolvedValue(historyPage(TWO_GAMES));
       mockFetchAnalysis.mockImplementation((id: string) =>
         id === 'def-456' ? Promise.resolve(ANALYSIS_RESPONSE) : Promise.resolve(INCOMPLETE),
       );
@@ -1269,7 +1525,7 @@ describe('HistoryPage', () => {
     // selector — and selecting another game does not clear it. That is a dead end.
     describe('analysis failure does not blank the page', () => {
       it('keeps the list, the selector and the summary fallback, and reports in-pane', async () => {
-        mockFetchHistory.mockResolvedValue(HISTORY_RESPONSE);
+        mockFetchHistory.mockResolvedValue(historyPage(HISTORY_RESPONSE));
         mockFetchAnalysis.mockRejectedValue(
           new ApiError('Game session not found', { status: 404 }),
         );
@@ -1286,7 +1542,7 @@ describe('HistoryPage', () => {
       });
 
       it('recovers when another game is selected', async () => {
-        mockFetchHistory.mockResolvedValue(TWO_GAMES);
+        mockFetchHistory.mockResolvedValue(historyPage(TWO_GAMES));
         mockFetchAnalysis.mockImplementation((id: string) =>
           id === 'def-456'
             ? Promise.resolve(ANALYSIS_RESPONSE)
@@ -1305,7 +1561,7 @@ describe('HistoryPage', () => {
 
       it('leaves a working selector in the pane on narrow screens, where the board carries it', async () => {
         setMatchMedia(true);
-        mockFetchHistory.mockResolvedValue(TWO_GAMES);
+        mockFetchHistory.mockResolvedValue(historyPage(TWO_GAMES));
         mockFetchAnalysis.mockImplementation((id: string) =>
           id === 'def-456'
             ? Promise.resolve(ANALYSIS_RESPONSE)

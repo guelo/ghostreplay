@@ -2,9 +2,7 @@ import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   ApiError,
-  fetchHistory,
   fetchAnalysis,
-  type HistoryGame,
   type SessionAnalysis,
   type OpeningLineageItem,
 } from "../utils/api";
@@ -12,9 +10,11 @@ import AnalysisBoard, { type AnalysisBoardRef } from "../components/AnalysisBoar
 import GameSelector from "../components/GameSelector";
 import GameReviewStats from "../components/GameReviewStats";
 import GameOpeningLineage from "../components/GameOpeningLineage";
+import LichessLink from "../components/LichessLink";
 import AccountBoundary from "../components/AccountBoundary";
 import AppNav from "../components/AppNav";
 import { useGameReviewStats } from "../hooks/useGameReviewStats";
+import { useHistoryGames } from "../hooks/useHistoryGames";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useOpeningStreakRecords } from "../hooks/useOpeningStreakRecords";
 import { useSessionOpenings } from "../hooks/useSessionOpenings";
@@ -37,15 +37,12 @@ function HistoryContent() {
   const navigate = useNavigate();
   const isNarrow = useMediaQuery("(max-width: 720px)");
 
-  const [games, setGames] = useState<HistoryGame[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  // Page-level: the history LIST failed. Hides the whole selected-game area, so nothing
-  // in the analysis path may ever write to it — an analysis failure would take the game
-  // selector down with it (on narrow screens the selector lives inside the board).
-  const [error, setError] = useState<string | null>(null);
+  const history = useHistoryGames();
+  const { games, selectedGame, selectGame, refreshNewest } = history;
+  const selectedId = selectedGame?.session_id ?? null;
   const [analysis, setAnalysis] = useState<SessionAnalysis | null>(null);
-  const [analysisLoading, setAnalysisLoading] = useState(false);
+  // True from the start: the first list selects a game, which loads its analysis.
+  const [analysisLoading, setAnalysisLoading] = useState(true);
   const [analysisProcessing, setAnalysisProcessing] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   // Terminal outcome of polling: the payload never completed ('incomplete'), or a poll
@@ -61,34 +58,6 @@ function HistoryContent() {
   const hasPayloadRef = useRef(false);
   const pollCountRef = useRef(0);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchHistory()
-      .then((data) => {
-        if (cancelled) return;
-        setGames(data);
-        if (data.length > 0) {
-          setAnalysisLoading(true);
-          setAnalysis(null);
-          setSelectedId(data[0].session_id);
-        } else {
-          setSelectedId(null);
-          setAnalysis(null);
-          setAnalysisLoading(false);
-        }
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Failed to load history");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -126,9 +95,8 @@ function HistoryContent() {
             }, POLL_INTERVAL_MS);
           } else if (!stillProcessing) {
             setAnalysisProcessing(false);
-            fetchHistory()
-              .then((fresh) => { if (!cancelled) setGames(fresh); })
-              .catch(() => {});
+            // The game's row was loaded before its analysis was complete.
+            if (pollCountRef.current > 0) refreshNewest();
           } else {
             // Out of attempts on a payload that never completed. Nothing server-side
             // will finish it, so stop claiming it is still processing.
@@ -174,7 +142,7 @@ function HistoryContent() {
         pollTimerRef.current = null;
       }
     };
-  }, [selectedId]);
+  }, [selectedId, refreshNewest]);
 
   // Opening lineage once analysis exists / when its move set grows. Keyed off
   // analysis.moves.length (not selectedId alone) so a one-shot fetch does not
@@ -190,34 +158,40 @@ function HistoryContent() {
       refetchKey: analysisMoveCount,
     });
 
-  const selectedGame = games.find((g) => g.session_id === selectedId) ?? null;
   const playerColor = (selectedGame?.player_color as 'white' | 'black') ?? 'white';
   // Keyed by colour alone, so moving between games does not rescan every game.
   const streakRecords = useOpeningStreakRecords(selectedGame ? playerColor : null);
   const handleGameChange = useCallback((id: string) => {
-    if (id && id !== selectedId) {
+    const game = games.find((g) => g.session_id === id);
+    if (game && id !== selectedId) {
       captureEvent("history_game_selected", {
         session_id: id,
-        result: games.find((g) => g.session_id === id)?.result ?? null,
+        result: game.result,
       });
       setAnalysisLoading(true);
       setAnalysis(null);
-      setSelectedId(id);
+      selectGame(game);
     }
-  }, [selectedId, games]);
+  }, [selectedId, games, selectGame]);
 
-  const gameSelector = games.length > 0 ? (
+  const gameSelector = selectedGame ? (
     <div className="game-selector-row">
       <GameSelector
         games={games}
-        selectedId={selectedId}
+        selectedGame={selectedGame}
         onChange={handleGameChange}
+        status={history.status}
+        source={history.source}
+        showSourceFilter={history.hasImportedGames}
+        onSourceChange={history.showSource}
+        hasOlder={history.hasOlder}
+        olderStatus={history.olderStatus}
+        onLoadOlder={history.loadOlder}
       />
-      {selectedId && (
-        <Link to={`/game?id=${selectedId}`} className="game-share-link" aria-label="Open game analysis link">
-          &#x1F517;
-        </Link>
-      )}
+      {selectedGame.external_url && <LichessLink href={selectedGame.external_url} />}
+      <Link to={`/game?id=${selectedId}`} className="game-share-link" aria-label="Open game analysis link">
+        &#x1F517;
+      </Link>
     </div>
   ) : null;
 
@@ -286,11 +260,15 @@ function HistoryContent() {
     <>
       {!isNarrow && gameSelector}
 
-      {loading && <LoadingGames />}
+      {/* Only the first load, before any game is selected, reports on the page. Later
+          list requests report inside the selector and leave the selected game alone. */}
+      {!selectedGame && history.status === "loading" && <LoadingGames />}
 
-      {error && <p className="history-shell__error">{error}</p>}
+      {!selectedGame && history.status === "error" && (
+        <p className="history-shell__error">{history.error}</p>
+      )}
 
-      {!loading && !error && games.length === 0 && (
+      {!selectedGame && history.status === "ready" && (
         <div className="history-shell__empty">
           <span className="history-shell__empty-icon" aria-hidden="true">
             {"\u2654"}
@@ -305,7 +283,7 @@ function HistoryContent() {
         </div>
       )}
 
-      {!loading && !error && games.length > 0 && selectedGame && (
+      {selectedGame && (
         <div className="analysis-pane">
           <div className="analysis-pane__shell">
             {isNarrow && !boardVisible && gameSelector}

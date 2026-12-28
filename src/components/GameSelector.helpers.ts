@@ -8,11 +8,14 @@ export function formatShortDate(iso: string): string {
   });
 }
 
+/** An imported game has "win" or "loss": it can also end by resignation or on time. */
 export function resultLabel(result: string | null): string {
   switch (result) {
     case "checkmate_win":
+    case "win":
       return "Win";
     case "checkmate_loss":
+    case "loss":
       return "Loss";
     case "resign":
       return "Resigned";
@@ -27,8 +30,10 @@ export function resultLabel(result: string | null): string {
 export function resultClass(result: string | null): "win" | "loss" | "draw" {
   switch (result) {
     case "checkmate_win":
+    case "win":
       return "win";
     case "checkmate_loss":
+    case "loss":
     case "resign":
       return "loss";
     default:

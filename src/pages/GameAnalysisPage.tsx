@@ -11,8 +11,10 @@ import { isSessionAnalysisProcessing } from "../utils/sessionAnalysisStatus";
 import AnalysisBoard, { type AnalysisBoardRef } from "../components/AnalysisBoard";
 import GameReviewStats from "../components/GameReviewStats";
 import GameOpeningLineage from "../components/GameOpeningLineage";
+import LichessLink from "../components/LichessLink";
 import AppNav from "../components/AppNav";
 import { useGameReviewStats } from "../hooks/useGameReviewStats";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useOpeningStreakRecords } from "../hooks/useOpeningStreakRecords";
 import { useSessionOpenings } from "../hooks/useSessionOpenings";
 import { lineageDrillSelection } from "../openings/lineageDrill";
@@ -24,6 +26,7 @@ const POLL_MAX_ATTEMPTS = 60;
 
 function GameAnalysisPage() {
   const navigate = useNavigate();
+  const isNarrow = useMediaQuery("(max-width: 720px)");
   const [searchParams] = useSearchParams();
   const id = searchParams.get("id");
 
@@ -222,6 +225,12 @@ function GameAnalysisPage() {
       }, []),
     });
 
+  const lichessLink = analysis?.external_url ? (
+    <div className="game-selector-row">
+      <LichessLink href={analysis.external_url} />
+    </div>
+  ) : undefined;
+
   if (!id) {
     return <Navigate to="/play" replace />;
   }
@@ -247,6 +256,8 @@ function GameAnalysisPage() {
           {!loading && !error && analysis && playerColor && sideStats && projectedMoves && (
             <div className="analysis-pane">
               <div className="analysis-pane__shell">
+                {!isNarrow && lichessLink}
+
                 {processing && (
                   <p className="analysis-pane__processing">
                     Analysis still processing{"\u2026"}
@@ -276,6 +287,7 @@ function GameAnalysisPage() {
                   highlightedMoves={highlightedMoves}
                   onGraphMoveClick={handleGraphMoveClick}
                   onDisplayedMainlineIndexChange={setDisplayedMainlineIndex}
+                  mobileToolbar={lichessLink}
                   footer={
                     <>
                       <GameReviewStats

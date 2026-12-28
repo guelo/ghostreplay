@@ -157,10 +157,11 @@ The backend seed script (`backend/scripts/seed_e2e_data.py`) creates determinist
 - `e2e_due_user` / `e2e-pass-123` (has due blunder fixtures)
 - `e2e_stable_user` / `e2e-pass-123` (has non-due blunder fixtures)
 - `e2e_empty_user` / `e2e-pass-123` (no blunders)
+- `e2e_imported_user` / `e2e-pass-123` (one game imported from Lichess)
 - `e2e_srs_review_1..9` and `e2e_mobile_review_1..9` / `e2e-pass-123` (the due
   fixture again, each owned by one test)
 
-The first three are shared by tests running in any order, so no test may depend
+The first four are shared by tests running in any order, so no test may depend
 on their SRS state being untouched. A test that plays a real game into the seeded
 review position needs a review role of its own (`e2e/fixtures/accounts.ts`):
 grading the target resets its due date, and uploading a game through its line can

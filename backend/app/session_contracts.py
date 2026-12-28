@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import HTTPException
 from sqlalchemy import and_, case, or_
 
-from app.models import GameSession
+from app.models import GameSession, ImportedGame
 from app.ply_coordinates import ply_after
 
 SessionMode = Literal["normal", "drill"]
@@ -66,6 +66,16 @@ def ensure_played_session(session: GameSession) -> None:
             status_code=409,
             detail={"error_code": "IMPORTED_SESSION_READ_ONLY"},
         )
+
+
+def external_game_url(imported: ImportedGame | None, player_color: str) -> str | None:
+    """The page of an imported game, seen from the player's side. None for a played game.
+
+    This is Lichess's canonical URL; the shorter ``/{id}/{color}`` only redirects to it.
+    """
+    if imported is None:
+        return None
+    return f"https://lichess.org/game/{imported.external_id}/{player_color}"
 
 
 def resolve_drill_threshold(session: GameSession) -> int | None:

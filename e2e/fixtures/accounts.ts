@@ -1,4 +1,4 @@
-export type SharedUserRole = 'due' | 'stable' | 'empty'
+export type SharedUserRole = 'due' | 'stable' | 'empty' | 'imported'
 
 /**
  * A test that plays a real game into the seeded review position spends that
@@ -30,6 +30,10 @@ const sharedUsers: Record<SharedUserRole, SeedUser> = {
   empty: {
     username: valueOrDefault('E2E_EMPTY_USERNAME', 'e2e_empty_user'),
     password: valueOrDefault('E2E_EMPTY_PASSWORD', 'e2e-pass-123'),
+  },
+  imported: {
+    username: valueOrDefault('E2E_IMPORTED_USERNAME', 'e2e_imported_user'),
+    password: valueOrDefault('E2E_IMPORTED_PASSWORD', 'e2e-pass-123'),
   },
 }
 

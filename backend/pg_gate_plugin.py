@@ -156,6 +156,7 @@ pg_required = pg_gate  # alias: both apply the pg_gate marker object.
 # silently drop out of CI coverage. Keep in lockstep with the ``@pg_gate``
 # decorations across the Release-A test files.
 REQUIRED_PG_GATE_TESTS = frozenset({
+    "test_history_pg.py::test_pg_history_pages_return_every_game_once",
     "test_srs_retention_integration_pg.py::test_pg_state_creation_failure_rolls_back_before_legal_fallback",
     "test_srs_retention_integration_pg.py::test_pg_missing_state_is_created_before_target_publication",
     "test_srs_retention_integration_pg.py::test_pg_evidence_worker_commit_outliving_grace_is_not_lost",
@@ -618,6 +619,9 @@ REQUIRED_PG_GATE_TESTS = frozenset({
 # the matrix (e.g. the both-FOR-UPDATE deadlock case) fails the gate rather than
 # quietly shrinking it.
 REQUIRED_PG_GATE_PARAM_CASES = frozenset({
+    "test_history_pg.py::test_pg_history_pages_return_every_game_once[1]",
+    "test_history_pg.py::test_pg_history_pages_return_every_game_once[2]",
+    "test_history_pg.py::test_pg_history_pages_return_every_game_once[100]",
     "test_srs_retention_gates.py::test_pg_randomized_commits_preserve_the_raw_oracle[7]",
     "test_srs_retention_gates.py::test_pg_randomized_commits_preserve_the_raw_oracle[29]",
     "test_srs_retention_integration_pg.py::test_pg_final_stamp_interlocks_with_real_fold_past_grace[commit]",

@@ -89,6 +89,7 @@ from app.models import (
     Blunder,
     BlunderOpportunityEvent,
     GameSession,
+    ImportedGame,
     Move,
     Position,
     SessionMove,
@@ -104,6 +105,7 @@ from app.session_contracts import (
     PLAYED_SESSION_SOURCE,
     VISIBLE_DRILL_STATE,
     ensure_played_session,
+    external_game_url,
     is_visible_game_session,
     normal_play_started_at,
     ply_after_expr,
@@ -351,6 +353,9 @@ class SessionAnalysisResponse(BaseModel):
     pgn: str | None
     result: str | None
     player_color: str
+    # Where the game comes from and its page there; see HistoryGame.
+    source: str
+    external_url: str | None = None
     moves: list[SessionAnalysisMove]
     summary: SessionAnalysisSummary
     position_analysis: dict[str, PositionAnalysis] = {}
@@ -2496,6 +2501,10 @@ def get_session_analysis(
         pgn=game_session.pgn,
         result=game_session.result,
         player_color=game_session.player_color,
+        source=game_session.source,
+        external_url=external_game_url(
+            db.get(ImportedGame, session_id), game_session.player_color
+        ),
         moves=[
             SessionAnalysisMove(
                 move_number=move.move_number,

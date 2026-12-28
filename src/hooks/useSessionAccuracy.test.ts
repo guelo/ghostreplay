@@ -33,6 +33,8 @@ const payload = (
     analyzed_moves: is_complete ? 40 : 10,
     is_complete,
     player_color: "white",
+    source: "ghostreplay",
+    external_url: null,
   }) as SessionAnalysis;
 
 beforeEach(() => {

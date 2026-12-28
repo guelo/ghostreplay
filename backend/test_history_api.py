@@ -1,6 +1,8 @@
+import base64
 import uuid
 from unittest.mock import patch
 
+import pytest
 from sqlalchemy import text
 
 from app.opening_roots import OpeningRoot, _normalize_opening_key
@@ -162,7 +164,11 @@ def test_history_average_cpl_caps_legacy_uncapped_eval_delta(
 def test_history_empty_when_no_ended_games(client, auth_headers):
     response = client.get("/api/history", headers=auth_headers(user_id=123))
     assert response.status_code == 200
-    assert response.json() == {"games": []}
+    assert response.json() == {
+        "games": [],
+        "next_cursor": None,
+        "has_imported_games": False,
+    }
 
 
 def test_history_respects_limit(client, auth_headers, create_game_session):
@@ -299,6 +305,37 @@ def test_history_avg_cpl_zero_is_perfect_play_not_missing_data(
     response = client.get("/api/history", headers=auth_headers(user_id=123))
     game = response.json()["games"][0]
     assert game["summary"]["average_centipawn_loss"] == 0
+
+
+_ANY_ID = "00000000-0000-4000-8000-000000000000"
+
+
+@pytest.mark.parametrize("cursor", [
+    pytest.param("", id="empty"),
+    pytest.param("not base64!", id="not-base64"),
+    pytest.param("é", id="not-ascii"),
+    *(
+        pytest.param(base64.urlsafe_b64encode(raw).decode(), id=name)
+        for name, raw in {
+            "not-text": b"\xff\xfe",
+            "no-id": b"2026-01-01T00:00:00+00:00",
+            "bad-time": f"yesterday|{_ANY_ID}".encode(),
+            "bad-id": b"2026-01-01T00:00:00+00:00|7",
+            "no-zone": f"2026-01-01T00:00:00|{_ANY_ID}".encode(),
+            "before-year-1-in-utc": f"0001-01-01T00:00:00+05:00|{_ANY_ID}".encode(),
+        }.items()
+    ),
+])
+def test_history_rejects_a_malformed_cursor(client, auth_headers, cursor):
+    response = client.get(
+        "/api/history", params={"cursor": cursor}, headers=auth_headers(user_id=123)
+    )
+    assert response.status_code == 422
+
+
+def test_history_rejects_an_unknown_source(client, auth_headers):
+    response = client.get("/api/history?source=chesscom", headers=auth_headers(user_id=123))
+    assert response.status_code == 422
 
 
 def test_history_limit_validation(client, auth_headers):

@@ -268,8 +268,7 @@
         flex: 1;
         min-width: 0;
     }
-    .history-page .analysis-board__mobile-toolbar .game-selector-row,
-    .history-page .analysis-board__mobile-toolbar .custom-dropdown {
+    .history-page .analysis-board__mobile-toolbar .game-selector-row {
         width: 100%;
         min-width: 0;
     }
@@ -374,11 +373,12 @@
  * The subtracted chrome is measured from the rendered layout, and is constant
  * across widths in this band:
  *   nav + page padding ................................ 56px
- *   mobile toolbar (game selector, /history only) ..... 43px
+ *   mobile toolbar (when present) ..................... 43px
  *   layout gap + move list + material/engine row ...... 86px
  *   .analysis-board gap ............................... 7px
- * plus a per-mode tail (see each block). The mobile toolbar only renders on
- * /history, so :has() selects the taller chrome there without a page class.
+ * plus a per-mode tail (see each block). The mobile toolbar renders on /history
+ * (game selector) and on /game for an imported game (Lichess link), so :has()
+ * selects the taller chrome there without a page class.
  */
 @media (max-width: 720px) {
     .history-page:not(.drill-analysis-page) .analysis-board {
@@ -547,6 +547,7 @@
     gap: 0.5rem;
 }
 .game-share-link {
+    flex: none;
     font-size: 1rem;
     text-decoration: none;
     opacity: 0.6;
@@ -644,10 +645,9 @@
 }
 /* The pane-level game selector (rendered only when the board — and with it the mobile
    toolbar that normally holds the selector — is absent) is outside
-   .analysis-board__mobile-toolbar, so it keeps .custom-dropdown's default 360px and
-   would overflow a phone. Give it the same width behaviour the toolbar copy gets. */
-.history-page .analysis-pane__shell > .game-selector-row,
-.history-page .analysis-pane__shell > .game-selector-row .custom-dropdown {
+   .analysis-board__mobile-toolbar. Give it the same width behaviour the toolbar copy
+   gets. */
+.history-page .analysis-pane__shell > .game-selector-row {
     width: 100%;
     min-width: 0;
 }
