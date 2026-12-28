@@ -10,15 +10,19 @@ import AnalysisBoard, { type AnalysisBoardRef } from "../components/AnalysisBoar
 import GameSelector from "../components/GameSelector";
 import GameReviewStats from "../components/GameReviewStats";
 import GameOpeningLineage from "../components/GameOpeningLineage";
+import LichessImportDialog from "../components/LichessImportDialog";
+import { IMPORT_PROBLEM_TEXT } from "../components/LichessImportDialog.helpers";
 import LichessLink from "../components/LichessLink";
 import AccountBoundary from "../components/AccountBoundary";
 import AppNav from "../components/AppNav";
+import { useAuth } from "../contexts/useAuth";
 import { useGameReviewStats } from "../hooks/useGameReviewStats";
 import { useHistoryGames } from "../hooks/useHistoryGames";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useOpeningStreakRecords } from "../hooks/useOpeningStreakRecords";
 import { useSessionOpenings } from "../hooks/useSessionOpenings";
 import { projectExactBest } from "../utils/projectExactBest";
+import type { LichessImportOutcome } from "../services/lichessImport";
 import { isSessionAnalysisProcessing } from "../utils/sessionAnalysisStatus";
 import { captureEvent } from "../analytics/posthog";
 import { lineageDrillSelection } from "../openings/lineageDrill";
@@ -32,13 +36,23 @@ const LoadingGames = () => (
   <p className="history-shell__placeholder">Loading games...</p>
 );
 
+type HistoryContentProps = {
+  onImportStart: () => void;
+  /** Called after this component is gone: the change of user has replaced it. */
+  onImportAccountChanged: () => void;
+};
+
 /** One account's games. AccountBoundary remounts it when the user changes. */
-function HistoryContent() {
+function HistoryContent({
+  onImportStart,
+  onImportAccountChanged,
+}: HistoryContentProps) {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const isNarrow = useMediaQuery("(max-width: 720px)");
 
   const history = useHistoryGames();
-  const { games, selectedGame, selectGame, refreshNewest } = history;
+  const { games, selectedGame, selectGame, refreshNewest, showSource } = history;
   const selectedId = selectedGame?.session_id ?? null;
   const [analysis, setAnalysis] = useState<SessionAnalysis | null>(null);
   // True from the start: the first list selects a game, which loads its analysis.
@@ -55,9 +69,22 @@ function HistoryContent() {
   const [displayedMainlineIndex, setDisplayedMainlineIndex] = useState<number | null>(
     null,
   );
+  const [importOpen, setImportOpen] = useState(false);
+  // More than one when an import is started while a closed one waits for its last upload.
+  const [runningImports, setRunningImports] = useState(0);
+  // Goes up when an import may have changed the opening scores.
+  const [scoresRevision, setScoresRevision] = useState(0);
   const hasPayloadRef = useRef(false);
   const pollCountRef = useRef(0);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -149,7 +176,8 @@ function HistoryContent() {
   // return [] while session moves are still arriving. A null sessionId (no moves
   // yet) disables the hook entirely, preserving the zero-move fetch skip. The
   // game is finished here, so only its scores can still change: followUpdates shows
-  // the new ones once a rebuild after a played or imported game is done.
+  // the new ones once a rebuild after a played or imported game is done. Not while the
+  // dialog runs an import: every read asks for a rebuild, and each chunk changes the scores.
   const analysisMoveCount = analysis?.moves.length ?? 0;
   const {
     lineage: openingLineage,
@@ -157,8 +185,8 @@ function HistoryContent() {
     scoreStatus: openingScoreStatus,
     scoresUpdating: openingScoresUpdating,
   } = useSessionOpenings(analysisMoveCount > 0 ? selectedId : null, {
-      refetchKey: analysisMoveCount,
-      followUpdates: true,
+      refetchKey: `${analysisMoveCount}:${scoresRevision}`,
+      followUpdates: !(importOpen && runningImports > 0),
     });
 
   const playerColor = (selectedGame?.player_color as 'white' | 'black') ?? 'white';
@@ -177,6 +205,27 @@ function HistoryContent() {
     }
   }, [selectedId, games, selectGame]);
 
+  const openImport = () => setImportOpen(true);
+  const handleImportStart = () => {
+    setRunningImports((count) => count + 1);
+    onImportStart();
+  };
+  const showImported = () => {
+    showSource("all");
+    setScoresRevision((revision) => revision + 1);
+  };
+  const handleImportEnd = (outcome: LichessImportOutcome) => {
+    // An import can end after the user left the page or the account changed.
+    if (!mountedRef.current) return;
+    setRunningImports((count) => count - 1);
+    if (outcome.uploadAttempted) showImported();
+  };
+  const closeImport = () => {
+    setImportOpen(false);
+    // Its last upload may never be answered, so show what is saved by now.
+    if (runningImports > 0) showImported();
+  };
+
   const gameSelector = selectedGame ? (
     <div className="game-selector-row">
       <GameSelector
@@ -186,15 +235,25 @@ function HistoryContent() {
         status={history.status}
         source={history.source}
         showSourceFilter={history.hasImportedGames}
-        onSourceChange={history.showSource}
+        onSourceChange={showSource}
         hasOlder={history.hasOlder}
         olderStatus={history.olderStatus}
         onLoadOlder={history.loadOlder}
+        onImport={isNarrow ? openImport : undefined}
       />
       {selectedGame.external_url && <LichessLink href={selectedGame.external_url} />}
       <Link to={`/game?id=${selectedId}`} className="game-share-link" aria-label="Open game analysis link">
         &#x1F517;
       </Link>
+      {!isNarrow && (
+        <button
+          type="button"
+          className="chess-button game-selector-row__import"
+          onClick={openImport}
+        >
+          Import from Lichess
+        </button>
+      )}
     </div>
   ) : null;
 
@@ -278,11 +337,15 @@ function HistoryContent() {
           </span>
           <p className="history-shell__empty-title">No games played yet</p>
           <p className="history-shell__placeholder">
-            Play your first game to start building your history!
+            Play your first game to start building your history, or import the games
+            you played on Lichess.
           </p>
           <Link to="/play" className="chess-button primary">
             Start New Game
           </Link>
+          <button type="button" className="chess-button" onClick={openImport}>
+            Import from Lichess
+          </button>
         </div>
       )}
 
@@ -387,19 +450,46 @@ function HistoryContent() {
           </div>
         </div>
       )}
+
+      {importOpen && user && (
+        <LichessImportDialog
+          userId={user.id}
+          onStart={handleImportStart}
+          onEnd={handleImportEnd}
+          onAccountChanged={onImportAccountChanged}
+          onClose={closeImport}
+        />
+      )}
     </>
   );
 }
 
 function HistoryPage() {
+  // Outside the boundary, because the account that was importing is gone.
+  const [importCutOff, setImportCutOff] = useState(false);
   return (
     <main className="app-shell history-page">
       <AppNav />
 
       <div className="constrained-content">
         <section className="history-shell">
+          {importCutOff && (
+            <div className="history-shell__notice" role="status">
+              <span>{IMPORT_PROBLEM_TEXT.account_changed}</span>
+              <button
+                type="button"
+                className="chess-button"
+                onClick={() => setImportCutOff(false)}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           <AccountBoundary loading={<LoadingGames />}>
-            <HistoryContent />
+            <HistoryContent
+              onImportStart={() => setImportCutOff(false)}
+              onImportAccountChanged={() => setImportCutOff(true)}
+            />
           </AccountBoundary>
         </section>
       </div>

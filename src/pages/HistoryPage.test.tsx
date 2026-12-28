@@ -6,6 +6,8 @@ import { MemoryRouter } from 'react-router-dom';
 import HistoryPage from './HistoryPage';
 import type { User } from '../contexts/authContextShared';
 import { ApiError, type AnalysisMove } from '../utils/api';
+import { AUTH_STORAGE_KEYS } from '../contexts/authStorage';
+import { allImported, json, lichessGames, ndjson, signInAs } from '../test/lichess';
 
 const setMatchMedia = (matches: boolean) => {
   Object.defineProperty(window, 'matchMedia', {
@@ -1063,6 +1065,194 @@ describe('HistoryPage', () => {
 
     await waitFor(() => {
       expect(screen.getByText('No games played yet')).toBeInTheDocument();
+    });
+  });
+
+  describe('Lichess import', () => {
+    const NEW = playedGame('new', 'Ruy Lopez');
+    const ui = () => (
+      <MemoryRouter>
+        <HistoryPage />
+      </MemoryRouter>
+    );
+    /** Answers the upload that is on its way. */
+    let answerUpload: () => void;
+
+    beforeEach(() => {
+      signInAs(1);
+      mockFetchHistory.mockResolvedValue(historyPage([NEW]));
+      mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn<typeof fetch>(async (input, init) => {
+          const url = String(input);
+          if (url.includes('lichess.org/api/user/')) return json({ username: 'Player_1' });
+          if (url.includes('lichess.org/api/games/')) {
+            return new Response(ndjson(lichessGames(1)));
+          }
+          if (init?.method !== 'POST') {
+            return json({ last_username: 'Player_1', external_ids: [] });
+          }
+          return new Promise<Response>((resolve) => {
+            answerUpload = () => resolve(json(allImported(JSON.parse(String(init.body)))));
+          });
+        }),
+      );
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      localStorage.removeItem(AUTH_STORAGE_KEYS.token);
+    });
+
+    const startImport = async (user: ReturnType<typeof userEvent.setup>) => {
+      answerUpload = () => {};
+      await user.click(await screen.findByRole('button', { name: 'Import from Lichess' }));
+      await waitFor(() =>
+        expect(screen.getByLabelText('Lichess username')).toHaveValue('Player_1'),
+      );
+      const requests = vi.mocked(fetch).mock.calls;
+      await user.click(screen.getByRole('button', { name: 'Continue' }));
+      await screen.findByRole('button', { name: 'Stop' });
+      await waitFor(() =>
+        expect(requests.filter(([, init]) => init?.method === 'POST')).toHaveLength(1),
+      );
+    };
+    const finishImport = async () => {
+      await act(async () => answerUpload());
+      await screen.findByRole('button', { name: 'Done' });
+    };
+
+    it('shows all games afterwards, keeps the selected one and rereads its scores', async () => {
+      const user = userEvent.setup();
+      render(ui());
+      await screen.findByTestId('analysis-board');
+      await user.click(screen.getByRole('button', { name: /^Win vs/ }));
+      expect(screen.queryByRole('group', { name: 'Show games from' })).toBeNull();
+      await user.keyboard('{Escape}');
+
+      await startImport(user);
+      const lineageReads = mockFetchSessionOpenings.mock.calls.length;
+      mockFetchHistory.mockClear();
+      mockFetchHistory.mockResolvedValue(
+        historyPage([IMPORTED_GAME, NEW], { has_imported_games: true }),
+      );
+      await finishImport();
+      await user.click(screen.getByRole('button', { name: 'Done' }));
+
+      expect(mockFetchHistory).toHaveBeenCalledTimes(1);
+      expect(mockFetchHistory).toHaveBeenCalledWith(
+        expect.objectContaining({ source: 'all' }),
+      );
+      expect(screen.getByTestId('analysis-board')).toHaveAttribute('data-session-id', 'new');
+      expect(mockFetchSessionOpenings).toHaveBeenCalledTimes(lineageReads + 1);
+      await user.click(screen.getByRole('button', { name: /^Win vs/ }));
+      expect(screen.getByRole('group', { name: 'Show games from' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'All' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+    });
+
+    it('opens the newest game when the player had none', async () => {
+      const user = userEvent.setup();
+      mockFetchHistory.mockResolvedValue(historyPage([]));
+      render(ui());
+      await startImport(user);
+      mockFetchHistory.mockResolvedValue(
+        historyPage([IMPORTED_GAME], { has_imported_games: true }),
+      );
+      await finishImport();
+      expect(await screen.findByTestId('analysis-board')).toHaveAttribute(
+        'data-session-id',
+        'imp-1',
+      );
+    });
+
+    it('does not poll updating scores while it runs', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        mockFetchSessionOpenings.mockResolvedValue({
+          player_color: 'white',
+          lineage: [],
+          start_ply: 1,
+          score_status: 'ready',
+          scores_updating: true,
+        });
+        render(ui());
+        await screen.findByTestId('analysis-board');
+        await startImport(user);
+        const reads = mockFetchSessionOpenings.mock.calls.length;
+        await act(() => vi.advanceTimersByTimeAsync(10_000));
+        expect(mockFetchSessionOpenings).toHaveBeenCalledTimes(reads);
+
+        await finishImport();
+        await act(() => vi.advanceTimersByTimeAsync(10_000));
+        expect(mockFetchSessionOpenings.mock.calls.length).toBeGreaterThan(reads + 1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('reads the games when a stopping import is closed, and again when it ends', async () => {
+      const user = userEvent.setup();
+      render(ui());
+      await screen.findByTestId('analysis-board');
+      await startImport(user);
+      const lineageReads = mockFetchSessionOpenings.mock.calls.length;
+      mockFetchHistory.mockClear();
+
+      await user.click(screen.getByRole('button', { name: 'Stop' }));
+      expect(mockFetchHistory).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: 'Close' }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(mockFetchHistory).toHaveBeenCalledTimes(1);
+
+      await act(async () => answerUpload());
+      await waitFor(() => expect(mockFetchHistory).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(mockFetchSessionOpenings).toHaveBeenCalledTimes(lineageReads + 2),
+      );
+    });
+
+    it('closes when the account changes, and says that the import stopped', async () => {
+      const user = userEvent.setup();
+      const { rerender } = render(ui());
+      await startImport(user);
+
+      signInAs(2);
+      auth.current = {
+        user: { id: 2, username: 'user_2', isAnonymous: true },
+        isLoading: false,
+      };
+      rerender(ui());
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await screen.findByTestId('analysis-board');
+      mockFetchHistory.mockClear();
+      await act(async () => answerUpload());
+
+      expect(
+        await screen.findByText(/stopped because the signed-in account changed/),
+      ).toBeInTheDocument();
+      expect(mockFetchHistory).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+      expect(screen.queryByText(/signed-in account changed/)).toBeNull();
+    });
+
+    it('is offered in the selector popup on narrow screens', async () => {
+      setMatchMedia(true);
+      const user = userEvent.setup();
+      render(ui());
+      await screen.findByTestId('analysis-board');
+      expect(screen.queryByRole('button', { name: 'Import from Lichess' })).toBeNull();
+      const trigger = screen.getByRole('button', { name: /^Win vs/ });
+      await user.click(trigger);
+      await user.click(screen.getByRole('button', { name: 'Import from Lichess' }));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(screen.queryByRole('listbox')).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(trigger).toHaveFocus();
     });
   });
 

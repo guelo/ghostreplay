@@ -803,6 +803,8 @@ const requestJson = async <T>(
     retries?: number
     fallbackMessage?: string
     telemetry?: ApiRequestTelemetry
+    /** False: send the given token as it is, and let a 401 be final. */
+    renewAuth?: boolean
   },
 ): Promise<T> => {
   const retries = options?.retries ?? 0
@@ -822,9 +824,9 @@ const requestJson = async <T>(
         },
       }
     : init
-  const isAuthenticated = Boolean(
-    (init.headers as Record<string, string> | undefined)?.Authorization,
-  )
+  const renewsAuth =
+    options?.renewAuth !== false &&
+    Boolean((init.headers as Record<string, string> | undefined)?.Authorization)
   // Span the whole logical request (across retries and token renewal) so
   // duration/attempts reflect what the caller actually waited for.
   const start = performance.now()
@@ -842,7 +844,7 @@ const requestJson = async <T>(
     const attempts = attempt + 1
 
     let attemptInit = requestInit
-    if (isAuthenticated) {
+    if (renewsAuth) {
       const wait = ensureFreshToken(init.signal)
       const renewal = wait ? await wait : undefined
       if (renewal?.status === 'unavailable') {
@@ -961,7 +963,7 @@ const requestJson = async <T>(
       throw bodyError
     }
     let errorKind: ApiRequestErrorKind = 'http'
-    if (response.status === 401 && isAuthenticated) {
+    if (response.status === 401 && renewsAuth) {
       // The server checks the token before it runs a route, so nothing has
       // happened yet and sending a write again cannot repeat it.
       const refused = bearerTokenOf(attemptInit)
@@ -2323,6 +2325,67 @@ export const fetchHistory = async ({
     has_imported_games: raw.has_imported_games ?? false,
   }
 }
+
+export interface LichessImports {
+  last_username: string | null
+  external_ids: string[]
+}
+
+export type LichessSkipReason =
+  | 'not_a_game'
+  | 'invalid_id'
+  | 'not_standard'
+  | 'unsupported_speed'
+  | 'not_finished'
+  | 'invalid_result'
+  | 'not_a_player'
+  | 'invalid_date'
+  | 'invalid_moves'
+  | 'no_analysis'
+  | 'partly_analysed'
+  | 'invalid_analysis'
+
+export interface LichessImportResult {
+  external_id: string | null
+  status: 'imported' | 'duplicate' | 'skipped' | 'failed'
+  reason: LichessSkipReason | null
+  session_id: string | null
+  target: 'new' | 'existing' | 'none'
+}
+
+export interface LichessImportResponse {
+  /** One per game, in request order. */
+  results: LichessImportResult[]
+  /** The Elo after a `final` request; null when there is none. */
+  rating: { rating: number; is_provisional: boolean; games_played: number } | null
+}
+
+/**
+ * An import belongs to the account it started with, even if another one signs in
+ * meanwhile. So its requests carry the token they are given, never the stored one.
+ */
+const importRequest = <T>(token: string, init: RequestInit): Promise<T> =>
+  requestJson<T>(
+    `${API_BASE_URL}/api/imports/lichess`,
+    {
+      ...init,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    },
+    { fallbackMessage: 'Lichess import failed', renewAuth: false },
+  )
+
+/** The Lichess games the user already imported, and the account used last. */
+export const getLichessImports = (
+  token: string,
+  signal?: AbortSignal,
+): Promise<LichessImports> => importRequest(token, { method: 'GET', signal })
+
+/** Has no deadline: just after a deployment the first answer can take a minute. */
+export const postLichessImport = (
+  token: string,
+  body: { username: string; games: unknown[]; final: boolean },
+): Promise<LichessImportResponse> =>
+  importRequest(token, { method: 'POST', body: JSON.stringify(body) })
 
 /**
  * Session analysis types

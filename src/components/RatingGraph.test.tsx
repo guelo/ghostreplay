@@ -23,7 +23,9 @@ vi.mock("recharts", () => ({
       <div data-testid="line-chart">{props.children as React.ReactNode}</div>
     );
   },
-  Line: () => <div />,
+  Line: ({ dot }: { dot: unknown }) => (
+    <div data-testid="line" data-dots={String(Boolean(dot))} />
+  ),
   XAxis: (props: Record<string, unknown>) => {
     xAxisPropsLog.push(props);
     return <div data-testid="x-axis" />;
@@ -219,6 +221,17 @@ describe("RatingGraph", () => {
   });
 
   describe("data fetching", () => {
+    it.each([
+      [100, "true"],
+      [101, "false"],
+    ])("with %i visible points, draws dots: %s", async (count, dots) => {
+      fetchRatingHistoryMock.mockResolvedValue(makeResponse(0, count));
+      render(<RatingGraph windowDays={0} presetKey={0} />);
+      for (const line of await screen.findAllByTestId("line")) {
+        expect(line).toHaveAttribute("data-dots", dots);
+      }
+    });
+
     it("fetches all data once on mount regardless of windowDays", async () => {
       fetchRatingHistoryMock.mockResolvedValue(makeResponse(5, 4));
       const { rerender } = render(

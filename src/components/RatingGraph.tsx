@@ -24,6 +24,8 @@ const SERIES: Array<{ key: RatingScoreKey; label: string; color: string }> = [
   { key: "lichess", label: "Lichess", color: "#c27803" },
 ];
 const DAY_MS = 86_400_000;
+/** With more points than this, their dots only cover each other and the line. */
+const MAX_POINTS_WITH_DOTS = 100;
 
 export const CHART_LAYOUT = {
   marginLeft: 8,
@@ -327,6 +329,8 @@ function RatingGraph({ windowDays, presetKey }: RatingGraphProps) {
     [allChartData, viewStart, viewEnd],
   );
 
+  const showDots = visibleData.length <= MAX_POINTS_WITH_DOTS;
+
   const plotWidth =
     containerWidth -
     CHART_LAYOUT.yAxisWidth -
@@ -433,7 +437,7 @@ function RatingGraph({ windowDays, presetKey }: RatingGraphProps) {
                       strokeDasharray="6 4"
                       strokeWidth={2}
                       opacity={0.6}
-                      dot={hollowDot(series.color)}
+                      dot={showDots && hollowDot(series.color)}
                       activeDot={false}
                       connectNulls
                       isAnimationActive={false}
@@ -446,7 +450,7 @@ function RatingGraph({ windowDays, presetKey }: RatingGraphProps) {
                       dataKey={stableKey}
                       stroke={series.color}
                       strokeWidth={2}
-                      dot={filledDot(series.color)}
+                      dot={showDots && filledDot(series.color)}
                       activeDot={false}
                       connectNulls
                       isAnimationActive={false}

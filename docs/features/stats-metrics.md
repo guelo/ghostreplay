@@ -9,12 +9,17 @@ and its tests are authoritative for query and calculation details.
 The Games, Moves, and Colors cards are scoped to the signed-in player's visible sessions
 in the requested time window. Visible sessions are normal games and legacy drills
 converted to normal play before conversion was removed, so failed and unconverted
-drills do not enter those populations.
+drills do not enter those populations. Neither do games imported from Lichess: these
+cards describe play on Ghost Replay.
 
 The remaining card families intentionally use other scopes: Training combines all-time
 retention with review-date window measures, Library combines all-time and creation-date
-measures, and Openings reads the latest cached score batch. The summary therefore does not
+measures, and Openings reads the latest cached score batch. Imported games count toward
+Library, through the targets they create, and toward Openings. The summary therefore does not
 apply one session/window predicate to every statistic.
+
+The Elo graph on the same page is not part of the summary. It reads the rating history,
+where an imported game against a rated opponent counts at the date it was played.
 
 ## Home eligibility
 
@@ -26,7 +31,9 @@ with neither a stored auth token nor stored credentials, `/` starts the
 marketing page immediately while the new anonymous account is registered and
 does not request the activity fact for that first-visit route lifetime.
 This ownership check includes active normal games and every drill lifecycle,
-including unconverted failed or abandoned drills. It intentionally applies no
+including unconverted failed or abandoned drills. It also includes imported
+games, so a player who has only imported sees Stats with the play cards at zero
+and Library and Openings filled. It intentionally applies no
 Stats-summary visibility or time-window filter, so it must not be derived from
 the summary population described below. The `/stats` route remains an
 unconditional Stats surface.

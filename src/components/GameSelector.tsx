@@ -21,6 +21,8 @@ interface GameSelectorProps {
   hasOlder: boolean;
   olderStatus: OlderGamesStatus;
   onLoadOlder: () => void;
+  /** Offers the Lichess import in the popup, for layouts without room beside it. */
+  onImport?: () => void;
 }
 
 const SOURCE_OPTIONS: { value: HistorySourceFilter; label: string }[] = [
@@ -83,6 +85,7 @@ function GameSelector({
   hasOlder,
   olderStatus,
   onLoadOlder,
+  onImport,
 }: GameSelectorProps) {
   const [open, setOpen] = useState(false);
   // The keyboard-highlighted ("active") option while the popup is open. Separate from
@@ -290,26 +293,42 @@ function GameSelector({
             </div>
           )}
 
-          {hasOlder && (
+          {(hasOlder || onImport) && (
             <div className="custom-dropdown__footer">
-              {olderStatus === "error" && (
+              {hasOlder && olderStatus === "error" && (
                 <p className="custom-dropdown__message" role="status">
                   Couldn{"\u2019"}t load older games.
                 </p>
               )}
-              {/* aria-disabled, because disabled would drop the focus. */}
-              <button
-                type="button"
-                className="custom-dropdown__footer-button"
-                aria-disabled={olderStatus === "loading"}
-                onClick={() => {
-                  if (olderStatus !== "loading") onLoadOlder();
-                }}
-              >
-                {olderStatus === "loading" && "Loading\u2026"}
-                {olderStatus === "error" && "Retry"}
-                {olderStatus === "idle" && "Load older games"}
-              </button>
+              {hasOlder && (
+                // aria-disabled, because disabled would drop the focus.
+                <button
+                  type="button"
+                  className="custom-dropdown__footer-button"
+                  aria-disabled={olderStatus === "loading"}
+                  onClick={() => {
+                    if (olderStatus !== "loading") onLoadOlder();
+                  }}
+                >
+                  {olderStatus === "loading" && "Loading\u2026"}
+                  {olderStatus === "error" && "Retry"}
+                  {olderStatus === "idle" && "Load older games"}
+                </button>
+              )}
+              {onImport && (
+                <button
+                  type="button"
+                  className="custom-dropdown__footer-button"
+                  onClick={() => {
+                    close();
+                    // This button goes away; the dialog gives the focus back to the trigger.
+                    triggerRef.current?.focus();
+                    onImport();
+                  }}
+                >
+                  Import from Lichess
+                </button>
+              )}
             </div>
           )}
         </div>

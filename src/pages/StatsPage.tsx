@@ -106,7 +106,8 @@ function StatsPage() {
             <div className="stats-shell__heading">
               <h1 className="stats-shell__title">Your Stats</h1>
               <p className="stats-shell__hint">
-                Performance summary for recent games and your blunder library.
+                Games played on Ghost Replay and your blunder library. Imported
+                games count toward your Elo, Openings and Library only.
               </p>
             </div>
             <Link to="/play" className="chess-button primary stats-shell__play">

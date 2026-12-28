@@ -23,6 +23,7 @@ import type {
   OpeningPlayerColor,
   OpeningRootItem,
 } from "../../../utils/api";
+import { keepTabInside } from "../../../utils/keepTabInside";
 
 type OpeningFamily = { family_name: string; roots: OpeningRootItem[] };
 
@@ -41,41 +42,6 @@ type OpeningPickerProps = {
 };
 
 type PickerMode = "list" | "tree";
-
-const FOCUSABLE_SELECTOR = [
-  "a[href]",
-  "area[href]",
-  "button:not([disabled])",
-  "input:not([disabled]):not([type=\"hidden\"])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  "iframe",
-  "object",
-  "embed",
-  "[contenteditable=\"true\"]",
-  "[tabindex]:not([tabindex=\"-1\"])",
-].join(", ");
-
-function isVisibleFocusable(element: HTMLElement, dialog: HTMLElement): boolean {
-  for (
-    let current: HTMLElement | null = element;
-    current && current !== dialog;
-    current = current.parentElement
-  ) {
-    if (
-      current.hidden ||
-      current.getAttribute("aria-hidden") === "true" ||
-      current.hasAttribute("inert")
-    ) {
-      return false;
-    }
-    const style = window.getComputedStyle(current);
-    if (style.display === "none" || style.visibility === "hidden") {
-      return false;
-    }
-  }
-  return true;
-}
 
 function rootLabel(root: OpeningRootItem): string {
   return `${root.eco ? `${root.eco} — ` : ""}${root.opening_name}`;
@@ -309,27 +275,8 @@ const OpeningPicker = ({
         closePicker();
         return;
       }
-      if (mode !== "tree" || event.key !== "Tab") return;
-
-      const dialog = popoverRef.current;
-      if (!dialog) return;
-      const focusable = Array.from(
-        dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-      ).filter((element) => isVisibleFocusable(element, dialog));
-      if (focusable.length === 0) {
-        event.preventDefault();
-        dialog.focus();
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      const active = document.activeElement;
-      if (event.shiftKey && (active === first || !dialog.contains(active))) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
-        event.preventDefault();
-        first.focus();
+      if (mode === "tree" && popoverRef.current) {
+        keepTabInside(event, popoverRef.current);
       }
     };
     document.addEventListener("keydown", onKeyDown, true);

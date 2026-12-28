@@ -446,10 +446,20 @@ filter the list by source. A rated terminal outcome also
 persists an Elo result and returns its change for the post-game experience;
 unrated and abandoned games have no rating result.
 
+From History a player can import their Lichess games that already have a computer
+analysis. The browser reads them from Lichess and uploads them in
+[small chunks](src/services/lichessImport.ts); the server
+[checks and stores each game on its own](backend/app/api/imports.py). Only the games
+that are missing are uploaded, so importing again completes an import that stopped
+early. An import stays bound to the Ghost Replay account it started with. Who owns the
+Lichess account is not checked; the player confirms a new name before any upload.
+Imported games appear in History, add Ghost targets, and count toward opening scores
+and the Elo. Play statistics leave them out.
+
 An imported game against a rated opponent counts toward the Elo at the date it was
 played, so rating one [recalculates the player's history](backend/app/rating_chain.py)
 in date order. An import without a rating row is picked up when the player's next
-rated game ends; reading a rating never changes it. Play statistics leave imports out.
+import or rated game ends; reading a rating never changes it.
 
 When a regular game ends, the play surface itself summarizes the outcome before
 the player leaves it: the banner gathers that rating change, the session
