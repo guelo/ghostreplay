@@ -10,6 +10,9 @@ export type MoveRecord = {
   uci: string;
   decisionSource?: "ghost_path" | "backend_engine" | "local_fallback";
   targetBlunderId?: number | null;
+  /** In a drill, the position this move led to when it was an opponent's book reply. On
+   *  the move itself so that a takeback removes it with the move. */
+  bookReplyFen?: string | null;
 };
 
 export type BlunderAlert = {

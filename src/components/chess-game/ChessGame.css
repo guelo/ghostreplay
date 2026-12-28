@@ -1100,6 +1100,78 @@
     background: var(--bg-secondary);
 }
 
+/* The book reply being answered. It takes the full column, so the long status fits at
+   180px, and wraps when it does not. Only the move label may be cut short. */
+
+.drill-variation {
+    container-type: inline-size;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    padding: 0.35rem 0.55rem;
+    border: 1px solid var(--border-color);
+    border-radius: 0.5rem;
+    background: var(--bg-secondary);
+    font-size: 0.8rem;
+    color: var(--text-primary);
+}
+
+.drill-variation__line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.drill-variation__move {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 700;
+}
+
+.drill-variation__run {
+    display: inline-flex;
+    flex: none;
+}
+
+.drill-variation__status {
+    display: flex;
+    flex-wrap: wrap;
+    margin: 0.15rem 0 0 -0.8rem;
+    clip-path: inset(0 0 0 0.8rem);
+    color: var(--text-secondary);
+}
+
+/* Every part starts with a separator. The one that starts a row falls in the clipped
+   strip, so a wrapped status never shows a stray dot. */
+.drill-variation__status > span::before {
+    content: "·";
+    display: inline-block;
+    width: 0.8rem;
+    text-align: center;
+    font-weight: 400;
+    color: var(--text-secondary);
+}
+
+/* Beside the retry flag, the count is the first thing to go. Screen readers keep it. */
+@container (max-width: 15rem) {
+    .drill-variation__times:has(+ .drill-variation__missed) {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+}
+
+.drill-variation__done--cleared,
+.drill-variation__missed {
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
 /* Cleared, and still playing. */
 
 .drill-clear-strip {
@@ -1121,6 +1193,19 @@
 
 .drill-clear-strip--failed {
     border-left-color: var(--status-other);
+}
+
+/* The text wraps before the button does. In the 240px moves column, a button on its own
+   row would leave the move list about one row tall. */
+.drill-clear-strip__summary {
+    flex: 1 1 6.5rem;
+    min-width: 0;
+}
+
+.drill-clear-strip__detail {
+    margin: 0.1rem 0 0;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
 }
 
 .drill-clear-strip__text {
@@ -1664,6 +1749,10 @@
     box-shadow: var(--shadow-md);
 }
 
+.game-end-banner__summary {
+    min-width: 0;
+}
+
 .game-end-banner-message {
     margin: 0;
     font-size: 1.1rem;
@@ -2067,7 +2156,8 @@
 
     .game-page .chess-panel__desktop-label,
     .game-page .chess-panel__opening,
-    .game-page .chess-panel__openings {
+    .game-page .chess-panel__openings,
+    .game-page .drill-variation {
         display: none;
     }
 

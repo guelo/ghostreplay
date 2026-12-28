@@ -154,6 +154,7 @@ export const useChessGameController = ({
       metadata?: {
         decisionSource?: SessionDecisionSource;
         targetBlunderId?: number | null;
+        bookReplyFen?: string | null;
       },
       // Player moves register a BlunderContext keyed by the request id so the
       // outcome-channel recording frontier can pair the resolved analysis with
@@ -173,6 +174,7 @@ export const useChessGameController = ({
         uci: uciMove,
         decisionSource: metadata?.decisionSource,
         targetBlunderId: metadata?.targetBlunderId ?? null,
+        ...(metadata?.bookReplyFen ? { bookReplyFen: metadata.bookReplyFen } : {}),
       };
       const nextMoveHistory = [...store.moveHistory, nextMove];
 
@@ -466,6 +468,7 @@ export const useChessGameController = ({
       drillRoute?: DrillRouteMetadata | null,
       decisionId?: string | null,
       onCommitted?: OpponentMoveCommittedObserver,
+      bookReplyFen?: string | null,
     ): Promise<ApplyOpponentMoveOutcome> => {
       let didCommit = false;
       try {
@@ -496,7 +499,7 @@ export const useChessGameController = ({
           fenBeforeMove,
           legalMoveCount,
           opponentColor,
-          { decisionSource, targetBlunderId },
+          { decisionSource, targetBlunderId, bookReplyFen },
         );
         didCommit = true;
         onCommitted?.(captureOpponentMoveCommitContext());

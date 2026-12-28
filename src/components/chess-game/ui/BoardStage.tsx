@@ -72,6 +72,8 @@ type BoardStageProps = {
   onPromotionPick: (piece: 'q' | 'r' | 'b' | 'n') => void;
   onPromotionCancel: () => void;
   streakToast: { type: "milestone" | "record"; streak: number } | null;
+  /** A drill's run has just passed the player's earlier best for its target. */
+  runToast?: number | null;
   // Single board-anchored notice (review warning / result / rehook), top-left.
   boardNotice: BoardNotice | null;
   // Clipboard result lives in its own bottom-left slot so it cannot displace
@@ -150,6 +152,7 @@ const BoardStage = ({
   onPromotionPick,
   onPromotionCancel,
   streakToast,
+  runToast = null,
   boardNotice,
   copyPositionNotice = null,
   isDrillMode = false,
@@ -254,6 +257,18 @@ const BoardStage = ({
                   : `${streakToast.streak} best moves`}
               </span>
               <span className="streak-toast__detail">⭐ Perfect streak</span>
+            </div>
+          )}
+          {runToast !== null && (
+            <div
+              className="streak-toast streak-toast--record"
+              role="status"
+              aria-live="polite"
+            >
+              <span className="streak-toast__label">New best run</span>
+              <span className="streak-toast__detail">
+                {runToast} good moves in a row
+              </span>
             </div>
           )}
           {copyPositionNotice && (

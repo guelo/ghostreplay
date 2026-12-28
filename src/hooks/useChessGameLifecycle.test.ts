@@ -18,6 +18,10 @@ const getOpeningRootsMock = vi.fn();
 const audioCtorMock = vi.fn();
 const audioPlayMock = vi.fn();
 
+const getDrillProgressMock = vi.fn(
+  async (..._args: unknown[]): Promise<unknown> => ({ variations: {} }),
+);
+
 vi.mock("../utils/api", () => ({
   fetchCurrentRating: (...args: unknown[]) => fetchCurrentRatingMock(...args),
   startGame: (...args: unknown[]) => startGameMock(...args),
@@ -27,6 +31,7 @@ vi.mock("../utils/api", () => ({
   startDrill: (...args: unknown[]) => startDrillMock(...args),
   abandonDrill: (...args: unknown[]) => abandonDrillMock(...args),
   clearDrill: (...args: unknown[]) => clearDrillMock(...args),
+  getDrillProgress: (...args: unknown[]) => getDrillProgressMock(...args),
   ApiError: class ApiError extends Error {},
   naturalEndDrill: (...args: unknown[]) => naturalEndDrillMock(...args),
   getOpeningRoots: (...args: unknown[]) => getOpeningRootsMock(...args),
@@ -2176,11 +2181,14 @@ describe("useChessGameLifecycle", () => {
   });
 
   it.each([
-    [{ best_run: 4, previously_cleared: true }, { bestRun: 4, previouslyCleared: true }],
-    [{ best_run: null, previously_cleared: false }, { bestRun: null, previouslyCleared: false }],
+    [{ best_run: 4 }, { bestRun: 4 }],
+    [{ best_run: null }, { bestRun: null }],
     // An older server knows nothing about earlier runs.
     [{}, null],
   ])("a new drill resets progress and takes its record from the server", async (extra, record) => {
+    const progress = { best_run: 2, clear_count: 0, missed_last_time: true };
+    getDrillProgressMock.mockClear();
+    getDrillProgressMock.mockResolvedValueOnce({ variations: { reply: progress } });
     const { result } = playedDrill({ drillClearStatus: "saved" });
     startDrillMock.mockResolvedValueOnce({
       session_id: "drill-next",
@@ -2204,7 +2212,10 @@ describe("useChessGameLifecycle", () => {
       drillAcceptedPly: null,
       drillClearStatus: "none",
       drillRecord: record,
+      drillClears: [],
+      drillVariations: { reply: progress },
     });
+    expect(getDrillProgressMock).toHaveBeenCalledExactlyOnceWith("drill-next");
   });
 
   it("stamps the opening delta from the natural-end drill contract", async () => {

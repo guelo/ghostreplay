@@ -118,6 +118,8 @@ Three accepted moves after the target clear the line. The clear is saved at that
 moment and play continues; a later miss does not undo it. The player sees the
 current run against their best for the same color and target at the same or a
 tighter limit, and can retry the line against the same opponent moves.
+Each later book reply is a variation cleared the same way, with a permanent clear, a
+best run and a separate flag for a miss since the last clear.
 After a drill ends and opening-score
 reconciliation begins, repeating that drill with **Again** waits for the current
 session's fresh result or a fail-open outcome; retrying the line, settings,

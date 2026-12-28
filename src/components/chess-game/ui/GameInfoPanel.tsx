@@ -38,6 +38,8 @@ type GameInfoPanelProps = {
    *  the old single-line "Opening: …". Owned by ChessGame; null/undefined when
    *  there is nothing to show (e.g. before the first boundary, or inactive). */
   openingLineageSlot?: ReactNode;
+  /** The drill's current variation. Above the cards, so a deep line cannot push it away. */
+  variationSlot?: ReactNode;
   /** Null in drills, which count good moves instead of perfect ones. */
   perfectStreak: {
     current: number;
@@ -146,6 +148,7 @@ const GameInfoPanel = ({
   ghostInfoAnchorRef,
   boardOrientation,
   openingLineageSlot,
+  variationSlot,
   perfectStreak,
   materialFen,
   materialPerspective,
@@ -339,6 +342,7 @@ const GameInfoPanel = ({
           />
         )}
       </div>
+      {variationSlot}
       {openingLineageSlot}
       {materialFen && materialPerspective && (
         <div className="chess-panel__material">

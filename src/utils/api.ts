@@ -84,6 +84,7 @@ const NUMERIC_SEGMENT = /^\d+$/
  */
 const API_ROUTE_TEMPLATES: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(`^/api/drills/${UUID_SOURCE}/clear$`, 'i'), '/api/drills/{session_id}/clear'],
+  [new RegExp(`^/api/drills/${UUID_SOURCE}/progress$`, 'i'), '/api/drills/{session_id}/progress'],
   [new RegExp(`^/api/drills/${UUID_SOURCE}/fail$`, 'i'), '/api/drills/{session_id}/fail'],
   [new RegExp(`^/api/drills/${UUID_SOURCE}/route-check$`, 'i'), '/api/drills/{session_id}/route-check'],
   [new RegExp(`^/api/drills/${UUID_SOURCE}/natural-end$`, 'i'), '/api/drills/{session_id}/natural-end'],
@@ -970,9 +971,39 @@ export interface DrillClearRequest {
   reply?: { parent_fen: string; uci: string }
 }
 
+/** What the player has achieved from one position, and whether to retry it. */
+export interface DrillVariationProgress {
+  /** Capped at a clear, which is 3. */
+  best_run: number
+  clear_count: number
+  /** Independent of the rest: a cleared reply can still have been missed since. */
+  missed_last_time: boolean
+}
+
+export interface DrillClearOutcome {
+  /** The drill's target, or the position after the book reply that was cleared. */
+  position_fen: string
+  /** False when an earlier request had already saved it. Never celebrate those. */
+  is_new: boolean
+  kind: 'first' | 'recovery' | 'return' | 'repeat'
+  /** Since the previous clear. Null when there was none, or its time is unknown. */
+  elapsed_seconds: number | null
+  progress: DrillVariationProgress
+}
+
 export interface DrillClearResponse {
   session_id: string
   drill_cleared_at: string
+  /** Only for the move that finishes the line. Older servers omit both outcomes. */
+  finish?: DrillClearOutcome | null
+  /** The book reply three player moves back, when it was one. */
+  variation?: DrillClearOutcome | null
+}
+
+export interface DrillProgressResponse {
+  session_id: string
+  /** By position, from earlier drills of this color. An absent position is new. */
+  variations: Record<string, DrillVariationProgress>
 }
 
 export interface DrillSessionContract {
@@ -1000,8 +1031,6 @@ export interface DrillSessionContract {
   /** From /start only. Longest earlier run at the same or a tighter limit. Older
    *  servers omit it, and then neither the best nor Retry can be offered. */
   best_run?: number | null
-  /** From /start only. Whether any earlier drill cleared this target. */
-  previously_cleared?: boolean
 }
 
 export type DrillRouteStatus = 'on_route' | 'root_reached' | 'failed'
@@ -1335,6 +1364,9 @@ interface NextOpponentMoveResponse {
   // replays this endpoint returns for the `retries: 2` duplicates below. Root
   // confirmation sends it back to prove which decision the client actually applied.
   decision_id: string
+  // Drills only: the position after this move when it is a book reply, in the form that
+  // keys drill progress. Null for any other move; older servers omit it.
+  book_reply_fen?: string | null
 }
 
 interface SrsReviewRequest {
@@ -1443,6 +1475,17 @@ export const clearDrill = async (
       body: JSON.stringify(request),
     },
     { fallbackMessage: 'Failed to save the clear' },
+  )
+}
+
+/** The player's history before this drill. Read once per drill, never per move. */
+export const getDrillProgress = async (
+  sessionId: string,
+): Promise<DrillProgressResponse> => {
+  return requestJson<DrillProgressResponse>(
+    `${API_BASE_URL}/api/drills/${sessionId}/progress`,
+    { method: 'GET', headers: getAuthHeaders() },
+    { fallbackMessage: 'Failed to load drill progress' },
   )
 }
 

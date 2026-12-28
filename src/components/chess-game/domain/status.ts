@@ -107,7 +107,7 @@ const DRILL_STOP_COPY = {
   },
 } as const;
 
-/** Shown the first time a player ever clears a target. Later clears stay quiet. */
+/** Shown the first time a player ever clears a target. See drillClearAnnouncement. */
 export const DRILL_CLEAR_ANNOUNCEMENT: EndGameAnnouncement = {
   outcome: "drill-clear",
   headline: "Line cleared",
@@ -127,9 +127,13 @@ export const drillClearText = (
       : "Three good moves, but the clear could not be saved";
 
 /** "5 good moves · best 3". The best is left out when there is none to compare. */
-export const drillRunText = (run: number, bestRun: number | null): string => {
+export const drillRunText = (
+  run: number,
+  bestRun: number | null,
+  bestLabel = "best",
+): string => {
   const moves = `${run} good move${run === 1 ? "" : "s"}`;
-  return bestRun ? `${moves} · best ${bestRun}` : moves;
+  return bestRun ? `${moves} · ${bestLabel} ${bestRun}` : moves;
 };
 
 /** Neutral banner headline for a drill that stopped without failing. */

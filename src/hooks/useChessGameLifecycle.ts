@@ -9,6 +9,7 @@ import type {
 } from "../utils/api";
 import {
   abandonDrill,
+  getDrillProgress,
   endGame,
   fetchCurrentRating,
   naturalEndDrill,
@@ -1234,10 +1235,16 @@ export const useChessGameLifecycle = ({
         s.setDrillRecord(
           response.best_run === undefined
             ? null
-            : {
-                bestRun: response.best_run,
-                previouslyCleared: response.previously_cleared ?? false,
-              },
+            : { bestRun: response.best_run },
+        );
+        // Not awaited: play does not depend on it, and the pill fills in when it lands.
+        getDrillProgress(response.session_id).then(
+          ({ variations }) =>
+            useGameStore
+              .getState()
+              .loadDrillVariations(response.session_id, variations),
+          (error: unknown) =>
+            console.error("[Drill] Could not load earlier progress:", error),
         );
         s.setLiveFen(tempChess.fen());
         s.setMoveHistory(records);

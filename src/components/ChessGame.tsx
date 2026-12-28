@@ -69,7 +69,6 @@ import type { OpponentPresentation } from "./chess-game/domain/opponentPresentat
 import {
   deriveDrillCorrectionAnnouncement,
   deriveDrillStopAnnouncement,
-  DRILL_CLEAR_ANNOUNCEMENT,
   drillRunText,
   deriveEndGameAnnouncement,
   deriveGameStatusBadge,
@@ -79,6 +78,7 @@ import {
 import type {
   DrillMiss,
   DrillStopCorrection,
+  EndGameAnnouncement,
   DrillTerminalReason,
   GameResult,
 } from "./chess-game/domain/status";
@@ -105,10 +105,21 @@ import DrillClearStrip from "./chess-game/ui/DrillClearStrip";
 import DrillStopActions from "./chess-game/ui/DrillStopActions";
 import {
   DRILL_CLEAR_RUN,
+  currentVariation,
   drillClearReply,
   drillRun,
+  numberedMove,
+  variationChallenges,
 } from "./chess-game/domain/drillProgress";
+import {
+  deeperChangesText,
+  drillClearAnnouncement,
+  drillTallyText,
+  variationStatus,
+} from "./chess-game/domain/drillRecap";
+import DrillVariationPill from "./chess-game/ui/DrillVariationPill";
 import { saveDrillClear, settleDrillClear } from "../services/drillClear";
+import { useDrillTallyStore } from "../stores/drillTallyStore";
 import {
   buildDrillAnalysisSnapshot,
   parseUciToSan,
@@ -363,6 +374,11 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   const [endGameFanfare, setEndGameFanfare] =
     useState<EndGameFanfareTrigger | null>(null);
   const endGameFanfareNonceRef = useRef(0);
+  // For callbacks that must not talk over a card that is still up.
+  const endGameFanfareActiveRef = useRef(false);
+  useEffect(() => {
+    endGameFanfareActiveRef.current = endGameFanfare !== null;
+  }, [endGameFanfare]);
   // Bump the nonce so the fanfare (re)starts cleanly; fired from the lifecycle's
   // single genuine-end choke point (onGameFinished), once per session (g-8079).
   const triggerEndGameFanfare = useCallback((result: GameResult) => {
@@ -394,16 +410,29 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     },
     [],
   );
-  // The first time a player ever clears a target. It has the lowest claim on the slot:
+  // The run has just passed the player's earlier best. At most once per drill, and never
+  // while a card is up.
+  const [runToast, setRunToast] = useState<number | null>(null);
+  const runToastSessionRef = useRef<string | null>(null);
+  // A drill's one reward card, for its own target. It has the lowest claim on the slot:
   // it is only good news, and the pips and the strip have already said it.
-  const triggerDrillClearFanfare = useCallback(() => {
-    if (srsFailActiveRef.current) return;
-    endGameFanfareNonceRef.current += 1;
-    setEndGameFanfare({
-      id: endGameFanfareNonceRef.current,
-      announcement: DRILL_CLEAR_ANNOUNCEMENT,
-    });
-  }, []);
+  const triggerDrillClearFanfare = useCallback(
+    (
+      sessionId: string,
+      announcement: EndGameAnnouncement,
+      { coversNewBest }: { coversNewBest: boolean },
+    ) => {
+      if (srsFailActiveRef.current) return;
+      // It replaces a notification that is still up. When the finish is itself the new
+      // best, the card stands in for the drill's only notification, so replaying the
+      // finish after a takeback stays quiet. Otherwise a later best can still show.
+      if (coversNewBest) runToastSessionRef.current = sessionId;
+      setRunToast(null);
+      endGameFanfareNonceRef.current += 1;
+      setEndGameFanfare({ id: endGameFanfareNonceRef.current, announcement });
+    },
+    [],
+  );
   const handleEndGameFanfareDone = useCallback((id: number) => {
     setEndGameFanfare((prev) => (prev?.id === id ? null : prev));
   }, []);
@@ -621,6 +650,56 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
           },
     [currentDrillRun, drillBestRun, drillClearStatus, drillRootReachedPly],
   );
+  const drillVariations = useGameStore((s) => s.drillVariations);
+  const drillClears = useGameStore((s) => s.drillClears);
+  const tallyCleared = useDrillTallyStore((s) => s.cleared);
+  const tallyFirsts = useDrillTallyStore((s) => s.firsts);
+  const challenges = useMemo(
+    () =>
+      isDrillSession
+        ? variationChallenges(
+            moveHistory,
+            drillRootReachedPly,
+            drillAcceptedPly,
+            playerColor,
+          )
+        : [],
+    [isDrillSession, moveHistory, drillRootReachedPly, drillAcceptedPly, playerColor],
+  );
+  const variation = currentVariation(challenges, moveHistory.length);
+  const drillRecap = useMemo(() => {
+    if (!isDrillSession || drillRootReachedPly === null) return null;
+    const arrival = moveHistory[drillRootReachedPly - 1];
+    return {
+      // Before a clear, the headline is about the miss.
+      target:
+        drillClearStatus === "saved" && arrival
+          ? `${drillOpeningName ?? "Opening"}, ${numberedMove(drillRootReachedPly, arrival.san)}`
+          : null,
+      runText: drillRunText(currentDrillRun, drillBestRun, "previous best"),
+      deeperText: deeperChangesText({
+        clears: drillClears,
+        challenges,
+        variations: drillVariations,
+        targetFen: drillOpeningKey,
+      }),
+      tallyText: drillTallyText(tallyCleared, tallyFirsts),
+    };
+  }, [
+    isDrillSession,
+    drillRootReachedPly,
+    moveHistory,
+    drillClearStatus,
+    drillOpeningName,
+    currentDrillRun,
+    drillBestRun,
+    drillClears,
+    challenges,
+    drillVariations,
+    drillOpeningKey,
+    tallyCleared,
+    tallyFirsts,
+  ]);
   // -------------------------------------------------------------------
 
   // Recording/SRS decision state (blunderRecorded, contextMap, pendingSrsMap,
@@ -1901,8 +1980,21 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     ],
   );
 
-  // A graded pass after the target: extend the run, and save the clear on the third.
-  // The save is never awaited here, so the opponent replies as usual.
+  const announceBestRun = useCallback((sessionId: string, run: number) => {
+    if (
+      runToastSessionRef.current === sessionId ||
+      srsFailActiveRef.current ||
+      endGameFanfareActiveRef.current
+    ) {
+      return;
+    }
+    runToastSessionRef.current = sessionId;
+    setRunToast(run);
+  }, []);
+
+  // A graded pass after the target: extend the run, and from the third on save what it
+  // cleared. The third finishes the line; each later one clears the book reply three
+  // moves back. Saves are never awaited here, so the opponent replies as usual.
   const recordAcceptedDrillMove = useCallback(
     (
       sessionId: string,
@@ -1912,33 +2004,53 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       if (store.drillRootReachedPly === null) return;
       const acceptedPly = result.moveIndex + 1;
       store.setDrillAcceptedPly(acceptedPly);
-      if (
-        drillRun(store.drillRootReachedPly, acceptedPly, store.playerColor) !==
-          DRILL_CLEAR_RUN ||
-        // A takeback leaves a saved clear saved.
-        store.drillClearStatus === "saved" ||
-        store.drillClearStatus === "saving"
-      ) {
+      const run = drillRun(
+        store.drillRootReachedPly,
+        acceptedPly,
+        store.playerColor,
+      );
+      // Only against an earlier record, and only on the move that passes it.
+      const bestRun = store.drillRecord?.bestRun ?? 0;
+      const isNewBest = bestRun > 0 && run === bestRun + 1;
+      if (run < DRILL_CLEAR_RUN) {
+        if (isNewBest) announceBestRun(sessionId, run);
         return;
       }
-      void saveDrillClear(sessionId, {
-        cleared_ply: acceptedPly,
-        reply: drillClearReply(store.moveHistory, acceptedPly, STARTING_FEN),
-      }).then((saved) => {
+      const isFinish = run === DRILL_CLEAR_RUN;
+      if (isNewBest && !isFinish) announceBestRun(sessionId, run);
+      const arrival = store.moveHistory[store.drillRootReachedPly - 1];
+      const targetLabel = arrival
+        ? numberedMove(store.drillRootReachedPly, arrival.san)
+        : null;
+      // The server ignores a repeat, so a move replayed after a takeback is sent again.
+      void saveDrillClear(
+        sessionId,
+        {
+          cleared_ply: acceptedPly,
+          reply: drillClearReply(store.moveHistory, acceptedPly, STARTING_FEN),
+        },
+        { isFinish },
+      ).then((response) => {
         const current = useGameStore.getState();
         if (
-          saved &&
-          !result.gameOver &&
-          current.sessionId === sessionId &&
-          current.isGameActive &&
-          current.drillState === "root_reached" &&
-          current.drillRecord?.previouslyCleared === false
+          result.gameOver ||
+          current.sessionId !== sessionId ||
+          !current.isGameActive ||
+          current.drillState !== "root_reached"
         ) {
-          triggerDrillClearFanfare();
+          return;
         }
+        const announcement = drillClearAnnouncement(response?.finish, targetLabel);
+        if (announcement) {
+          triggerDrillClearFanfare(sessionId, announcement, {
+            coversNewBest: isNewBest,
+          });
+        }
+        // The card already marks the moment, so the two never appear together.
+        else if (isNewBest && isFinish) announceBestRun(sessionId, run);
       });
     },
-    [triggerDrillClearFanfare],
+    [announceBestRun, triggerDrillClearFanfare],
   );
 
   const continueAfterPlayerMove = useCallback(
@@ -2384,8 +2496,15 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   }, [streakToast]);
 
   useEffect(() => {
+    if (runToast === null) return;
+    const timer = setTimeout(() => setRunToast(null), 2400);
+    return () => clearTimeout(timer);
+  }, [runToast]);
+
+  useEffect(() => {
     if (blocksStreakToast) {
       setStreakToast(null);
+      setRunToast(null);
     }
   }, [blocksStreakToast]);
 
@@ -2898,6 +3017,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   // Nothing about one drill's clear or its unfinished grade belongs to the next.
   useEffect(() => {
     setDrillRecovery(null);
+    setRunToast(null);
     setEndGameFanfare((prev) =>
       prev?.announcement.outcome === "drill-clear" ? null : prev,
     );
@@ -3030,6 +3150,15 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 </div>
               ) : null
             }
+            variationSlot={
+              isActiveDrill && variation ? (
+                <DrillVariationPill
+                  label={variation.label}
+                  run={variation.run}
+                  status={variationStatus(drillVariations, variation.positionFen)}
+                />
+              ) : null
+            }
             perfectStreak={isDrillSession ? null : perfectStreak}
             materialFen={panelMaterialFen}
             materialPerspective={opponentColor}
@@ -3083,6 +3212,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 onPromotionPick={handlePromotionPick}
                 onPromotionCancel={handlePromotionCancel}
                 streakToast={blocksStreakToast ? null : streakToast}
+                runToast={blocksStreakToast ? null : runToast}
                 boardNotice={boardNotice}
                 copyPositionNotice={copyPositionNotice}
                 isDrillMode={isDrillMode}
@@ -3121,6 +3251,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 drillOpeningKey={drillOpeningKey}
                 drillState={drillState}
                 isReviewedDrillReturn={isReviewedDrillReturn}
+                drillRecap={drillRecap}
                 onNewDrill={handlePostGameDrillAgain}
                 onAnotherDrillSettings={handleAgainSettings}
                 drillActionsDisabled={isStartingGame}
@@ -3174,11 +3305,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 correction={drillCorrection}
                 miss={drillMiss}
                 clearStatus={drillClearStatus}
-                runText={
-                  drillRootReachedPly !== null
-                    ? drillRunText(currentDrillRun, drillBestRun)
-                    : null
-                }
+                recap={drillRecap}
                 // An off-route stop has no line past the target to replay, and an
                 // older server (no drillRecord) cannot replay one.
                 onRetryLine={
@@ -3204,6 +3331,8 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
             {isActiveDrill && drillClearStatus !== "none" && (
               <DrillClearStrip
                 status={drillClearStatus}
+                runText={drillRecap?.runText ?? null}
+                tallyText={drillRecap?.tallyText ?? null}
                 onAgain={handleClearedDrillAgain}
                 againPending={isDrillDeltaPending}
                 disabled={isStartingGame || isLeavingDrill}

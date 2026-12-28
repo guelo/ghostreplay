@@ -1,5 +1,6 @@
 import { memo } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
+import DrillRecap, { type DrillRecapProps } from "./DrillRecap";
 import SettingsGearIcon from "./SettingsGearIcon";
 import type {
   DrillSessionState,
@@ -29,6 +30,8 @@ type PostGameBannerProps = {
    * "New game" banner, without reviving the abandoned backend session.
    */
   isReviewedDrillReturn?: boolean;
+  /** What a drill achieved before the game itself ended. */
+  drillRecap?: DrillRecapProps | null;
   onNewDrill?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   /** Open the setup overlay to change drill settings (gear button). */
   onAnotherDrillSettings?: () => void;
@@ -69,6 +72,7 @@ const PostGameBanner = ({
   drillOpeningKey,
   drillState,
   isReviewedDrillReturn,
+  drillRecap = null,
   onNewDrill,
   onAnotherDrillSettings,
   drillActionsDisabled,
@@ -105,7 +109,10 @@ const PostGameBanner = ({
         role="region"
         aria-label="Post-game options"
       >
-        <p className="game-end-banner-message">{gameResult.message}</p>
+        <div className="game-end-banner__summary">
+          <p className="game-end-banner-message">{gameResult.message}</p>
+          {drillRecap && <DrillRecap {...drillRecap} />}
+        </div>
         <div className="chess-post-game-actions">
           {onNewDrill && (
             <span className="drill-again-group">

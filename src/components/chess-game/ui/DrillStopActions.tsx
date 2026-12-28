@@ -14,6 +14,7 @@ import {
   drillMissLines,
 } from "../domain/status";
 import DrillAgainButton from "./DrillAgainButton";
+import DrillRecap, { type DrillRecapProps } from "./DrillRecap";
 import SettingsGearIcon from "./SettingsGearIcon";
 import WarningTriangleIcon from "./WarningTriangleIcon";
 
@@ -25,8 +26,8 @@ type DrillStopActionsProps = {
   miss?: DrillMiss | null;
   /** This drill's finish, which a later miss does not undo. */
   clearStatus?: DrillClearStatus;
-  /** The run against the previous best. Null when the target was never reached. */
-  runText?: string | null;
+  /** What the drill achieved. Null when the target was never reached. */
+  recap?: DrillRecapProps | null;
   /** Replay the same opponent moves. Omit where there is no line to replay. */
   onRetryLine?: () => void;
   onAnotherDrill: (event: ReactMouseEvent<HTMLButtonElement>) => void;
@@ -68,7 +69,7 @@ const DrillStopActions = ({
   correction = null,
   miss = null,
   clearStatus = "none",
-  runText = null,
+  recap = null,
   onRetryLine,
   onAnotherDrill,
   onAnotherDrillSettings,
@@ -122,7 +123,7 @@ const DrillStopActions = ({
           {variant === "fail" && <WarningTriangleIcon />}
           <span className="drill-stop-banner__headline">{headline}</span>
         </div>
-        {runText && <p className="drill-stop-banner__detail">{runText}</p>}
+        {recap && <DrillRecap {...recap} />}
         {showDetail && <p className="drill-stop-banner__detail">{detail}</p>}
         {missLines && (
           <>

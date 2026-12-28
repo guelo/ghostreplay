@@ -139,10 +139,10 @@ boundary ply is unknown shows no pips and cannot be cleared.
 Four facts are stored:
 
 - `drill_cleared_at`, written once, when the line was cleared.
-- One permanent `drill_variation_clears` row for the book reply that started the three
-  moves. It survives a takeback that deletes the moves themselves. A reply that is missing,
-  illegal or outside the book saves the clear without a row. `cleared_at` is null when the
-  time is unknown; no other time may stand in for it.
+- One permanent `drill_variation_clears` row for each book reply that three accepted moves
+  followed. It survives a takeback that deletes the moves themselves. A reply that is
+  missing, illegal or outside the book saves the clear without a row. `cleared_at` is null
+  when the time is unknown; no other time may stand in for it.
 - `drill_accepted_ply`, the last accepted ply when the drill ended. Without it a final good
   move that the opponent never answered would not count.
 - `drill_miss_loss_cp`, the loss reported by whatever graded the missed move. It is null
@@ -155,8 +155,7 @@ The **run** is the number of accepted moves in one drill. When a drill starts, t
 returns the **best run** from earlier drills with the same color and target at the same or
 a tighter limit, and separately whether the target was ever cleared at any limit. Older
 drills without a saved ply count the player moves that the opponent answered. Three pips
-fill during the drill and then give way to the run and the best. Only the first clear of a
-target gets a card over the board; it takes no clicks, because the drill is still live.
+fill during the drill and then give way to the run and the best.
 
 **Retry this line** starts a drill that replays the opponent's moves from the one just
 played, at the same strength, limit and route. The server copies that line to the new
@@ -174,6 +173,59 @@ the `cleared` property on the outcome events tells a finished drill from a quit.
 Drills show no perfect-move streak and no opening-score change badges. Playing on past a
 prepared line can lower a score even when every move was good. Cards still show the
 updated score, and rated games are unchanged.
+
+## Variations and history
+
+Every book reply by the opponent at or after the target starts its own **challenge**, and
+three accepted moves after it clear that variation. Challenges overlap, so from the third
+accepted move on, each further one can clear another reply. The opponent-move response names
+a book reply in `book_reply_fen`, which is worked out as it is served and never stored with
+the decision. The browser derives the challenges from the move list, so a takeback rewinds
+them with the board.
+
+A target and a variation share one key, the normalized position. They have the same history
+only when the target is itself a book reply. Each history holds a best run, a clear count
+and **Missed last time**. A clear is permanent. The retry flag is separate: a miss sets it,
+the next clear removes it, and neither one hides the other. A miss at a tighter limit than
+the last clear does not count against it unless the reported loss also exceeds the earlier
+limit.
+
+Histories are computed from earlier drills when they are needed and never cached. They fold
+in start order, a drill's clears before its own miss, and leave out the current drill, so a
+repeated request gets the same answer. `GET /api/drills/{id}/progress` returns them after a
+drill starts. Play never waits for it, and until it arrives the status stays blank.
+
+During play, a **Current variation** pill above the opening cards shows the latest book
+reply, its three pips and its history. Past the book it stays on the deepest open challenge,
+then disappears. It never names the player's next move. Phones hide it with the cards.
+
+One drill gives at most one reward card, for its own target only. It takes no clicks,
+because the drill is still live:
+
+| What came before | Card |
+| --- | --- |
+| Never cleared | Line cleared |
+| An outstanding miss | Got it this time! |
+| Last cleared at least 24 hours ago | Cleared again, with the elapsed time |
+| Anything else, including an unknown time | None |
+
+Passing an earlier best run shows at most one small notification per drill, and never
+beside a card. The card replaces a notification that is still up. If the third move is itself
+the new best, the card stands in for the notification, and replaying that move after a
+takeback stays quiet. Otherwise a best passed later in the drill still shows, unless the card
+is on screen at that moment. A repeated save or a late one never replays either.
+
+The stop panel and the natural-end banner recap the target, the run against the previous
+best, what changed deeper in the line, and this page's tally of clears. A cleared drill left
+with **Again** has no such panel, so the strip that offers Again shows the run and the tally
+during play. The tally lives in memory and a reload resets it.
+
+Each clear is committed before its history is read. If that read fails, the response still
+reports the saved clear, with no card and no change to the tally.
+
+A drill that ends also writes any clear it earned but never saved, with an unknown time.
+`backend/scripts/backfill_drill_variation_clears.py` does the same for older drills. It
+is a dry run unless given `--apply`.
 
 ## Strictness and terminal outcomes
 
@@ -252,6 +304,10 @@ The `20261227_01` migration for clearing a line is additive and also goes out wi
 backend first. Against an older server the browser shows the pips and the run, hides the
 best and Retry, and says that the clear was not saved.
 
+Variations need no migration. The backend goes out first: against an older server the
+browser shows no pill and no reward card. Run the backfill once after the backend is live,
+reviewing its dry run first.
+
 ## Authorities
 
 - Lifecycle and route validation:
@@ -262,6 +318,11 @@ best and Retry, and says that the clear was not saved.
 - Clears, runs and the retried line:
   [backend/app/drill_progress.py](../../backend/app/drill_progress.py) and
   [src/services/drillClear.ts](../../src/services/drillClear.ts).
+- Variation histories, reward kinds and missing clears:
+  [backend/app/drill_variations.py](../../backend/app/drill_variations.py).
+- Challenges, recap and card wording:
+  [src/components/chess-game/domain/drillProgress.ts](../../src/components/chess-game/domain/drillProgress.ts) and
+  [src/components/chess-game/domain/drillRecap.ts](../../src/components/chess-game/domain/drillRecap.ts).
 - Evidence boundary and opportunity accounting:
   [backend/app/evidence_boundary.py](../../backend/app/evidence_boundary.py).
 - Visible-session policy:

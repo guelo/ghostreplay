@@ -1,7 +1,7 @@
 import type { SetStateAction } from "react";
 import { create } from "zustand";
 import type { DrillSelection } from "../openings/drillSelection";
-import type { DrillRouteMode, OpeningRootItem, DrillSessionState, DrillStrictness, OpeningScoreDeltaItem, RatingChange, RatingScoreKey, RatingScores } from "../utils/api";
+import type { DrillClearOutcome, DrillRouteMode, DrillVariationProgress, OpeningRootItem, DrillSessionState, DrillStrictness, OpeningScoreDeltaItem, RatingChange, RatingScoreKey, RatingScores } from "../utils/api";
 import type { MoveRecord } from "../components/chess-game/domain/movePresentation";
 import type { DrillClearStatus, DrillMiss, GameResult } from "../components/chess-game/domain/status";
 import type { DrillEvals } from "../types/analysis";
@@ -128,7 +128,12 @@ export type GameState = {
    *  derived from this and `drillRootReachedPly`, never stored. */
   drillAcceptedPly: number | null;
   /** What earlier drills of this target achieved. Null when the server predates it. */
-  drillRecord: { bestRun: number | null; previouslyCleared: boolean } | null;
+  drillRecord: { bestRun: number | null } | null;
+  /** History by position from earlier drills, kept current as this one clears more.
+   *  Null until it loads. An absent position is new. */
+  drillVariations: Record<string, DrillVariationProgress> | null;
+  /** What this drill has cleared, the target included. One entry per position. */
+  drillClears: DrillClearOutcome[];
   /** Whether this drill's finish was earned, and whether the server has it. */
   drillClearStatus: DrillClearStatus;
   /** The numbers behind an accuracy stop. In the store because the stop panel outlives
@@ -191,6 +196,12 @@ export type GameActions = {
   setDrillAcceptedPly: (ply: number | null) => void;
   setDrillRecord: (record: GameState["drillRecord"]) => void;
   setDrillClearStatus: (status: DrillClearStatus) => void;
+  /** Commit the history loaded for `sessionId`, unless another drill has replaced it. */
+  loadDrillVariations: (
+    sessionId: string,
+    variations: Record<string, DrillVariationProgress>,
+  ) => void;
+  recordDrillClears: (outcomes: DrillClearOutcome[]) => void;
   setDrillMiss: (miss: DrillMiss) => void;
   /** Fill in late evals, unless the miss they belong to is no longer the current one. */
   settleDrillMissEvals: (miss: DrillMiss, evals: DrillEvals | null) => void;
@@ -251,6 +262,8 @@ const NO_DRILL_PROGRESS = {
   drillRootReachedPly: null,
   drillAcceptedPly: null,
   drillRecord: null,
+  drillVariations: null,
+  drillClears: [],
   drillClearStatus: "none",
   drillMiss: null,
   isLeavingDrill: false,
@@ -362,6 +375,31 @@ export const useGameStore = create<GameState & GameActions>((set) => ({
   setDrillAcceptedPly: (drillAcceptedPly) => set({ drillAcceptedPly }),
   setDrillRecord: (drillRecord) => set({ drillRecord }),
   setDrillClearStatus: (drillClearStatus) => set({ drillClearStatus }),
+  loadDrillVariations: (sessionId, loaded) =>
+    set((s) => {
+      if (s.sessionId !== sessionId) return {};
+      const variations = { ...loaded };
+      // A clear can land before the history does, and it is newer.
+      for (const clear of s.drillClears) variations[clear.position_fen] = clear.progress;
+      return { drillVariations: variations };
+    }),
+  recordDrillClears: (outcomes) =>
+    set((s) => {
+      const known = new Set(s.drillClears.map((clear) => clear.position_fen));
+      const added = outcomes.filter(({ position_fen }) => {
+        if (known.has(position_fen)) return false;
+        known.add(position_fen);
+        return true;
+      });
+      if (added.length === 0) return {};
+      return {
+        drillClears: [...s.drillClears, ...added],
+        drillVariations: s.drillVariations && {
+          ...s.drillVariations,
+          ...Object.fromEntries(added.map((c) => [c.position_fen, c.progress])),
+        },
+      };
+    }),
   setDrillMiss: (drillMiss) => set({ drillMiss }),
   settleDrillMissEvals: (miss, evals) =>
     set((s) => (s.drillMiss === miss ? { drillMiss: { ...miss, evals } } : {})),

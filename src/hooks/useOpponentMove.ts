@@ -23,6 +23,8 @@ export type OpponentMoveResult = {
   drillRoute: DrillRouteMetadata | null;
   /** The decision row this move was served from — the id a root confirmation names. */
   decisionId: string | null;
+  /** The variation this move starts in a drill; null when it is not a book reply. */
+  bookReplyFen: string | null;
 };
 
 /**
@@ -47,6 +49,7 @@ export const determineOpponentMove = async (
       decisionSource: response.decision_source,
       drillRoute: response.drill_route ?? null,
       decisionId: response.decision_id ?? null,
+      bookReplyFen: response.book_reply_fen ?? null,
     };
   } catch (error) {
     console.error("[OpponentMove] Backend unavailable:", error);
@@ -67,6 +70,7 @@ type UseOpponentMoveOptions = {
     drillRoute: DrillRouteMetadata | null,
     decisionId: string | null,
     onCommitted: OpponentMoveCommittedObserver,
+    bookReplyFen: string | null,
   ) => Promise<ApplyOpponentMoveOutcome>;
   onApplyLocalFallback: (
     onCommitted: OpponentMoveCommittedObserver,
@@ -190,6 +194,7 @@ export const useOpponentMove = ({
             drillRoute: result.drillRoute,
             decisionId: result.decisionId,
           }),
+          result.bookReplyFen,
         );
       } else {
         if (shouldUseLocalFallbackRef.current?.() ?? true) {

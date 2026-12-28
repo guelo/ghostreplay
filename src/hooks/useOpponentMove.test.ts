@@ -55,6 +55,7 @@ describe("determineOpponentMove", () => {
       decisionSource: "ghost_path",
       drillRoute: null,
       decisionId: null,
+      bookReplyFen: null,
     });
     expect(getNextOpponentMoveMock).toHaveBeenCalledWith(
       "session-123",
@@ -79,6 +80,7 @@ describe("determineOpponentMove", () => {
       decisionSource: "backend_engine",
       drillRoute: null,
       decisionId: null,
+      bookReplyFen: null,
     });
   });
 
@@ -184,6 +186,7 @@ describe("useOpponentMove", () => {
       expect.objectContaining({ status: "root_pending", reaches_root: true }),
       "decision-abc",
       expect.any(Function),
+      null,
     );
   });
 
@@ -193,7 +196,7 @@ describe("useOpponentMove", () => {
     );
 
     const onApplyBackendMove = vi.fn(async (...args: unknown[]) => {
-      const onCommitted = args.at(-1) as OpponentMoveCommittedObserver;
+      const onCommitted = args[7] as OpponentMoveCommittedObserver;
       onCommitted({ drill: null });
       return { committed: true } as const;
     });
@@ -226,6 +229,7 @@ describe("useOpponentMove", () => {
       null,
       null,
       expect.any(Function),
+      null,
     );
     expect(onApplyLocalFallback).not.toHaveBeenCalled();
   });
@@ -239,7 +243,7 @@ describe("useOpponentMove", () => {
     const committedOutcome = () => ({ committed: true }) as const;
     const onApplyBackendMove = vi.fn(
       (...args: unknown[]) => {
-        signalCommit = args.at(-1) as OpponentMoveCommittedObserver;
+        signalCommit = args[7] as OpponentMoveCommittedObserver;
         return new Promise<ReturnType<typeof committedOutcome>>((resolve) => {
           settleApplication = () => resolve(committedOutcome());
         });
@@ -280,7 +284,7 @@ describe("useOpponentMove", () => {
       backendResponse("ghost", "Nf3", null),
     );
     const onApplyBackendMove = vi.fn(async (...args: unknown[]) => {
-      const onCommitted = args.at(-1) as OpponentMoveCommittedObserver;
+      const onCommitted = args[7] as OpponentMoveCommittedObserver;
       onCommitted({ drill: { openingKey: "sicilian", state: "active" } });
       return { committed: true } as const;
     });
@@ -308,7 +312,7 @@ describe("useOpponentMove", () => {
     const onApplyBackendMove = vi
       .fn()
       .mockImplementationOnce(async (...args: unknown[]) => {
-        const onCommitted = args.at(-1) as OpponentMoveCommittedObserver;
+        const onCommitted = args[7] as OpponentMoveCommittedObserver;
         onCommitted({ drill: null });
         return { committed: true } as const;
       })
@@ -334,7 +338,7 @@ describe("useOpponentMove", () => {
       .mockResolvedValueOnce(backendResponse("ghost", "Nf3", 42))
       .mockRejectedValueOnce(new Error("API error"));
     const onApplyBackendMove = vi.fn(async (...args: unknown[]) => {
-      const onCommitted = args.at(-1) as OpponentMoveCommittedObserver;
+      const onCommitted = args[7] as OpponentMoveCommittedObserver;
       onCommitted({ drill: null });
       return { committed: true } as const;
     });
@@ -393,6 +397,7 @@ describe("useOpponentMove", () => {
       null,
       null,
       expect.any(Function),
+      null,
     );
     expect(onApplyLocalFallback).not.toHaveBeenCalled();
   });
@@ -505,7 +510,7 @@ describe("useOpponentMove", () => {
       useOpponentMove({
         sessionId: "session-123",
         onApplyBackendMove: vi.fn(async (...args: unknown[]) => {
-          const onCommitted = args.at(-1) as OpponentMoveCommittedObserver;
+          const onCommitted = args[7] as OpponentMoveCommittedObserver;
           onCommitted({ drill: null });
           return { committed: true } as const;
         }),

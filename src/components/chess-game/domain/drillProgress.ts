@@ -57,3 +57,57 @@ export const drillClearReply = (
   const parentFen = index === 0 ? startingFen : moveHistory[index - 1].fen;
   return { parent_fen: parentFen, uci: move.uci };
 };
+
+/** "8.Qf3" for White, "7...b5" for Black. */
+export const numberedMove = (ply: number, san: string): string =>
+  `${Math.ceil(ply / 2)}${ply % 2 === 1 ? "." : "..."}${san}`;
+
+/** A book reply this drill has faced, and the good moves made since. */
+export type VariationChallenge = {
+  positionFen: string;
+  ply: number;
+  label: string;
+  /** Capped at a clear. */
+  run: number;
+};
+
+/**
+ * Every book reply faced at or after the target, in order. Each starts its own three
+ * moves, so one good move counts for all of them. Derived, so a takeback undoes it.
+ */
+export const variationChallenges = (
+  moveHistory: MoveRecord[],
+  rootPly: number | null,
+  acceptedPly: number | null,
+  playerColor: Side,
+): VariationChallenge[] => {
+  if (rootPly === null) return [];
+  return moveHistory.flatMap((move, index) => {
+    const ply = index + 1;
+    if (!move.bookReplyFen || ply < rootPly) return [];
+    return [
+      {
+        positionFen: move.bookReplyFen,
+        ply,
+        label: numberedMove(ply, move.san),
+        run: Math.min(drillRun(ply, acceptedPly, playerColor), DRILL_CLEAR_RUN),
+      },
+    ];
+  });
+};
+
+/**
+ * The reply worth showing during play: the latest book reply. Past the book that is the
+ * deepest one still open. Once it is cleared nothing shallower can be open, so there is
+ * nothing to show from the opponent's next move on.
+ */
+export const currentVariation = (
+  challenges: VariationChallenge[],
+  historyLength: number,
+): VariationChallenge | null => {
+  const latest = challenges.at(-1);
+  if (!latest) return null;
+  const isOver =
+    latest.run >= DRILL_CLEAR_RUN && historyLength > latest.ply + CLEAR_PLIES_AFTER_REPLY;
+  return isOver ? null : latest;
+};
