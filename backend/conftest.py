@@ -33,6 +33,7 @@ os.environ["MAIA3_ENABLED"] = "0"
 
 from app.api import session as session_api
 from app import maia3_client as _maia3_client
+from app import opening_cache
 from app import opportunity_fold, opportunity_fold_recovery, opportunity_retention
 from app.opportunity_fold import FoldLimits
 from app.db import get_db
@@ -42,6 +43,7 @@ from app.models import (
     User,
     ensure_evidence_epoch_infrastructure,
 )
+from app.opening_score_storage import StorageFormat
 from app.security import create_access_token, hash_password
 
 # Activate the PostgreSQL gate plugin (fixtures + @pg_gate marker + gate +
@@ -96,6 +98,24 @@ def qualification_clock(monkeypatch, tmp_path):
         monkeypatch.setattr(module, 'database_clock', expression)
     monkeypatch.setenv('GHOSTREPLAY_SRS_FOLD_EXPORT_DIR', str(tmp_path / 'exports'))
     return clock
+
+
+@pytest.fixture(
+    params=[StorageFormat.LEGACY, StorageFormat.CURRENT],
+    ids=["legacy", "current"],
+)
+def storage_format(request, monkeypatch):
+    """Publish this test's opening-score batches in one format; yields the format.
+
+    ``recompute_opening_scores`` resolves its format in the BODY through
+    ``opening_cache.default_storage_format()``, so patching that one module
+    attribute switches every batch a test publishes without threading a keyword
+    through the writer's callers.
+    """
+    monkeypatch.setattr(
+        opening_cache, "default_storage_format", lambda: request.param
+    )
+    return request.param
 
 
 def await_pg_lock(observer, blocked_pid: int, blocker_pid: int | None = None,

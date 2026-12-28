@@ -68,9 +68,6 @@ from test_opening_cache import (  # noqa: F401 - _mock_opening_cache_singletons 
     _mock_opening_cache_singletons,
     _seed_black_opening_session,
 )
-# Registered as a plugin rather than imported, so the ``storage_format`` fixture
-# is available to every test here without shadowing its own parameter name.
-pytest_plugins = ("opening_format_fixture",)
 
 EXPECTED_ROOTS = {KINGS_PAWN_FEN, KNIGHT_OPENING_FEN, SYNTHETIC_INITIAL_FEN}
 
