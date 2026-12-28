@@ -9,6 +9,7 @@ type DrillClearStripProps = {
   runText: string | null;
   tallyText: string | null;
   onAgain: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  againLabel?: string;
   againPending: boolean;
   disabled?: boolean;
 };
@@ -19,6 +20,7 @@ const DrillClearStrip = ({
   runText,
   tallyText,
   onAgain,
+  againLabel,
   againPending,
   disabled,
 }: DrillClearStripProps) => (
@@ -38,6 +40,7 @@ const DrillClearStrip = ({
     <div className="chess-post-game-actions">
       <DrillAgainButton
         onClick={onAgain}
+        label={againLabel}
         pending={againPending}
         disabled={disabled}
       />

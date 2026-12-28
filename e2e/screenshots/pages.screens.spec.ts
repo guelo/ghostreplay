@@ -1213,7 +1213,7 @@ test.describe("play", () => {
     // value lands. Capturing through that flip would hand the six viewports two
     // different buttons.
     await expect(
-      drillStopActions(page).getByRole("button", { name: "Again", exact: true }),
+      drillStopActions(page).getByRole("button", { name: "Next variation", exact: true }),
     ).toBeVisible({ timeout: 60_000 });
     await settleDrillSurroundings(page);
 
@@ -1315,7 +1315,7 @@ test.describe("play", () => {
       await expect(drillStopActions(page)).toContainText(/Loss: \d+ cp · limit/);
       await waitForLiveMoveAnalysis(page);
       await expect(
-        drillStopActions(page).getByRole("button", { name: "Again", exact: true }),
+        drillStopActions(page).getByRole("button", { name: "Next variation", exact: true }),
       ).toBeVisible({ timeout: 60_000 });
       await settleDrillSurroundings(page);
 

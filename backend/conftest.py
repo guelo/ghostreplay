@@ -274,6 +274,35 @@ def _create_test_schema(conn) -> None:
         )
     """))
     conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS drill_assignments (
+            session_id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            player_color VARCHAR(5) NOT NULL,
+            kind VARCHAR(10) NOT NULL,
+            draw VARCHAR(10),
+            fallback_reason VARCHAR(20),
+            anchor_fen TEXT NOT NULL,
+            anchor_line TEXT,
+            anchor_route_mode VARCHAR(12) NOT NULL,
+            focus_fen TEXT,
+            focus_line TEXT,
+            parent_fen TEXT,
+            reply_uci VARCHAR(5),
+            position_fen TEXT,
+            candidate_count INTEGER,
+            scheduler_version SMALLINT NOT NULL,
+            created_at TIMESTAMP NOT NULL,
+            CONSTRAINT ck_drill_assignments_player_color CHECK (player_color IN ('white','black')),
+            CONSTRAINT ck_drill_assignments_kind CHECK (kind IN ('next','retry','explicit')),
+            CONSTRAINT ck_drill_assignments_draw CHECK ((kind = 'next' AND draw IS NOT NULL AND draw IN ('weighted','review','fallback')) OR (kind <> 'next' AND draw IS NULL)),
+            CONSTRAINT ck_drill_assignments_fallback_reason CHECK ((fallback_reason IS NULL AND (draw IS NULL OR draw <> 'fallback')) OR (fallback_reason IS NOT NULL AND fallback_reason IN ('no_book_replies','no_known_move','anchor_off_book','no_valid_route') AND position_fen IS NULL AND (kind = 'retry' OR (draw IS NOT NULL AND draw = 'fallback')))),
+            CONSTRAINT ck_drill_assignments_anchor_route_mode CHECK (anchor_route_mode IN ('auto','prefer_line')),
+            CONSTRAINT ck_drill_assignments_focus CHECK ((focus_fen IS NULL) = (focus_line IS NULL)),
+            CONSTRAINT ck_drill_assignments_edge CHECK ((parent_fen IS NULL) = (reply_uci IS NULL) AND (parent_fen IS NULL) = (position_fen IS NULL)),
+            FOREIGN KEY (session_id) REFERENCES game_sessions(id) ON DELETE CASCADE
+        )
+    """))
+    conn.execute(text("""
         CREATE TABLE IF NOT EXISTS opening_session_replay_cache (
             session_id TEXT PRIMARY KEY,
             content_hash VARCHAR(40) NOT NULL,

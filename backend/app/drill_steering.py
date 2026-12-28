@@ -39,6 +39,9 @@ class DrillRouteMap:
     # Request-local additions for prefer_line; never written into the graph/cache.
     supplemental_children: dict[str, dict[str, str]] | None = None
     preferred_ucis: dict[str, str] | None = None
+    # True for a scheduled drill: what counts is the move, not only where it lands. A
+    # move can jump past a required position even when both its ends are on the route.
+    constrained: bool = False
 
     def plies_to_target(self, fen: str) -> int | None:
         return self.plies_by_fen.get(normalize_fen(fen))
@@ -54,6 +57,15 @@ class DrillRouteMap:
 # fingerprint is not redundant: the transposition artifact can change without
 # graph.fingerprint changing, and a stale map would then route over dead edges.
 _ROUTE_CACHE: dict[tuple[str, str, str], DrillRouteMap] = {}
+
+# Scheduled routes are read on every move before the target. Bounded, because the
+# assigned edge makes the key space much larger than the one above.
+_ASSIGNED_ROUTE_CACHE: dict[tuple, DrillRouteMap] = {}
+_ASSIGNED_ROUTE_CACHE_SIZE = 256
+
+# Book moves by position, per graph fingerprint. Testing the whole book takes seconds,
+# so it fills as positions are asked for and in the background after startup.
+_BOOK_MOVES: dict[str, dict[str, tuple[DrillStructuralMove, ...]]] = {}
 
 
 def _board_for_fen(fen: str) -> chess.Board:
@@ -79,6 +91,22 @@ def _resulting_fen(fen: str, uci: str) -> str:
     return normalize_fen(board.fen())
 
 
+def _distances_to(routing: RoutingView, target_fen: str) -> dict[str, int]:
+    """Plies to ``target_fen`` from every position that can reach it."""
+    plies_by_fen = {target_fen: 0}
+    queue = [target_fen]
+    for fen in queue:
+        current_distance = plies_by_fen[fen]
+        # Routing parents, not graph parents: a densified edge is exactly how a
+        # position only reachable by a transposed move order reads as on-route.
+        for parent_node, _uci in routing.routing_parents(fen):
+            if parent_node.fen in plies_by_fen:
+                continue
+            plies_by_fen[parent_node.fen] = current_distance + 1
+            queue.append(parent_node.fen)
+    return plies_by_fen
+
+
 def get_drill_route_map(routing: RoutingView, target_fen: str) -> DrillRouteMap:
     normalized_target = normalize_fen(target_fen)
     cache_key = (
@@ -95,21 +123,9 @@ def get_drill_route_map(routing: RoutingView, target_fen: str) -> DrillRouteMap:
         _ROUTE_CACHE[cache_key] = route_map
         return route_map
 
-    plies_by_fen = {normalized_target: 0}
-    queue = [normalized_target]
-    for fen in queue:
-        current_distance = plies_by_fen[fen]
-        # Routing parents, not graph parents: a densified edge is exactly how a
-        # position only reachable by a transposed move order reads as on-route.
-        for parent_node, _uci in routing.routing_parents(fen):
-            if parent_node.fen in plies_by_fen:
-                continue
-            plies_by_fen[parent_node.fen] = current_distance + 1
-            queue.append(parent_node.fen)
-
     route_map = DrillRouteMap(
         target_fen=normalized_target,
-        plies_by_fen=plies_by_fen,
+        plies_by_fen=_distances_to(routing, normalized_target),
     )
     _ROUTE_CACHE[cache_key] = route_map
     return route_map
@@ -261,13 +277,178 @@ def route_map_for_target(
     return build_line_route_map(drill_line)
 
 
+def assigned_route_map(
+    routing: RoutingView,
+    *,
+    anchor_fen: str,
+    anchor_line: list[str] | None,
+    anchor_route_mode: str,
+    focus_fen: str | None,
+    parent_fen: str | None,
+    reply_uci: str | None,
+    route: list[str],
+) -> DrillRouteMap:
+    """The route of a scheduled drill, through every position it must pass.
+
+    Built in stages: start to anchor (today's map, with today's tolerance for other move
+    orders), anchor to focus, on to the parent, then the assigned reply alone. A move is
+    allowed only when it stays inside its stage or lands on that stage's end, so no
+    transposition can skip the anchor, the focus or the assigned edge. ``parent_fen`` and
+    ``reply_uci`` are None when the drill ends at the focus.
+
+    ``route`` is the saved line and the opponent's preference. Raises ValueError when it
+    is not allowed by the map, or when two stages share a position.
+    """
+    cache_key = (
+        routing.graph_fingerprint,
+        routing.overlay_fingerprint,
+        anchor_fen,
+        tuple(anchor_line or ()),
+        anchor_route_mode,
+        focus_fen,
+        parent_fen,
+        reply_uci,
+        tuple(route),
+    )
+    cached = _ASSIGNED_ROUTE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    stops = [anchor_fen]
+    for stop in (focus_fen, parent_fen):
+        if stop is not None and stop != stops[-1]:
+            stops.append(stop)
+
+    plies: dict[str, int] = {}
+    forward: dict[str, list[DrillRouteMove]] = {}
+
+    def add_stage(end: str, distances: dict[str, int], inside: set[str], moves_from) -> None:
+        """Positions of one stage, without its end, which belongs to the next one."""
+        for fen in inside:
+            if fen == end:
+                continue
+            if fen in plies:
+                raise ValueError("Drill route visits a required position twice")
+            plies[fen] = distances[fen] + plies[end]
+            forward[fen] = sorted(
+                (
+                    DrillRouteMove(
+                        uci=uci,
+                        san=san,
+                        resulting_fen=child,
+                        plies_to_target=distances[child] + plies[end],
+                    )
+                    for uci, san, child in moves_from(fen)
+                    if child in inside
+                ),
+                key=lambda move: (move.plies_to_target, move.uci),
+            )
+
+    if parent_fen is not None and reply_uci is not None:
+        reply = reference_opening_reply(routing, parent_fen, reply_uci)
+        if reply is None:
+            raise ValueError("The assigned move is not a book reply")
+        target = reply.resulting_fen
+        plies[target] = 0
+        forward[target] = []
+        plies[parent_fen] = 1
+        forward[parent_fen] = [
+            DrillRouteMove(
+                uci=reply.uci, san=reply.san, resulting_fen=target, plies_to_target=0
+            )
+        ]
+    else:
+        target = stops[-1]
+        plies[target] = 0
+        forward[target] = []
+
+    def graph_moves(fen: str):
+        for uci, child in routing.routing_children(fen).items():
+            try:
+                yield uci, _san_for_uci(fen, uci), child
+            except ValueError:
+                continue
+
+    for begin, end in reversed(list(zip(stops, stops[1:]))):
+        distances = _distances_to(routing, end) if routing.has_position(end) else {}
+        if begin not in distances:
+            raise ValueError("Drill route does not pass a required position")
+        inside = {begin}
+        queue = [begin]
+        for fen in queue:
+            for child in routing.routing_children(fen).values():
+                if child in distances and child not in inside:
+                    inside.add(child)
+                    queue.append(child)
+        add_stage(end, distances, inside, graph_moves)
+
+    to_anchor = route_map_for_target(routing, anchor_fen, anchor_line, anchor_route_mode)
+    add_stage(
+        anchor_fen,
+        to_anchor.plies_by_fen,
+        set(to_anchor.plies_by_fen),
+        lambda fen: (
+            (move.uci, move.san, move.resulting_fen)
+            for move in route_preserving_moves(routing, to_anchor, fen)
+        ),
+    )
+
+    saved = validate_drill_line(route, target).forward_moves or {}
+    preferred = {fen: moves[0].uci for fen, moves in saved.items() if moves}
+    for fen, uci in preferred.items():
+        if all(move.uci != uci for move in forward.get(fen, ())):
+            raise ValueError("Drill line skips a required position")
+
+    route_map = DrillRouteMap(
+        target_fen=target,
+        plies_by_fen=plies,
+        forward_moves=forward,
+        preferred_ucis=preferred,
+        constrained=True,
+    )
+    if len(_ASSIGNED_ROUTE_CACHE) >= _ASSIGNED_ROUTE_CACHE_SIZE:
+        _ASSIGNED_ROUTE_CACHE.clear()
+    _ASSIGNED_ROUTE_CACHE[cache_key] = route_map
+    return route_map
+
+
+def route_allows_history(
+    routing: RoutingView, route_map: DrillRouteMap, moves: list[str]
+) -> bool:
+    """Whether every move of a legal history from the start is allowed by the route."""
+    fen = normalize_fen(chess.Board().fen())
+    for uci in moves:
+        move = route_move_for_uci(routing, route_map, fen, uci)
+        if move is None:
+            return False
+        fen = move.resulting_fen
+    return True
+
+
+def guide_sans(routing: RoutingView, route_map: DrillRouteMap, fen: str) -> list[str]:
+    """The moves still needed from ``fen``, both sides, ending at the target.
+
+    Follows the same choice as the opponent, so what it shows is what will be played.
+    """
+    sans: list[str] = []
+    fen = normalize_fen(fen)
+    while fen != route_map.target_fen and len(sans) < MAX_DRILL_LINE_PLY:
+        move = opponent_route_move(routing, route_map, fen)
+        if move is None:
+            break
+        sans.append(move.san)
+        fen = move.resulting_fen
+    return sans
+
+
 def route_preserving_moves(
     routing: RoutingView,
     route_map: DrillRouteMap,
     fen: str,
 ) -> list[DrillRouteMove]:
     if route_map.forward_moves is not None:
-        # Strict line map: the single on-route continuation (no graph node).
+        # Strict line map: the single on-route continuation (no graph node). Scheduled
+        # route: every allowed one.
         return list(route_map.forward_moves.get(normalize_fen(fen), []))
     normalized_fen = normalize_fen(fen)
     current_distance = route_map.plies_by_fen.get(normalized_fen)
@@ -335,6 +516,33 @@ def reference_opening_reply(
         )
     except (IndexError, ValueError):
         return None
+
+
+def book_moves_at(routing: RoutingView, fen: str) -> tuple[DrillStructuralMove, ...]:
+    """Every reference-book move from ``fen`` that stays in the opening, by UCI.
+
+    The rule is ``reference_opening_reply``'s, for either side to move.
+    """
+    known = _BOOK_MOVES.setdefault(routing.graph_fingerprint, {})
+    moves = known.get(fen)
+    if moves is None:
+        node = routing.get_node(fen)
+        found = (
+            reference_opening_reply(routing, fen, uci)
+            for uci in sorted(node.children if node is not None else ())
+        )
+        moves = tuple(move for move in found if move is not None)
+        if node is not None:
+            known[fen] = moves
+    return moves
+
+
+def warm_book_moves(routing: RoutingView) -> int:
+    """Fill the book-move cache for the whole graph. Returns the number of positions."""
+    fens = tuple(routing.graph._nodes)
+    for fen in fens:
+        book_moves_at(routing, fen)
+    return len(fens)
 
 
 def post_root_structural_moves(
@@ -444,3 +652,5 @@ def replay_history_fen(moves: list[str]) -> str | None:
 
 def _reset_drill_route_cache_for_testing() -> None:
     _ROUTE_CACHE.clear()
+    _ASSIGNED_ROUTE_CACHE.clear()
+    _BOOK_MOVES.clear()

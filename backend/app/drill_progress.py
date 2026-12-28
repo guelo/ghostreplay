@@ -61,22 +61,31 @@ def earliest_clear_ply(root_ply: int, player_color: str) -> int:
     return first + 2 * (CLEAR_RUN - 1)
 
 
-def run_from_line(
+def accepted_plies_from_line(
     plies: set[int], root_ply: int, player_color: str, *, natural_end: bool
-) -> int:
-    """The run of a drill that saved no accepted ply.
+) -> set[int]:
+    """The accepted player plies of a drill that saved no accepted ply.
 
     The opponent only answers an accepted move, so a player move counts when the next ply
     exists. That leaves out a failing move without reading any evaluation. A game that
     ended naturally got there on an accepted move, so its last ply counts too.
     """
     last_ply = max(plies, default=0)
-    return sum(
-        1
+    return {
+        ply
         for ply in plies
         if ply > root_ply
         and is_player_ply(ply, player_color)
         and (ply + 1 in plies or (natural_end and ply == last_ply))
+    }
+
+
+def run_from_line(
+    plies: set[int], root_ply: int, player_color: str, *, natural_end: bool
+) -> int:
+    """The run of a drill that saved no accepted ply."""
+    return len(
+        accepted_plies_from_line(plies, root_ply, player_color, natural_end=natural_end)
     )
 
 

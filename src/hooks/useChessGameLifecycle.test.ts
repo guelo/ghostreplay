@@ -4,6 +4,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { MoveRecord } from "../components/chess-game/domain/movePresentation";
 import { useChessGameLifecycle } from "./useChessGameLifecycle";
 import { useGameStore } from "../stores/useGameStore";
+import { storedDrillAnchor } from "../openings/drillSelection";
 import type { GameAnalysisCoordinator } from "../services/GameAnalysisCoordinator";
 
 const fetchCurrentRatingMock = vi.fn();
@@ -1577,6 +1578,7 @@ describe("useChessGameLifecycle", () => {
       engine_elo: 1000,
       strictness: "standard",
       strictness_cp: 25,
+      schedule: { kind: "next", focus: null },
     });
 
     const store = useGameStore.getState();
@@ -1818,6 +1820,7 @@ describe("useChessGameLifecycle", () => {
       strictness: "standard",
       strictness_cp: 25,
       line: ["e2e4", "c7c5"],
+      schedule: { kind: "next", focus: null },
     });
   });
 
@@ -2065,6 +2068,39 @@ describe("useChessGameLifecycle", () => {
       expect(useGameStore.getState().isLeavingDrill).toBe(false);
     },
   );
+
+  it.each([
+    ["root_reached", 1],
+    // It never reached the target, so there is nothing to score.
+    ["active", 0],
+    // The miss itself already asked for the score.
+    ["failed", 0],
+  ] as const)("resigning a drill that is %s polls its score %s times", async (drillState, polls) => {
+    const { result } = playedDrill({ drillState });
+    const changes = [{ opening_key: "target-fen" }];
+    abandonDrillMock.mockResolvedValue({
+      drill_state: "abandoned",
+      opening_score_changes: changes,
+    });
+    await act(async () => result.current.executeResign());
+    await waitFor(() => expect(useGameStore.getState().isGameActive).toBe(false));
+
+    expect(pollFreshOpeningDeltaMock).toHaveBeenCalledTimes(polls);
+    if (polls > 0) {
+      expect(pollFreshOpeningDeltaMock).toHaveBeenCalledWith("drill-run", "drill_leave");
+      expect(useGameStore.getState().openingScoreDelta?.items).toEqual(changes);
+    }
+  });
+
+  it("starts the next drill at once when leaving a live one", async () => {
+    const { result } = playedDrill();
+    startDrillMock.mockRejectedValueOnce(new Error("stop here"));
+    await act(async () => {
+      await result.current.handleNewDrill(nextDrill);
+    });
+    expect(startDrillMock).toHaveBeenCalledTimes(1);
+    expect(pollFreshOpeningDeltaMock).not.toHaveBeenCalled();
+  });
 
   it.each(["active", "failed"] as const)(
     "does not upload again when leaving a drill that is %s",
@@ -3231,5 +3267,130 @@ describe("preferred drill session contract", () => {
     expect(coordinator.clearSession).not.toHaveBeenCalled();
     expect(coordinator.startSession).not.toHaveBeenCalled();
     expect(useGameStore.getState()).toMatchObject({ sessionId: "session-123", isGameActive: true, drillState: "active", drillOpeningKey: "old" });
+  });
+});
+
+describe("scheduled drills", () => {
+  const ANCHOR = "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -";
+  const ROUTE = ["e2e4", "c7c5", "g1f3", "d7d6"];
+  const TARGET = "rnbqkbnr/pp2pppp/3p4/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq -";
+  const options = {
+    openingKey: ANCHOR,
+    playerColor: "white" as const,
+    engineElo: 1000,
+    strictness: "standard" as const,
+    strictnessCp: 25,
+  };
+  const assignment = {
+    anchor: {
+      opening_key: ANCHOR,
+      opening_name: "Sicilian Defense",
+      opening_family: "Sicilian Defense",
+      eco: "B20",
+      depth: 2,
+      line: null,
+      route_mode: "auto" as const,
+    },
+    focus: { fen: ANCHOR, line: ROUTE.slice(0, 2) },
+    fallback_reason: null,
+    target: { position_fen: TARGET, parent_fen: "parent", uci: "d7d6", san: "d6", name: "Sicilian Defense" },
+    route: ROUTE,
+    guide_sans: ["e4", "c5", "Nf3", "d6"],
+  };
+  const response = {
+    session_id: "scheduled",
+    move_line_revision: 0,
+    drill_state: "active",
+    opening_key: TARGET,
+    opening_name: "Sicilian Defense",
+    opening_family: "Sicilian Defense",
+    eco: "B50",
+    depth: 4,
+    route_mode: "prefer_line",
+    assignment,
+  };
+
+  it("drills the picked reply and remembers the chosen opening", async () => {
+    localStorage.removeItem("ghostreplay_drill_prefs");
+    const { result } = setup();
+    startDrillMock.mockResolvedValueOnce(response);
+    await act(async () => {
+      await result.current.handleNewDrill({ ...options, focus: assignment.focus });
+    });
+    expect(startDrillMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        opening_key: ANCHOR,
+        schedule: { kind: "next", focus: assignment.focus },
+      }),
+    );
+    expect(useGameStore.getState()).toMatchObject({
+      drillOpeningKey: TARGET,
+      drillLine: ROUTE,
+      drillAssignment: assignment,
+    });
+    expect(storedDrillAnchor(useGameStore.getState())).toMatchObject({
+      openingKey: ANCHOR,
+      line: null,
+      routeMode: "auto",
+    });
+    expect(JSON.parse(localStorage.getItem("ghostreplay_drill_prefs")!).openingKey).toBe(ANCHOR);
+
+    act(() => result.current.handleReset());
+    expect(useGameStore.getState()).toMatchObject({
+      drillAssignment: null,
+      drillGuides: {},
+      drillOpeningKey: null,
+    });
+  });
+
+  it("a retry never asks for a new reply", async () => {
+    const { result } = setup();
+    startDrillMock.mockResolvedValueOnce(response);
+    await act(async () => {
+      await result.current.handleNewDrill({
+        ...options,
+        focus: assignment.focus,
+        retryOfSessionId: "earlier",
+      });
+    });
+    const request = startDrillMock.mock.lastCall![0];
+    expect(request.retry_of_session_id).toBe("earlier");
+    expect(request).not.toHaveProperty("schedule");
+  });
+
+  it("a failed start keeps the previous drill's opening and reply", async () => {
+    const { result } = setup();
+    startDrillMock.mockResolvedValueOnce(response);
+    await act(async () => {
+      await result.current.handleNewDrill(options);
+    });
+    abandonDrillMock.mockResolvedValueOnce({ drill_state: "abandoned" });
+    startDrillMock.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => {
+      await result.current.handleNewDrill({ ...options, openingKey: "another" });
+    });
+    expect(useGameStore.getState()).toMatchObject({
+      drillOpeningKey: TARGET,
+      drillAssignment: assignment,
+    });
+  });
+
+  it("drills the opening itself when the server does not schedule", async () => {
+    const { result } = setup();
+    startDrillMock.mockResolvedValueOnce({
+      ...response,
+      opening_key: ANCHOR,
+      route_mode: "auto",
+      assignment: undefined,
+    });
+    await act(async () => {
+      await result.current.handleNewDrill(options);
+    });
+    expect(useGameStore.getState()).toMatchObject({
+      drillOpeningKey: ANCHOR,
+      drillAssignment: null,
+      drillLine: null,
+      drillGuides: {},
+    });
   });
 });

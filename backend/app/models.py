@@ -878,6 +878,85 @@ class DrillVariationClear(Base):
     cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class DrillAssignment(Base):
+    """What a scheduled drill was assigned to practise, and why (g-acsr).
+
+    Written with the session and never updated. The anchor is the opening the player
+    chose; the assigned edge is the opponent reply this drill is routed through, and
+    ``position_fen`` is the target it leads to. All three edge columns are NULL when there
+    was nothing to assign and the anchor or focus itself was drilled; ``fallback_reason``
+    says why, and a retry of such a drill repeats it. Whether the target
+    was reached, cleared or missed is on the session. The complete route is the session's
+    ``drill_line``.
+    """
+
+    __tablename__ = "drill_assignments"
+    __table_args__ = (
+        CheckConstraint(
+            "player_color in ('white','black')", name="ck_drill_assignments_player_color"
+        ),
+        CheckConstraint(
+            "kind in ('next','retry','explicit')", name="ck_drill_assignments_kind"
+        ),
+        CheckConstraint(
+            "(kind = 'next' and draw is not null and draw in ('weighted','review','fallback')) "
+            "or (kind <> 'next' and draw is null)",
+            name="ck_drill_assignments_draw",
+        ),
+        CheckConstraint(
+            "(fallback_reason is null and (draw is null or draw <> 'fallback')) "
+            "or (fallback_reason is not null and fallback_reason in "
+            "('no_book_replies','no_known_move','anchor_off_book','no_valid_route') "
+            "and position_fen is null "
+            "and (kind = 'retry' or (draw is not null and draw = 'fallback')))",
+            name="ck_drill_assignments_fallback_reason",
+        ),
+        CheckConstraint(
+            "anchor_route_mode in ('auto','prefer_line')",
+            name="ck_drill_assignments_anchor_route_mode",
+        ),
+        CheckConstraint(
+            "(focus_fen is null) = (focus_line is null)", name="ck_drill_assignments_focus"
+        ),
+        CheckConstraint(
+            "(parent_fen is null) = (reply_uci is null) "
+            "and (parent_fen is null) = (position_fen is null)",
+            name="ck_drill_assignments_edge",
+        ),
+        Index(
+            "idx_drill_assignments_anchor",
+            "user_id",
+            "player_color",
+            "anchor_fen",
+            "created_at",
+        ),
+    )
+
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("game_sessions.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id: Mapped[int] = mapped_column(BIGINT_SQLITE, nullable=False)
+    player_color: Mapped[str] = mapped_column(String(5), nullable=False)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)
+    draw: Mapped[str | None] = mapped_column(String(10))
+    fallback_reason: Mapped[str | None] = mapped_column(String(20))
+    anchor_fen: Mapped[str] = mapped_column(Text, nullable=False)
+    # Lines are in the drill_line encoding and start from the standard position.
+    anchor_line: Mapped[str | None] = mapped_column(Text)
+    anchor_route_mode: Mapped[str] = mapped_column(String(12), nullable=False)
+    focus_fen: Mapped[str | None] = mapped_column(Text)
+    focus_line: Mapped[str | None] = mapped_column(Text)
+    parent_fen: Mapped[str | None] = mapped_column(Text)
+    reply_uci: Mapped[str | None] = mapped_column(String(5))
+    position_fen: Mapped[str | None] = mapped_column(Text)
+    # Targets Next variation could choose from. NULL for a retry or an explicit pick.
+    candidate_count: Mapped[int | None] = mapped_column(Integer)
+    scheduler_version: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class Move(Base):
     __tablename__ = "moves"
     __table_args__ = (Index("idx_moves_to_position_id", "to_position_id"),)

@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
+import app.opening_prewarm as opening_prewarm
 import app.opening_roots as opening_roots
 from app.opening_graph import _reset_opening_graph_for_testing
 from app.opening_prewarm import prewarm_enabled, prewarm_openings, start_prewarm
@@ -60,6 +61,10 @@ def _patch_fast_build(monkeypatch):
     build = Mock(return_value=fake_roots)
     monkeypatch.setattr(opening_roots, "get_opening_graph", Mock(return_value=object()))
     monkeypatch.setattr(opening_roots, "build_opening_roots", build)
+    # The real book takes seconds and is not what these tests are about.
+    monkeypatch.setattr(opening_prewarm, "get_opening_graph", Mock(return_value=object()))
+    monkeypatch.setattr(opening_prewarm, "routing_view", lambda graph: graph)
+    monkeypatch.setattr(opening_prewarm, "warm_book_moves", Mock(return_value=0))
     return fake_roots, build
 
 
@@ -110,6 +115,7 @@ def test_prewarm_openings_warms_roots_singleton(monkeypatch, _freeze):
     assert opening_roots.get_opening_roots() is fake_roots
     build.assert_called_once()
     _freeze.assert_called_once_with("startup")
+    opening_prewarm.warm_book_moves.assert_called_once()
 
 
 def test_prewarm_openings_swallows_build_failure_and_preserves_lazy_retry(

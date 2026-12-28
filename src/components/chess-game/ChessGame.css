@@ -1172,6 +1172,24 @@
     color: var(--text-primary);
 }
 
+/* The moves to the target. Beside the move list, not the board, so it never resizes the
+   board. The next moves come first, so a long route is cut at the far end. */
+
+.drill-guide {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+    flex: none;
+    margin: 0;
+    font-size: 0.8rem;
+    color: var(--text-primary);
+}
+
+.drill-guide__label {
+    color: var(--text-secondary);
+}
+
 /* Cleared, and still playing. */
 
 .drill-clear-strip {

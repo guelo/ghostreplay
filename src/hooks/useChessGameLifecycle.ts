@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { Chess } from "chess.js";
 import type {
+  DrillFocus,
   DrillRouteMode,
+  DrillSessionContract,
   DrillStrictness,
   TargetBlunderSrs,
   TerminalAction,
@@ -725,7 +727,7 @@ export const useChessGameLifecycle = ({
    * it on the server, and nothing else would, so the drill is still abandoned there.
    */
   const leaveDrill = useCallback(
-    async (sessionId: string): Promise<boolean> => {
+    async (sessionId: string): Promise<DrillSessionContract | null> => {
       const store = useGameStore.getState();
       // Reset clears both, so read them before waiting.
       const departingRevision = coordinator.getLineRevision(sessionId);
@@ -745,15 +747,15 @@ export const useChessGameLifecycle = ({
             (error: unknown) =>
               console.error("[Drill] Could not end the drill after a reset:", error),
           );
-          return false;
+          return null;
         }
-        if (lineRevision === undefined) return false;
-        await abandonDrill(
+        if (lineRevision === undefined) return null;
+        const contract = await abandonDrill(
           sessionId,
           lineRevision,
           useGameStore.getState().drillAcceptedPly,
         );
-        return useGameStore.getState().sessionId === sessionId;
+        return useGameStore.getState().sessionId === sessionId ? contract : null;
       } catch (error) {
         // The drill is still live, and the final upload stopped its uploads. Without
         // them later moves are not saved and a takeback is refused.
@@ -1114,6 +1116,8 @@ export const useChessGameLifecycle = ({
       strictnessCp: number;
       line?: string[];
       routeMode?: DrillRouteMode;
+      /** Narrows which reply the server may pick. */
+      focus?: DrillFocus | null;
       /** "Retry this line": replay the opponent moves of this earlier drill. */
       retryOfSessionId?: string;
     }) => {
@@ -1189,8 +1193,13 @@ export const useChessGameLifecycle = ({
           strictness_cp: options.strictnessCp,
           line: options.line?.length ? options.line : undefined,
           route_mode: options.routeMode ?? "auto",
-          retry_of_session_id: options.retryOfSessionId,
+          ...(options.retryOfSessionId
+            ? { retry_of_session_id: options.retryOfSessionId }
+            : { schedule: { kind: "next", focus: options.focus ?? null } }),
         });
+        // Null from an older server, which drills the chosen opening itself.
+        const assignment = response.assignment ?? null;
+        const drilledLine = assignment ? assignment.route : options.line;
 
         const acceptedMode = response.route_mode === undefined ? "auto" : response.route_mode;
         if (
@@ -1225,9 +1234,10 @@ export const useChessGameLifecycle = ({
             eco: response.eco,
             depth: response.depth,
           },
-          line: options.line ? [...options.line] : null,
+          line: drilledLine ? [...drilledLine] : null,
           routeMode: acceptedMode,
-        });
+        }, assignment);
+        if (assignment) s.addDrillGuide(tempChess.fen(), assignment.guide_sans);
         s.setDrillState(response.drill_state);
         s.setDrillStrictness(options.strictness);
         s.setDrillStrictnessCp(response.strictness_cp ?? options.strictnessCp);
@@ -1409,9 +1419,19 @@ export const useChessGameLifecycle = ({
 
     try {
       if (store.drillOpeningKey && store.drillState !== "converted") {
-        if (!(await leaveDrill(finalizingSessionId))) return;
+        const contract = await leaveDrill(finalizingSessionId);
+        if (!contract) return;
         coordinator.stopSessionUploads();
         const s = useGameStore.getState();
+        // Its moves have just become evidence. A miss already polled, and a drill that
+        // never reached its target has nothing to score.
+        if (store.drillState === "root_reached") {
+          s.setTerminalOpeningDelta(
+            finalizingSessionId,
+            contract.opening_score_changes ?? null,
+          );
+          void pollFreshOpeningDelta(finalizingSessionId, "drill_leave");
+        }
         // Client lifecycle sentinel, not a mirror of the persisted outcome — see
         // abandonStoppedDrill (g-drill-failed-overwrite).
         s.setDrillState("abandoned");

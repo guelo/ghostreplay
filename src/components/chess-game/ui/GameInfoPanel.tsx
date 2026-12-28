@@ -19,6 +19,8 @@ type GameInfoPanelProps = {
   isGameActive: boolean;
   isActiveDrill?: boolean;
   drillOpeningName?: string | null;
+  /** The opponent reply this drill practises, "6.Bg5". */
+  drillReply?: string | null;
   drillProgress?: DrillProgressProps | null;
   playerColorChoice: BoardOrientation | "random";
   playerColor: BoardOrientation;
@@ -132,6 +134,7 @@ const GameInfoPanel = ({
   isGameActive,
   isActiveDrill = false,
   drillOpeningName,
+  drillReply = null,
   drillProgress = null,
   playerColorChoice: _playerColorChoice,
   playerColor: _playerColor,
@@ -171,6 +174,10 @@ const GameInfoPanel = ({
               title={drillOpeningName ?? undefined}
             >
               <span className="chess-status__drill-label">Drilling:</span>{" "}
+              {/* First, so a long name is what gets cut short. Some names already have it. */}
+              {drillReply && !drillOpeningName?.includes(drillReply) && (
+                <strong>{drillReply} </strong>
+              )}
               {drillOpeningName ?? "Opening"}
             </p>
             {/* Its space is held from the start, so reaching the target or

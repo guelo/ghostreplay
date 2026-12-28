@@ -262,6 +262,12 @@ def test_start_drill_emits_drill_started(client, auth_headers, captured):
         "player_color": "black",
         "engine_elo": 1500,
         "strictness": "standard",
+        # Null for a drill nobody asked the server to schedule.
+        "schedule_kind": None,
+        "draw": None,
+        "fallback_reason": None,
+        "candidate_count": None,
+        "scheduler_version": None,
     }
 
 

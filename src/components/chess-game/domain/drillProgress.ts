@@ -62,6 +62,37 @@ export const drillClearReply = (
 export const numberedMove = (ply: number, san: string): string =>
   `${Math.ceil(ply / 2)}${ply % 2 === 1 ? "." : "..."}${san}`;
 
+/** "1.e4 c5 2.Nf3" from the given ply on. */
+export const numberedLine = (firstPly: number, sans: string[]): string =>
+  sans
+    .map((san, index) => {
+      const ply = firstPly + index;
+      return ply % 2 === 1 || index === 0 ? numberedMove(ply, san) : san;
+    })
+    .join(" ");
+
+/**
+ * The moves still needed to reach the target, from the latest position the server gave a
+ * route for. Null once play has left that route: a stale one would name a wrong move.
+ */
+export const remainingGuide = (
+  guides: Record<string, string[]>,
+  moveHistory: MoveRecord[],
+  startingFen: string,
+): string | null => {
+  for (let ply = moveHistory.length; ply >= 0; ply -= 1) {
+    const sans = guides[ply === 0 ? startingFen : moveHistory[ply - 1].fen];
+    if (!sans) continue;
+    const played = moveHistory.slice(ply);
+    const isFollowed = played.every((move, index) => move.san === sans[index]);
+    const rest = sans.slice(played.length);
+    return isFollowed && rest.length > 0
+      ? numberedLine(moveHistory.length + 1, rest)
+      : null;
+  }
+  return null;
+};
+
 /** A book reply this drill has faced, and the good moves made since. */
 export type VariationChallenge = {
   positionFen: string;

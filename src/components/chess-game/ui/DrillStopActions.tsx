@@ -31,6 +31,7 @@ type DrillStopActionsProps = {
   /** Replay the same opponent moves. Omit where there is no line to replay. */
   onRetryLine?: () => void;
   onAnotherDrill: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  anotherDrillLabel?: string;
   /** Open the setup overlay to change drill settings (gear button). */
   onAnotherDrillSettings: () => void;
   onAnalyze: () => void;
@@ -72,6 +73,7 @@ const DrillStopActions = ({
   recap = null,
   onRetryLine,
   onAnotherDrill,
+  anotherDrillLabel,
   onAnotherDrillSettings,
   onAnalyze,
   analyzeEnabled,
@@ -156,6 +158,7 @@ const DrillStopActions = ({
         <span className="drill-again-group">
           <DrillAgainButton
             onClick={onAnotherDrill}
+            label={anotherDrillLabel}
             pending={drillAgainPending}
             primary={!isRetryPrimary}
             disabled={isPreparing || disabled}

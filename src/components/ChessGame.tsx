@@ -1,4 +1,4 @@
-import { isCompleteDrillSelection, navigationDrillSelection, pendingNavigationOpeningKey, storedDrillSelection, storedPrefsOpeningKey, type DrillSelection, type DrillSetupNavigation } from "../openings/drillSelection";
+import { isCompleteDrillSelection, navigationDrillSelection, pendingNavigationOpeningKey, storedDrillAnchor, storedPrefsOpeningKey, type DrillSelection, type DrillSetupNavigation } from "../openings/drillSelection";
 import { normalize_fen } from "../utils/fen";
 import { lineageDrillSelection } from "../openings/lineageDrill";
 import {
@@ -102,6 +102,7 @@ import PostGameBanner from "./chess-game/ui/PostGameBanner";
 import { shouldRenderPostGameBanner } from "./chess-game/ui/PostGameBanner.helpers";
 import { useSessionAccuracy } from "../hooks/useSessionAccuracy";
 import DrillClearStrip from "./chess-game/ui/DrillClearStrip";
+import DrillGuide from "./chess-game/ui/DrillGuide";
 import DrillStopActions from "./chess-game/ui/DrillStopActions";
 import {
   DRILL_CLEAR_RUN,
@@ -109,6 +110,7 @@ import {
   drillClearReply,
   drillRun,
   numberedMove,
+  remainingGuide,
   variationChallenges,
 } from "./chess-game/domain/drillProgress";
 import {
@@ -610,6 +612,8 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   const navColorRef = useRef(false);
   const drillOpeningKey = useGameStore((s) => s.drillOpeningKey);
   const drillOpeningName = useGameStore((s) => s.drillOpeningName);
+  const drillAssignment = useGameStore((s) => s.drillAssignment);
+  const drillGuides = useGameStore((s) => s.drillGuides);
   const drillState = useGameStore((s) => s.drillState);
   const isStoppedDrill = drillOpeningKey !== null && drillState === "failed";
   const isActiveDrill =
@@ -631,6 +635,22 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   const drillClearStatus = useGameStore((s) => s.drillClearStatus);
   const drillMiss = useGameStore((s) => s.drillMiss);
   const isLeavingDrill = useGameStore((s) => s.isLeavingDrill);
+  const drillReply =
+    drillAssignment?.target && drillAssignment.route
+      ? numberedMove(drillAssignment.route.length, drillAssignment.target.san)
+      : null;
+  // Past the target it would show the player their next move.
+  const drillGuide =
+    isActiveDrill && drillState === "active"
+      ? remainingGuide(drillGuides, moveHistory, STARTING_FEN)
+      : null;
+  // Without a schedule, or past the end of the book, another drill is the same one again.
+  const nextDrillLabel =
+    drillAssignment &&
+    drillAssignment.fallback_reason !== "no_book_replies" &&
+    drillAssignment.fallback_reason !== "anchor_off_book"
+      ? "Next variation"
+      : undefined;
   // A converted drill is an ordinary game again.
   const isDrillSession = drillOpeningKey !== null && drillState !== "converted";
   const currentDrillRun = drillRun(
@@ -1410,6 +1430,9 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
         }
         setDrillFailInfo(null);
         setDrillRecovery(null);
+        if (route.guide_sans) {
+          useGameStore.getState().addDrillGuide(result.fenAfter, route.guide_sans);
+        }
         return true;
       } catch (error) {
         if (!ownsPending()) {
@@ -2655,6 +2678,10 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   const handleStartDrill = useCallback(async (draft: StartDrillDraft) => {
     // The draft carries the committed values from the start panel; the panel
     // guards against a null opening (Start is disabled until one is picked).
+    const s = useGameStore.getState();
+    const isSameChoice =
+      draft.selection.opening.opening_key === storedDrillAnchor(s).openingKey &&
+      draft.playerColor === s.playerColor;
     const result = await handleNewDrill({
       openingKey: draft.selection.opening.opening_key,
       playerColor: draft.playerColor,
@@ -2663,10 +2690,11 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       strictnessCp: draft.strictnessCp,
       line: draft.selection.line ?? undefined,
       routeMode: draft.selection.routeMode,
+      focus: isSameChoice ? s.drillAssignment?.focus : null,
     });
 
     if (result) {
-      setDrillSelection(storedDrillSelection(useGameStore.getState()));
+      setDrillSelection(storedDrillAnchor(useGameStore.getState()).selection);
       pendingDrillSetupRef.current = null;
       // Only discard the prior stopped drill's failed index once the
       // replacement drill is actually live — a failed start returns to the
@@ -2687,7 +2715,8 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     // up front, then seed the overlay from the retained exact store settings.
     setIsReviewedDrillReturn(false);
     const s = useGameStore.getState();
-    if (s.drillOpeningKey != null) {
+    const anchor = storedDrillAnchor(s);
+    if (anchor.openingKey != null) {
       // Seed the setup panel from the live (exact) store state. Guard the
       // localStorage prefill effect so it doesn't clobber these values.
       skipStickyPrefillRef.current = true;
@@ -2699,24 +2728,24 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       // panel draft only — the store commits on Start, not on open (g-fxrm).
       setSeedEngineElo(sampleDrillEloBin());
       setDrillPlayerColor(s.playerColor === "black" ? "black" : "white");
-      const retained = storedDrillSelection(s);
+      const retained = anchor.selection;
       const registered = openingFamilies?.flatMap((family) => family.roots)
-        .find((root) => root.opening_key === s.drillOpeningKey);
+        .find((root) => root.opening_key === anchor.openingKey);
       if (retained || registered) {
-        setDrillSelection(retained ?? { opening: registered!, line: s.drillLine, routeMode: s.drillRouteMode });
+        setDrillSelection(retained ?? { opening: registered!, line: anchor.line, routeMode: anchor.routeMode });
         pendingDrillSetupRef.current = null;
-      } else if (s.drillLine != null && s.drillRouteMode === "auto") {
+      } else if (anchor.line != null && anchor.routeMode === "auto") {
         // Compatibility for old off-book in-memory sessions without metadata.
         setDrillSelection({
-          opening: { opening_key: s.drillOpeningKey, opening_name: s.drillOpeningName ?? "Custom line", opening_family: "", eco: null, depth: s.drillLine.length },
-          line: s.drillLine, routeMode: "auto",
+          opening: { opening_key: anchor.openingKey, opening_name: s.drillOpeningName ?? "Custom line", opening_family: "", eco: null, depth: anchor.line.length },
+          line: anchor.line, routeMode: "auto",
         });
         pendingDrillSetupRef.current = null;
       } else {
         setDrillSelection(null);
         pendingDrillSetupRef.current = {
-          openingKey: s.drillOpeningKey, playerColor: s.playerColor,
-          line: s.drillLine, routeMode: s.drillRouteMode,
+          openingKey: anchor.openingKey, playerColor: s.playerColor,
+          line: anchor.line, routeMode: anchor.routeMode,
         };
       }
     }
@@ -2727,21 +2756,24 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     setShowStartOverlay(true);
   }, [openingFamilies]);
 
-  // Start the store's current drill over: opening, side and strictness replay exactly.
+  // Start another drill of the chosen opening, with its side and strictness. The server
+  // picks the reply unless this is a retry.
   const restartDrill = useCallback(async (
     options: { engineElo: number; retryOfSessionId?: string },
   ) => {
     const s = useGameStore.getState();
-    if (!s.drillOpeningKey || s.drillStrictness == null || s.drillStrictnessCp == null) {
+    const anchor = storedDrillAnchor(s);
+    if (!anchor.openingKey || s.drillStrictness == null || s.drillStrictnessCp == null) {
       return;
     }
     const result = await handleNewDrill({
-      openingKey: s.drillOpeningKey,
+      openingKey: anchor.openingKey,
       playerColor: s.playerColor,
       strictness: s.drillStrictness,
       strictnessCp: s.drillStrictnessCp,
-      line: s.drillLine ?? undefined,
-      routeMode: s.drillRouteMode,
+      line: anchor.line ?? undefined,
+      routeMode: anchor.routeMode,
+      focus: s.drillAssignment?.focus,
       ...options,
     });
 
@@ -2800,7 +2832,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     // logged in telemetry is exactly the value actually used.
     if (!s.drillOpeningKey || s.drillStrictness == null || s.drillStrictnessCp == null) {
       captureEvent("drill_again_clicked", {
-        opening_key: s.drillOpeningKey ?? null,
+        opening_key: storedDrillAnchor(s).openingKey,
         player_color: s.playerColor,
         engine_elo: null, // no Elo committed here; the overlay will sample
         surface,
@@ -2815,7 +2847,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     // draw out a wider spread of replies; opening/side/strictness stay fixed.
     const nextEngineElo = sampleDrillEloBin();
     captureEvent("drill_again_clicked", {
-      opening_key: s.drillOpeningKey,
+      opening_key: storedDrillAnchor(s).openingKey,
       player_color: s.playerColor,
       engine_elo: nextEngineElo, // logged value == value actually used
       surface,
@@ -2831,7 +2863,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     const s = useGameStore.getState();
     if (isStartingGame || s.isLeavingDrill || !s.sessionId) return;
     captureEvent("drill_retry_line_clicked", {
-      opening_key: s.drillOpeningKey,
+      opening_key: storedDrillAnchor(s).openingKey,
       player_color: s.playerColor,
       engine_elo: s.engineElo,
       cleared: s.drillClearStatus === "saved",
@@ -3101,6 +3133,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
             isGameActive={isGameActive}
             isActiveDrill={isActiveDrill}
             drillOpeningName={drillOpeningName}
+            drillReply={drillReply}
             drillProgress={drillProgress}
             playerColorChoice={playerColorChoice}
             playerColor={playerColor}
@@ -3255,6 +3288,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 isReviewedDrillReturn={isReviewedDrillReturn}
                 drillRecap={drillRecap}
                 onNewDrill={handlePostGameDrillAgain}
+                newDrillLabel={nextDrillLabel}
                 onAnotherDrillSettings={handleAgainSettings}
                 drillActionsDisabled={isStartingGame}
                 drillAgainPending={isDrillDeltaPending}
@@ -3316,6 +3350,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                     : undefined
                 }
                 onAnotherDrill={handleStoppedDrillAgain}
+                anotherDrillLabel={nextDrillLabel}
                 onAnotherDrillSettings={handleAgainSettings}
                 drillAgainPending={isDrillDeltaPending}
                 // Live stop rebuilds + opens the review; reviewed return just
@@ -3330,12 +3365,14 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 errorMessage={analyzeError}
               />
             )}
+            {drillGuide && <DrillGuide reply={drillReply} moves={drillGuide} />}
             {isActiveDrill && drillClearStatus !== "none" && (
               <DrillClearStrip
                 status={drillClearStatus}
                 runText={drillRecap?.runText ?? null}
                 tallyText={drillRecap?.tallyText ?? null}
                 onAgain={handleClearedDrillAgain}
+                againLabel={nextDrillLabel}
                 againPending={isDrillDeltaPending}
                 disabled={isStartingGame || isLeavingDrill}
               />

@@ -1,7 +1,7 @@
 import type { SetStateAction } from "react";
 import { create } from "zustand";
 import type { DrillSelection } from "../openings/drillSelection";
-import type { DrillClearOutcome, DrillRouteMode, DrillVariationProgress, OpeningRootItem, DrillSessionState, DrillStrictness, OpeningScoreDeltaItem, RatingChange, RatingScoreKey, RatingScores } from "../utils/api";
+import type { DrillAssignment, DrillClearOutcome, DrillRouteMode, DrillVariationProgress, OpeningRootItem, DrillSessionState, DrillStrictness, OpeningScoreDeltaItem, RatingChange, RatingScoreKey, RatingScores } from "../utils/api";
 import type { MoveRecord } from "../components/chess-game/domain/movePresentation";
 import type { DrillClearStatus, DrillMiss, GameResult } from "../components/chess-game/domain/status";
 import type { DrillEvals } from "../types/analysis";
@@ -94,6 +94,9 @@ export type GameState = {
   drillRouteMode: DrillRouteMode;
   drillOpeningMetadata: Pick<OpeningRootItem, "opening_family" | "eco" | "depth"> | null;
   drillOpeningName: string | null;
+  /** The reply the server picked, and the opening it was picked under. Null for an
+   *  unscheduled drill, where the fields above are also what the player chose. */
+  drillAssignment: DrillAssignment | null;
   drillState: DrillSessionState | null;
   drillStrictness: DrillStrictness | null;
   drillStrictnessCp: number | null;
@@ -127,6 +130,8 @@ export type GameState = {
   /** The last player ply graded pass after the target. The pips and the run are
    *  derived from this and `drillRootReachedPly`, never stored. */
   drillAcceptedPly: number | null;
+  /** The moves still needed to reach the target, by the position they start from. */
+  drillGuides: Record<string, string[]>;
   /** What earlier drills of this target achieved. Null when the server predates it. */
   drillRecord: { bestRun: number | null } | null;
   /** History by position from earlier drills, kept current as this one clears more.
@@ -177,7 +182,11 @@ export type GameActions = {
   setEngineElo: (update: SetStateAction<number>) => void;
   setIsRated: (update: SetStateAction<boolean>) => void;
   setIsPracticeContinuation: (update: SetStateAction<boolean>) => void;
-  setDrillSelection: (selection: DrillSelection | null) => void;
+  /** What is drilled and what it was picked under change together, or not at all. */
+  setDrillSelection: (
+    selection: DrillSelection | null,
+    assignment?: DrillAssignment | null,
+  ) => void;
   setDrillState: (update: SetStateAction<DrillSessionState | null>) => void;
   setDrillStrictness: (
     update: SetStateAction<DrillStrictness | null>,
@@ -194,6 +203,7 @@ export type GameActions = {
   ) => void;
   setDrillRootReachedPly: (ply: number | null) => void;
   setDrillAcceptedPly: (ply: number | null) => void;
+  addDrillGuide: (fen: string, sans: string[]) => void;
   setDrillRecord: (record: GameState["drillRecord"]) => void;
   setDrillClearStatus: (status: DrillClearStatus) => void;
   /** Commit the history loaded for `sessionId`, unless another drill has replaced it. */
@@ -261,6 +271,7 @@ const STARTING_FEN =
 const NO_DRILL_PROGRESS = {
   drillRootReachedPly: null,
   drillAcceptedPly: null,
+  drillGuides: {},
   drillRecord: null,
   drillVariations: null,
   drillClears: [],
@@ -289,6 +300,7 @@ export const useGameStore = create<GameState & GameActions>((set) => ({
   drillRouteMode: "auto",
   drillOpeningMetadata: null,
   drillOpeningName: null,
+  drillAssignment: null,
   drillState: null,
   drillStrictness: null,
   drillStrictnessCp: null,
@@ -342,7 +354,8 @@ export const useGameStore = create<GameState & GameActions>((set) => ({
     set((s) => ({
       isPracticeContinuation: resolve(u, s.isPracticeContinuation),
     })),
-  setDrillSelection: (selection) => set({
+  setDrillSelection: (selection, assignment = null) => set({
+    drillAssignment: selection ? assignment : null,
     drillOpeningKey: selection?.opening.opening_key ?? null,
     drillOpeningName: selection?.opening.opening_name ?? null,
     drillLine: selection?.line ? [...selection.line] : null,
@@ -373,6 +386,8 @@ export const useGameStore = create<GameState & GameActions>((set) => ({
     set((s) => ({ drillPendingRouteMove: resolve(u, s.drillPendingRouteMove) })),
   setDrillRootReachedPly: (drillRootReachedPly) => set({ drillRootReachedPly }),
   setDrillAcceptedPly: (drillAcceptedPly) => set({ drillAcceptedPly }),
+  addDrillGuide: (fen, sans) =>
+    set((s) => ({ drillGuides: { ...s.drillGuides, [fen]: sans } })),
   setDrillRecord: (drillRecord) => set({ drillRecord }),
   setDrillClearStatus: (drillClearStatus) => set({ drillClearStatus }),
   loadDrillVariations: (sessionId, loaded) =>

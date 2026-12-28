@@ -2,6 +2,7 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 
 type DrillAgainButtonProps = {
   onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  label?: string;
   /** Keep the button event-capable while its opening score is reconciling. */
   pending: boolean;
   primary?: boolean;
@@ -10,6 +11,7 @@ type DrillAgainButtonProps = {
 
 const DrillAgainButton = ({
   onClick,
+  label = "Again",
   pending,
   primary = false,
   disabled,
@@ -23,7 +25,7 @@ const DrillAgainButton = ({
     aria-busy={pending || undefined}
     aria-label={pending ? "Updating score before another drill" : undefined}
   >
-    {pending ? "Updating score…" : "Again"}
+    {pending ? "Updating score…" : label}
   </button>
 );
 

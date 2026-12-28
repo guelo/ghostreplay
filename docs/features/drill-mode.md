@@ -120,6 +120,40 @@ resumes” presentation.
 A retried drill replaces that choice after the target: see
 [Clearing a line](#clearing-a-line).
 
+## Choosing the reply to practise
+
+The opening the player chooses is the **anchor**. Unless the start is a retry, the browser
+asks the server to schedule the drill, and the server picks one book reply by the opponent
+at or below the anchor. That reply is the **assigned edge**, a position and a move, and the
+position after it is the drill's target. The saved session's opening is the target; the
+anchor is kept in `drill_assignments`. Next variation, the settings panel and the stored
+preference all use the anchor, so repeated drills never drift deeper. An optional **focus**
+below the anchor narrows the choice. The API accepts one; no control sets it yet.
+
+**What can be picked.** Only replies the player can reach with moves they know: book moves
+they played in a finished normal game, or had accepted in a drill after its target. Guided,
+missed and ungraded moves do not count. When nothing qualifies the anchor itself is drilled,
+and `fallback_reason` says why. The common cases are an anchor at the end of the book, one
+outside it, and one where the player is to move and knows no move yet.
+
+**How it is picked.** The last three targets, reached or not, and the half of the choices
+reached most recently are left out while others remain. The last three go first, so skipping
+a reply never brings it straight back when there is another. Every fourth Next may go to
+the outstanding miss reviewed least recently. The rest is a weighted draw that favours an
+even spread across the player's own moves, misses, and replies faced rarely or long ago. It
+uses sessions and clears, never the opening scores, so it does not wait for them. One
+player's concurrent starts of one color take turns.
+
+**The route.** A scheduled drill must pass the anchor, any focus and the assigned edge in
+that order. A move that skips one of them is off route even if both of its positions are on
+it, and so is reaching the target by another move. The player's transpositions that still
+pass every point are accepted. While the target is ahead, the browser lists the moves still
+needed, because the player may know two moves in one position and only one leads there. It
+stops at the target.
+
+**Retry this line** copies the source drill's anchor, focus, edge and route, or the reason
+it had no edge.
+
 ## Clearing a line
 
 An **accepted move** is a player move after the target that passes the drill's strictness.
@@ -163,11 +197,13 @@ session, so later pruning cannot change it. A retry that stops partway through i
 passes the whole line on to the next retry. Replayed moves carry no Ghost target: an
 immediate repeat is not a spaced review. Leaving the saved line with another accepted move
 returns the opponent to normal selection, and routing before the target is unchanged. Retry
-leads after a miss before the clear, **Again** after one. Neither off-route stops nor
+leads after a miss before the clear, **Next variation** after one. Neither off-route stops nor
 servers that predate this feature offer Retry.
 
 Leaving is the normal way to finish a cleared drill, so a drill that reached its target
-uploads its complete line before it is abandoned. Its stored outcome is still *abandoned*;
+uploads its complete line before it is abandoned. Its moves become evidence then, so the
+server requests the same score updates as any other ending. The next drill starts without
+waiting for them; after a resign the end screen follows them. Its stored outcome is still *abandoned*;
 the `cleared` property on the outcome events tells a finished drill from a quit.
 
 Drills show no perfect-move streak and no opening-score change badges. Playing on past a
@@ -217,8 +253,8 @@ is on screen at that moment. A repeated save or a late one never replays either.
 
 The stop panel and the natural-end banner recap the target, the run against the previous
 best, what changed deeper in the line, and this page's tally of clears. A cleared drill left
-with **Again** has no such panel, so the strip that offers Again shows the run and the tally
-during play. The tally lives in memory and a reload resets it.
+during play has no such panel, so the strip that offers the next drill shows the run and the
+tally. The tally lives in memory and a reload resets it.
 
 Each clear is committed before its history is read. If that read fails, the response still
 reports the saved clear, with no card and no change to the tally.
@@ -274,7 +310,9 @@ capacity eviction fails open rather than stranding the end screen; a pre-root
 off-route failure starts no reconciliation and remains immediately repeatable.
 Settings, analysis, ordinary new-game actions, and other departures are not gated.
 
-The gate applies to Again and its natural-end equivalent. Retry this line bypasses it,
+The gate applies to **Next variation** and its natural-end equivalent. The button reads
+**Again** when another drill can only be the same one: past the end of the book, outside
+it, or on a server that does not schedule. Retry this line bypasses it,
 because it is about the moves just missed rather than the score.
 
 The accepted repeat gate uses the full reconciliation lifetime.
@@ -308,6 +346,11 @@ Variations need no migration. The backend goes out first: against an older serve
 browser shows no pill and no reward card. Run the backfill once after the backend is live,
 reviewing its dry run first.
 
+The `20261228_01` migration for scheduled replies only adds a table. The backend goes out
+first: an older server ignores the request and drills the chosen opening, as before. An
+older browser never asks. Judge the effect with `backend/scripts/report_drill_variety.py`,
+which counts the replies really played in both periods. Never compare assigned targets.
+
 ## Authorities
 
 - Lifecycle and route validation:
@@ -315,6 +358,9 @@ reviewing its dry run first.
   [backend/app/api/game.py](../../backend/app/api/game.py).
 - Route selection and steering:
   [backend/app/drill_steering.py](../../backend/app/drill_steering.py).
+- Which replies can be picked, and how:
+  [backend/app/drill_scheduler.py](../../backend/app/drill_scheduler.py) and
+  [backend/app/drill_practice.py](../../backend/app/drill_practice.py).
 - Clears, runs and the retried line:
   [backend/app/drill_progress.py](../../backend/app/drill_progress.py) and
   [src/services/drillClear.ts](../../src/services/drillClear.ts).

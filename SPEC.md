@@ -120,6 +120,10 @@ opening metadata survive setup and repeat flows; see
 [route steering](backend/app/drill_steering.py) and
 [card-route validation](src/openings/lineageDrill.ts), and
 [tree-route validation](src/openings/drillSelection.ts).
+Each new drill practises one book reply by the opponent at or below the chosen opening,
+[picked by the server](backend/app/drill_scheduler.py) among those the player's known moves
+can reach, so repeating an opening varies the replies. Where there is none, such as at the
+end of the book, the opening itself is drilled.
 Three accepted moves after the target clear the line. The clear is saved at that
 moment and play continues; a later miss does not undo it. The player sees the
 current run against their best for the same color and target at the same or a
@@ -127,7 +131,7 @@ tighter limit, and can retry the line against the same opponent moves.
 Each later book reply is a variation cleared the same way, with a permanent clear, a
 best run and a separate flag for a miss since the last clear.
 After a drill ends and opening-score
-reconciliation begins, repeating that drill with **Again** waits for the current
+reconciliation begins, starting another with **Next variation** waits for the current
 session's fresh result or a fail-open outcome; retrying the line, settings,
 analysis, and other departures remain available. Updated opening scores are
 presented only for the current session and without change badges in drills;

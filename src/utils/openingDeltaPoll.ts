@@ -32,6 +32,7 @@ const DELTA_POLL_MAX_CONCURRENT = 3;
 export type OpeningDeltaPollTrigger =
   | "drill_accuracy_fail"
   | "drill_natural_end"
+  | "drill_leave"
   | "game_end"
   | "game_resign"
   | "game_revert"

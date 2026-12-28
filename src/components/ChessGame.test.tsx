@@ -3423,6 +3423,7 @@ describe("ChessGame characterization safeguards", () => {
         strictness: "lenient",
         // Exact cp preserved — a 20cp drill restarts at 20cp, not a rounded 25.
         strictness_cp: 20,
+        schedule: { kind: "next", focus: null },
       });
     });
     expect(mockCoordinator.flushPendingUploads).not.toHaveBeenCalled();
@@ -3430,6 +3431,113 @@ describe("ChessGame characterization safeguards", () => {
     expect(
       screen.queryByRole("button", { name: /start drill/i }),
     ).not.toBeInTheDocument();
+  });
+
+  describe("scheduled drills", () => {
+    const anchor = {
+      opening_key: "chosen-fen",
+      opening_name: "Chosen",
+      opening_family: "Chosen",
+      eco: null,
+      depth: 1,
+      line: null,
+      route_mode: "auto",
+    };
+    const focus = { fen: "focus-fen", line: ["e2e4", "c7c5"] };
+    const assigned = (index = 0) => ({
+      opening_key: `target-${index}`,
+      session_id: `scheduled-${index}`,
+      route_mode: "prefer_line",
+      assignment: {
+        anchor,
+        focus,
+        fallback_reason: null,
+        target: {
+          position_fen: `target-${index}`,
+          parent_fen: "parent",
+          uci: "d7d6",
+          san: "d6",
+          name: "Chosen",
+        },
+        route: ["e2e4", "c7c5", "g1f3", "d7d6"],
+        guide_sans: ["e4", "c5", "Nf3", "d6"],
+      },
+    });
+    const stop = (extra: Record<string, unknown> = {}) =>
+      act(() => {
+        useGameStore.setState({
+          playerColor: "white",
+          drillStrictness: "lenient",
+          drillStrictnessCp: 20,
+          drillState: "failed",
+          drillTerminalReason: "off_route",
+          ...extra,
+        });
+      });
+    const stoppedScheduled = async () => {
+      await driveOffRouteFail();
+      const { opening_key, assignment } = assigned();
+      stop({ drillOpeningKey: opening_key, drillAssignment: assignment });
+    };
+
+    it("Next variation keeps the chosen opening however often it is pressed", async () => {
+      await stoppedScheduled();
+      for (let index = 1; index <= 10; index += 1) {
+        startDrillMock.mockResolvedValueOnce(makeDrillResponse(assigned(index)));
+        const next = await screen.findByRole("button", { name: "Next variation" });
+        await act(async () => {
+          fireEvent.click(next);
+        });
+        await waitFor(() => expect(startDrillMock).toHaveBeenCalledTimes(index));
+        expect(startDrillMock).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            opening_key: "chosen-fen",
+            route_mode: "auto",
+            line: undefined,
+            schedule: { kind: "next", focus },
+          }),
+        );
+        await waitFor(() =>
+          expect(useGameStore.getState().drillOpeningKey).toBe(`target-${index}`),
+        );
+        stop();
+      }
+    });
+
+    it.each([
+      ["no_book_replies", "Again"],
+      ["anchor_off_book", "Again"],
+      // The player may learn a move that leads to one.
+      ["no_known_move", "Next variation"],
+    ] as const)("after a %s fallback offers %s", async (fallback_reason, label) => {
+      await driveOffRouteFail();
+      const { assignment } = assigned();
+      stop({
+        drillAssignment: { ...assignment, fallback_reason, target: null, route: null },
+      });
+      expect(await screen.findByRole("button", { name: label })).toBeInTheDocument();
+    });
+
+    it("settings show the chosen opening, not the reply being drilled", async () => {
+      await stoppedScheduled();
+      fireEvent.click(screen.getByRole("button", { name: "Change drill settings" }));
+      expect(await screen.findByText(/Chosen/, { selector: ".opening-picker__trigger, .opening-picker__trigger *" })).toBeInTheDocument();
+    });
+
+    it("shows the way to the target until it is reached", async () => {
+      await stoppedScheduled();
+      startDrillMock.mockResolvedValueOnce(makeDrillResponse(assigned(1)));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Next variation" }));
+      });
+      const guide = await screen.findByRole("group", { name: "Moves to the drill" });
+      expect(guide).toHaveTextContent("1.e4 c5 2.Nf3 d6");
+
+      act(() => useGameStore.setState({ drillState: "root_reached", drillRootReachedPly: 4 }));
+      expect(
+        screen.queryByRole("group", { name: "Moves to the drill" }),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it("instant Again re-randomizes opponent difficulty (g-ncvm)", async () => {
@@ -4238,6 +4346,7 @@ describe("ChessGame characterization safeguards", () => {
         strictness: expect.any(String),
         strictness_cp: expect.any(Number),
         line: ["e2e4", "c7c5"],
+        schedule: { kind: "next", focus: null },
       });
     });
   });
@@ -4603,6 +4712,7 @@ describe("ChessGame characterization safeguards", () => {
         engine_elo: expect.any(Number),
         strictness: "lenient",
         strictness_cp: 20,
+        schedule: { kind: "next", focus: null },
       });
     });
     expect(
@@ -9065,6 +9175,7 @@ describe("ChessGame return to drill after analyze (g-65ve)", () => {
         engine_elo: MAIA_ELO_BINS[0],
         strictness: "standard",
         strictness_cp: 25,
+        schedule: { kind: "next", focus: null },
       });
     });
     // White-to-move restart: no opponent move fired against the abandoned drill.
@@ -9118,6 +9229,7 @@ describe("ChessGame return to drill after analyze (g-65ve)", () => {
         strictness: "standard",
         strictness_cp: 25,
         line: ["e2e4", "c7c5"],
+        schedule: { kind: "next", focus: null },
       });
     });
     expect(useGameStore.getState().drillOpeningMetadata).toEqual({ opening_family: "Sicilian", eco: "B20", depth: 1 });

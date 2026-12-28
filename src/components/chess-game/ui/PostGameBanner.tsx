@@ -33,6 +33,8 @@ type PostGameBannerProps = {
   /** What a drill achieved before the game itself ended. */
   drillRecap?: DrillRecapProps | null;
   onNewDrill?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  /** Replaces the usual restart text, which differs by how the drill ended. */
+  newDrillLabel?: string;
   /** Open the setup overlay to change drill settings (gear button). */
   onAnotherDrillSettings?: () => void;
   /** Disable the restart actions while a new drill is starting. */
@@ -74,6 +76,7 @@ const PostGameBanner = ({
   isReviewedDrillReturn,
   drillRecap = null,
   onNewDrill,
+  newDrillLabel,
   onAnotherDrillSettings,
   drillActionsDisabled,
   drillAgainPending = false,
@@ -129,7 +132,7 @@ const PostGameBanner = ({
                     : undefined
                 }
               >
-                {drillAgainPending ? "Updating score…" : "Another drill"}
+                {drillAgainPending ? "Updating score…" : newDrillLabel ?? "Another drill"}
               </button>
               {onAnotherDrillSettings && (
                 <button
@@ -294,7 +297,7 @@ const PostGameBanner = ({
                     : undefined
                 }
               >
-                {drillAgainPending ? "Updating score…" : "New Drill"}
+                {drillAgainPending ? "Updating score…" : newDrillLabel ?? "New Drill"}
               </button>
               {onAnotherDrillSettings && (
                 <button

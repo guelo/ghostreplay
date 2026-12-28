@@ -1,5 +1,5 @@
 import { Chess } from "chess.js";
-import type { DrillRouteMode, OpeningRootItem } from "../utils/api";
+import type { DrillAssignment, DrillRouteMode, OpeningRootItem } from "../utils/api";
 
 /** Matches backend/app/opening_limits.py::MAX_OPENING_LINE_PLY. */
 export const MAX_DRILL_LINE_PLY = 80;
@@ -186,6 +186,7 @@ type StoredDrillSelection = {
   drillRouteMode: DrillRouteMode;
 };
 
+/** The position being drilled, which a scheduled drill puts below the chosen opening. */
 export function storedDrillSelection(store: StoredDrillSelection): DrillSelection | null {
   if (!store.drillOpeningKey || !store.drillOpeningName || !store.drillOpeningMetadata) return null;
   return {
@@ -197,4 +198,20 @@ export function storedDrillSelection(store: StoredDrillSelection): DrillSelectio
     line: store.drillLine,
     routeMode: store.drillRouteMode,
   };
+}
+
+/** The opening the player chose. Restarts and settings use it, never the drilled reply. */
+export function storedDrillAnchor(
+  store: StoredDrillSelection & { drillAssignment: DrillAssignment | null },
+): { openingKey: string | null; line: string[] | null; routeMode: DrillRouteMode; selection: DrillSelection | null } {
+  if (!store.drillAssignment) {
+    return {
+      openingKey: store.drillOpeningKey,
+      line: store.drillLine,
+      routeMode: store.drillRouteMode,
+      selection: storedDrillSelection(store),
+    };
+  }
+  const { line, route_mode: routeMode, ...opening } = store.drillAssignment.anchor;
+  return { openingKey: opening.opening_key, line, routeMode, selection: { opening, line, routeMode } };
 }

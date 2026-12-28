@@ -3,6 +3,7 @@ import {
   acceptedPlyAfterTakeback,
   drillClearReply,
   drillRun,
+  remainingGuide,
 } from "./drillProgress";
 
 describe("drillRun", () => {
@@ -56,5 +57,28 @@ describe("drillClearReply", () => {
       uci: "b",
     });
     expect(drillClearReply(history, 5, "start")).toBeUndefined();
+  });
+});
+
+describe("remainingGuide", () => {
+  const history = (...sans: string[]) =>
+    sans.map((san, index) => ({ san, uci: "", fen: `after-${index + 1}-${san}` }));
+  const guides = {
+    start: ["e4", "c5", "Nf3", "d6"],
+    "after-3-Nc3": ["d6", "Nf3", "Nf6"],
+  };
+
+  it.each([
+    [[], "1.e4 c5 2.Nf3 d6"],
+    [["e4"], "1...c5 2.Nf3 d6"],
+    [["e4", "c5"], "2.Nf3 d6"],
+    // The server gave a new route after this move.
+    [["e4", "c5", "Nc3"], "2...d6 3.Nf3 Nf6"],
+    // Off the known route, and nothing newer has arrived.
+    [["e4", "c5", "d4"], null],
+    // At the target.
+    [["e4", "c5", "Nf3", "d6"], null],
+  ])("after %s", (played, expected) => {
+    expect(remainingGuide(guides, history(...played), "start")).toBe(expected);
   });
 });

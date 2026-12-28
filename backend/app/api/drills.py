@@ -23,13 +23,25 @@ from app.drill_progress import (
     replay_line_from_session,
     saved_accepted_ply,
 )
+from app.drill_scheduler import (
+    Anchor,
+    SCHEDULER_VERSION,
+    DrillPlan,
+    Focus,
+    FocusExhausted,
+    anchor_ply,
+    plan_explicit_drill,
+    plan_next_drill,
+    route_map_for_session,
+)
 from app.drill_steering import (
+    MAX_DRILL_LINE_PLY,
     DrillRouteMap,
     DrillRouteMove,
     apply_uci_normalized,
+    guide_sans,
     reference_opening_reply,
     replay_history_fen,
-    route_map_for_target,
     route_move_for_uci,
     route_preserving_moves,
     safe_san_for_uci,
@@ -46,6 +58,7 @@ from app.drill_variations import (
 )
 from app.fen import active_color, fen_hash, normalize_fen
 from app.models import (
+    DrillAssignment,
     DrillVariationClear,
     GameSession,
     OpponentDecision,
@@ -141,7 +154,36 @@ AcceptedPly = Annotated[int | None, BeforeValidator(_int_or_none)]
 MissLossCp = Annotated[int | None, BeforeValidator(_miss_loss_or_none)]
 
 
+class DrillScheduleKind(str, Enum):
+    NEXT = "next"
+    EXPLICIT = "explicit"
+
+
+class DrillFocusRequest(BaseModel):
+    fen: str = Field(..., min_length=1)
+    # From the starting position, through the anchor, to the focus.
+    line: list[str] = Field(..., min_length=1, max_length=MAX_DRILL_LINE_PLY)
+
+
+class DrillReplyRequest(BaseModel):
+    parent_fen: str = Field(..., min_length=1)
+    uci: str = Field(..., min_length=4, max_length=5)
+    # From the starting position, through the anchor and any focus, to parent_fen.
+    line: list[str] = Field(..., max_length=MAX_DRILL_LINE_PLY)
+
+
+class DrillScheduleRequest(BaseModel):
+    """Ask the server to assign the opponent reply to practise under this opening."""
+
+    kind: DrillScheduleKind
+    focus: DrillFocusRequest | None = None
+    # The reply to drill. Required for an explicit pick, and only valid for one.
+    reply: DrillReplyRequest | None = None
+
+
 class DrillStartRequest(BaseModel):
+    # With a schedule, opening_key, line and route_mode describe the ANCHOR: the opening
+    # the player chose. Without one they are also what is drilled.
     # Registered root or ad-hoc target FEN. prefer_line always validates and
     # persists the supplied route; auto keeps graph-first/strict off-book routing.
     opening_key: str = Field(..., min_length=1)
@@ -153,7 +195,10 @@ class DrillStartRequest(BaseModel):
     route_mode: DrillRouteMode = DrillRouteMode.AUTO
     # "Retry this line": replay the opponent moves of this earlier drill, which must be
     # the same player's, with the same colour and target.
+    # A scheduled drill is matched by its anchor, and keeps its assignment.
     retry_of_session_id: uuid.UUID | None = None
+    # Not valid for a retry.
+    schedule: DrillScheduleRequest | None = None
 
 
 class DrillFailRequest(BaseModel):
@@ -267,6 +312,57 @@ class DrillRouteCheckResponse(BaseModel):
     # confirmed root from one that only transitioned. NULL on every pre-root response,
     # and on a root whose boundary could not be proven.
     drill_root_reached_ply: int | None = None
+    # Scheduled drills only, on an on-route response: the moves still needed from
+    # current_fen, both sides, ending with the assigned reply, or at the opening itself when
+    # there was none to assign.
+    guide_sans: list[str] | None = None
+
+
+class DrillOpening(BaseModel):
+    opening_key: str
+    opening_name: str
+    opening_family: str
+    eco: str | None
+    depth: int
+
+
+class DrillAssignedAnchor(DrillOpening):
+    line: list[str] | None
+    route_mode: DrillRouteMode
+
+
+class DrillAssignedFocus(BaseModel):
+    fen: str
+    line: list[str]
+
+
+class DrillAssignedTarget(BaseModel):
+    position_fen: str
+    parent_fen: str
+    uci: str
+    san: str
+    # The deepest named opening on the route. The position itself may have no name.
+    name: str
+
+
+class DrillAssignmentInfo(BaseModel):
+    """What a scheduled drill practises, and the opening it was chosen under."""
+
+    kind: str
+    draw: str | None
+    fallback_reason: str | None
+    candidate_count: int | None
+    scheduler_version: int
+    anchor: DrillAssignedAnchor
+    focus: DrillAssignedFocus | None
+    # NULL when there was nothing to assign, and the anchor or focus itself is drilled.
+    target: DrillAssignedTarget | None
+    # The complete drilled line from the starting position, and the ply at which it
+    # passes the anchor. Both NULL when the anchor is drilled without a line.
+    route: list[str] | None
+    anchor_ply: int | None
+    # Every move of the route, from the starting position.
+    guide_sans: list[str]
 
 
 class DrillSessionContract(BaseModel):
@@ -290,14 +386,16 @@ class DrillSessionContract(BaseModel):
     move_line_revision: int
     terminal_reason: str | None = None
     # Played-opening score deltas (before -> after) vs the drill baseline, set
-    # only by the terminal drill endpoints (natural-end, accuracy fail). None for
-    # start/get/abandon, which don't recompute.
+    # only by the terminal drill endpoints that make the drill count as evidence
+    # (natural-end, accuracy fail, leaving a live drill). None otherwise.
     opening_score_changes: list[OpeningScoreDeltaItem] | None = None
     # Set only by /start. best_run is the longest run in the player's earlier drills of
     # this target and colour at the same or a tighter limit (NULL when there are none);
     # previously_cleared covers every limit.
     best_run: int | None = None
     previously_cleared: bool = False
+    # NULL for an unscheduled drill. Set by /start and by reading the drill.
+    assignment: DrillAssignmentInfo | None = None
 
 
 def _get_drill_or_404(db: Session, session_id: uuid.UUID) -> GameSession:
@@ -597,59 +695,112 @@ def _confirmed_player_root_ply(
     return current_ply
 
 
+def _opening_metadata(opening_key: str, line: list[str] | None) -> DrillOpening:
+    root = get_opening_roots().get_root(opening_key)
+    if root is not None:
+        return DrillOpening(
+            opening_key=root.opening_key,
+            opening_name=root.opening_name,
+            opening_family=root.opening_family,
+            eco=root.eco,
+            depth=root.depth,
+        )
+    # Not a registered opening: every such drill carries its played line, so the
+    # metadata is synthesized to match the card — deepest named book node along the line
+    # (the same inheritance /openings uses), depth = line length. No graph-node-only
+    # fallback: a line is what makes the inherited name resolvable.
+    if not line:
+        raise HTTPException(status_code=404, detail="Unknown opening root")
+    graph = get_opening_graph()
+    board = chess.Board()
+    name: str | None = None
+    eco: str | None = None
+    node = graph.get_node(normalize_fen(board.fen()))
+    if node is not None and node.name is not None:
+        name, eco = node.name, node.eco
+    for uci in line:
+        board.push(chess.Move.from_uci(uci))
+        node = graph.get_node(normalize_fen(board.fen()))
+        if node is not None and node.name is not None:
+            name, eco = node.name, node.eco
+    # Set the fallback name BEFORE deriving family so derive_family is never
+    # called on None.
+    opening_name = name or "Custom line"
+    return DrillOpening(
+        opening_key=opening_key,  # already-normalized target FEN
+        opening_name=opening_name,
+        opening_family=derive_family(opening_name),
+        eco=eco,
+        depth=len(line),
+    )
+
+
+def _assignment_info(
+    session: GameSession, assignment: DrillAssignment, target: DrillOpening
+) -> DrillAssignmentInfo:
+    routing = routing_view(get_opening_graph())
+    route = decode_uci_line(session.drill_line)
+    anchor_line = decode_uci_line(assignment.anchor_line)
+    try:
+        route_map = route_map_for_session(routing, session, assignment)
+        guide = guide_sans(routing, route_map, START_POSITION_FEN)
+    except ValueError:
+        # The opening book changed since the drill started. The label is all it costs.
+        guide = []
+    return DrillAssignmentInfo(
+        kind=assignment.kind,
+        draw=assignment.draw,
+        fallback_reason=assignment.fallback_reason,
+        candidate_count=assignment.candidate_count,
+        scheduler_version=assignment.scheduler_version,
+        anchor=DrillAssignedAnchor(
+            **_opening_metadata(assignment.anchor_fen, anchor_line or route).model_dump(),
+            line=anchor_line,
+            route_mode=assignment.anchor_route_mode,
+        ),
+        focus=(
+            DrillAssignedFocus(
+                fen=assignment.focus_fen, line=decode_uci_line(assignment.focus_line) or []
+            )
+            if assignment.focus_fen is not None
+            else None
+        ),
+        target=(
+            DrillAssignedTarget(
+                position_fen=assignment.position_fen,
+                parent_fen=assignment.parent_fen,
+                uci=assignment.reply_uci,
+                san=safe_san_for_uci(assignment.parent_fen, assignment.reply_uci)
+                or assignment.reply_uci,
+                name=target.opening_name,
+            )
+            if assignment.position_fen is not None
+            else None
+        ),
+        route=route,
+        anchor_ply=anchor_ply(route, assignment.anchor_fen) if route is not None else None,
+        guide_sans=guide,
+    )
+
+
 def _contract(
     session: GameSession,
     opening_score_changes: list[OpeningScoreDeltaItem] | None = None,
     history: DrillHistory | None = None,
+    assignment: DrillAssignment | None = None,
 ) -> DrillSessionContract:
     if session.session_mode != DRILL_SESSION_MODE or not session.drill_opening_key:
         raise HTTPException(status_code=400, detail="Session is not a drill")
 
-    root = get_opening_roots().get_root(session.drill_opening_key)
-    if root is not None:
-        opening_key = root.opening_key
-        opening_name = root.opening_name
-        opening_family = root.opening_family
-        eco = root.eco
-        depth = root.depth
-    else:
-        # Ad-hoc card drill: every such session carries its played line, so the
-        # metadata is synthesized to match the card — deepest named book node
-        # along the line (the same inheritance /openings uses), depth = line
-        # length. No graph-node-only fallback: an ad-hoc session always has a
-        # line, and a line is what makes the inherited name resolvable.
-        line = decode_uci_line(session.drill_line)
-        if not line:
-            raise HTTPException(status_code=404, detail="Unknown opening root")
-        graph = get_opening_graph()
-        board = chess.Board()
-        name: str | None = None
-        eco = None
-        node = graph.get_node(normalize_fen(board.fen()))
-        if node is not None and node.name is not None:
-            name, eco = node.name, node.eco
-        for uci in line:
-            board.push(chess.Move.from_uci(uci))
-            node = graph.get_node(normalize_fen(board.fen()))
-            if node is not None and node.name is not None:
-                name, eco = node.name, node.eco
-        # Set the fallback name BEFORE deriving family so derive_family is never
-        # called on None.
-        opening_name = name or "Custom line"
-        opening_family = derive_family(opening_name)
-        opening_key = session.drill_opening_key  # already-normalized target FEN
-        depth = len(line)
-
+    opening = _opening_metadata(
+        session.drill_opening_key, decode_uci_line(session.drill_line)
+    )
     return DrillSessionContract(
         session_id=session.id,
         mode=session.session_mode,
         drill_state=session.drill_state or "active",
         route_mode=session.drill_route_mode,
-        opening_key=opening_key,
-        opening_name=opening_name,
-        opening_family=opening_family,
-        eco=eco,
-        depth=depth,
+        **opening.model_dump(),
         player_color=session.player_color,
         engine_elo=session.engine_elo,
         strictness=session.drill_strictness or "standard",
@@ -663,32 +814,108 @@ def _contract(
         opening_score_changes=opening_score_changes,
         best_run=history.best_run if history is not None else None,
         previously_cleared=history.previously_cleared if history is not None else False,
+        assignment=(
+            _assignment_info(session, assignment, opening)
+            if assignment is not None
+            else None
+        ),
     )
 
 
-def _retry_replay_line(
-    db: Session,
-    user: TokenPayload,
-    request: DrillStartRequest,
-    drill_opening_key: str,
-) -> str | None:
-    """The moves to replay for a retry, or None when this start is not one."""
-    if request.retry_of_session_id is None:
-        return None
+def _retry_source(
+    db: Session, user: TokenPayload, request: DrillStartRequest, opening_key: str
+) -> tuple[GameSession, DrillAssignment | None]:
+    """The drill being retried. A scheduled one is named by its anchor, not its target."""
     source = db.get(GameSession, request.retry_of_session_id)
+    assignment = db.get(DrillAssignment, request.retry_of_session_id)
     if (
         source is None
         or source.user_id != user.user_id
         or source.session_mode != DRILL_SESSION_MODE
         or source.player_color != request.player_color.value
-        or source.drill_opening_key != drill_opening_key
+        or (assignment.anchor_fen if assignment is not None else source.drill_opening_key)
+        != opening_key
     ):
         # One answer for unknown, foreign and different: a distinguishing one would
         # confirm that another player's session exists.
         raise HTTPException(
             status_code=422, detail="Retry does not match an earlier drill of this opening"
         )
-    return replay_line_from_session(db, source)
+    return source, assignment
+
+
+def _retried_assignment(
+    source: DrillAssignment, session: GameSession
+) -> DrillAssignment:
+    """The same anchor, focus and edge, or the same reason there is no edge.
+
+    The session keeps the same route.
+    """
+    return DrillAssignment(
+        session_id=session.id,
+        user_id=session.user_id,
+        player_color=session.player_color,
+        kind="retry",
+        fallback_reason=source.fallback_reason,
+        anchor_fen=source.anchor_fen,
+        anchor_line=source.anchor_line,
+        anchor_route_mode=source.anchor_route_mode,
+        focus_fen=source.focus_fen,
+        focus_line=source.focus_line,
+        parent_fen=source.parent_fen,
+        reply_uci=source.reply_uci,
+        position_fen=source.position_fen,
+        scheduler_version=SCHEDULER_VERSION,
+        created_at=session.started_at,
+    )
+
+
+def _plan_schedule(
+    db: Session,
+    user: TokenPayload,
+    request: DrillStartRequest,
+    schedule: DrillScheduleRequest,
+    anchor: Anchor,
+) -> DrillPlan:
+    if (schedule.kind == DrillScheduleKind.EXPLICIT) != (schedule.reply is not None):
+        raise HTTPException(
+            status_code=422,
+            detail="reply is required for an explicit pick, and only for one",
+        )
+    routing = routing_view(get_opening_graph())
+    player_color = request.player_color.value
+    try:
+        focus = (
+            Focus(normalize_fen(schedule.focus.fen), list(schedule.focus.line))
+            if schedule.focus is not None
+            else None
+        )
+        if schedule.reply is not None:
+            return plan_explicit_drill(
+                routing,
+                player_color=player_color,
+                anchor=anchor,
+                focus=focus,
+                parent_fen=normalize_fen(schedule.reply.parent_fen),
+                reply_uci=schedule.reply.uci,
+                line=list(schedule.reply.line),
+            )
+        return plan_next_drill(
+            db,
+            routing,
+            user_id=user.user_id,
+            player_color=player_color,
+            anchor=anchor,
+            focus=focus,
+        )
+    except FocusExhausted as exc:
+        # Never switch lines silently: the player decides whether to widen the practice.
+        raise HTTPException(
+            status_code=422,
+            detail={"error_code": "DRILL_FOCUS_EXHAUSTED", "message": str(exc)},
+        ) from exc
+    except (IndexError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/start", response_model=DrillSessionContract, status_code=201)
@@ -713,7 +940,30 @@ def start_drill(
         drill_opening_key = validated.target_fen
         drill_line = encode_uci_line(request.line)
 
-    drill_replay_line = _retry_replay_line(db, user, request, drill_opening_key)
+    drill_route_mode = request.route_mode.value
+    drill_replay_line: str | None = None
+    retried: DrillAssignment | None = None
+    plan: DrillPlan | None = None
+    if request.retry_of_session_id is not None:
+        if request.schedule is not None:
+            raise HTTPException(status_code=422, detail="A retry keeps its own schedule")
+        source, retried = _retry_source(db, user, request, drill_opening_key)
+        drill_replay_line = replay_line_from_session(db, source)
+        if retried is not None:
+            drill_opening_key = source.drill_opening_key
+            drill_line = source.drill_line
+            drill_route_mode = source.drill_route_mode
+    elif request.schedule is not None:
+        plan = _plan_schedule(
+            db,
+            user,
+            request,
+            request.schedule,
+            Anchor(drill_opening_key, decode_uci_line(drill_line), drill_route_mode),
+        )
+        drill_opening_key = plan.target_fen
+        drill_line = encode_uci_line(plan.line)
+        drill_route_mode = plan.route_mode
     baseline_watermark = capture_baseline_watermark(
         db, user.user_id, request.player_color.value
     )
@@ -731,7 +981,7 @@ def start_drill(
         drill_state="active",
         drill_opening_key=drill_opening_key,
         drill_line=drill_line,
-        drill_route_mode=request.route_mode.value,
+        drill_route_mode=drill_route_mode,
         drill_strictness=request.strictness.value,
         drill_strictness_cp=request.strictness_cp,
         drill_replay_line=drill_replay_line,
@@ -750,6 +1000,15 @@ def start_drill(
     )
     db.add(session)
     initialize_deadline(db, session)
+    assignment: DrillAssignment | None = None
+    if plan is not None:
+        assignment = plan.assignment(session)
+    elif retried is not None:
+        assignment = _retried_assignment(retried, session)
+    if assignment is not None:
+        # The session row first: the models declare no relationship to order them by.
+        db.flush()
+        db.add(assignment)
     db.commit()
     db.refresh(session)
     # Capture the opening-score baseline OFF the request thread (g-mxeo) — mirrors
@@ -759,17 +1018,31 @@ def start_drill(
     # Load this colour's opening history now, if this process has not yet, so the score
     # at the end does not wait for it (g-6qwoj). Best-effort, off the request thread.
     enqueue_history_warm(user.user_id, request.player_color.value)
-    contract = _contract(session, history=history)
+    contract = _contract(session, history=history, assignment=assignment)
+    # The opening the player chose, never the reply position it was scheduled to drill.
+    opening = contract.assignment.anchor if contract.assignment is not None else contract
     capture(
         str(user.user_id),
         "drill_started",
         {
-            "opening_key": contract.opening_key,
-            "family": contract.opening_family,
-            "eco": contract.eco,
+            "opening_key": opening.opening_key,
+            "family": opening.opening_family,
+            "eco": opening.eco,
             "player_color": contract.player_color,
             "engine_elo": contract.engine_elo,
             "strictness": contract.strictness,
+            # All None for an unscheduled drill.
+            "schedule_kind": assignment.kind if assignment is not None else None,
+            "draw": assignment.draw if assignment is not None else None,
+            "fallback_reason": (
+                assignment.fallback_reason if assignment is not None else None
+            ),
+            "candidate_count": (
+                assignment.candidate_count if assignment is not None else None
+            ),
+            "scheduler_version": (
+                assignment.scheduler_version if assignment is not None else None
+            ),
         },
     )
     return contract
@@ -783,7 +1056,7 @@ def get_drill(
 ) -> DrillSessionContract:
     session = _get_drill_or_404(db, session_id)
     _ensure_owner(session, user)
-    return _contract(session)
+    return _contract(session, assignment=db.get(DrillAssignment, session_id))
 
 
 def _progress(history: VariationHistory) -> DrillVariationProgress:
@@ -1074,11 +1347,9 @@ def check_drill_route(
         raise HTTPException(status_code=400, detail="previous_fen and played_uci must be provided together")
     check_deadline(db, session_id)
     routing = routing_view(get_opening_graph())
+    assignment = db.get(DrillAssignment, session_id)
     try:
-        route_map = route_map_for_target(
-            routing, session.drill_opening_key, decode_uci_line(session.drill_line),
-            session.drill_route_mode,
-        )
+        route_map = route_map_for_session(routing, session, assignment)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Drill route is unavailable") from exc
     if not route_map.plies_by_fen:
@@ -1156,7 +1427,19 @@ def check_drill_route(
         db.commit()
         return _root_reached_response(current_fen, route_map, root_ply)
 
-    if route_map.is_on_route(current_fen):
+    if route_map.constrained:
+        # A scheduled route is judged by the move. A legal move can land on the route and
+        # still have jumped past the opening or the reply this drill is about.
+        if previous_fen is None or request.played_uci is None:
+            raise HTTPException(
+                status_code=400,
+                detail="previous_fen and played_uci are required for this drill",
+            )
+        allowed = route_move_for_uci(routing, route_map, previous_fen, request.played_uci)
+        on_route = allowed is not None and allowed.resulting_fen == current_fen
+    else:
+        on_route = route_map.is_on_route(current_fen)
+    if on_route:
         # Snapshot: writes nothing and may reflect concurrently changing state.
         return DrillRouteCheckResponse(
             status="on_route",
@@ -1166,6 +1449,9 @@ def check_drill_route(
                 _suggestion(move)
                 for move in route_preserving_moves(routing, route_map, current_fen)
             ],
+            guide_sans=(
+                guide_sans(routing, route_map, current_fen) if assignment is not None else None
+            ),
         )
 
     if previous_fen is None or request.played_uci is None:
@@ -1363,9 +1649,8 @@ def abandon_drill(
         session.ended_at = utcnow()
         session.is_rated = False
         db.flush()
-        if session_is_evidence_eligible(session) != was_evidence_eligible or (
-            was_evidence_eligible and line_fence.deleted_rows > 0
-        ):
+        evidence_changed = session_is_evidence_eligible(session) != was_evidence_eligible
+        if evidence_changed or (was_evidence_eligible and line_fence.deleted_rows > 0):
             bump_evidence_seq(db, user.user_id, session.player_color)
         db.commit()
         db.refresh(session)
@@ -1381,4 +1666,11 @@ def abandon_drill(
                 "cleared": session.drill_cleared_at is not None,
             },
         )
+        if evidence_changed:
+            # This drill's moves have just become evidence, so request the same score
+            # updates as any other ending. An accuracy miss already did.
+            return _contract(
+                session,
+                opening_score_changes=compute_opening_score_delta(db, session) or None,
+            )
     return _contract(session)

@@ -141,7 +141,8 @@ pixel-diff suite** — there are no `toHaveScreenshot()` assertions this pass.
   dismissal timer, so late cache debounce work cannot be stranded.
 - Drill endings come from a REAL drill on the B20 Sicilian Defense root —
   `/api/drills/start`, the steered opponent reply and `/route-check` are all
-  unmocked. That root (1.e4 c5) is reached by the OPPONENT's move, which is what
+  unmocked. The account knows no White move there, so the drill is that opening
+  itself and not a reply below it. That root (1.e4 c5) is reached by the OPPONENT's move, which is what
   makes "Opening root reached" hold still long enough to shoot at six viewports;
   the two stops are the Strict-tier accuracy grade on 2.a3 and the off-route
   answer to 1.a3. These tests run last in the file: a drill writes opening

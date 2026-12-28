@@ -3027,9 +3027,9 @@ def test_second_abandon_of_failed_drill_is_a_noop(client, auth_headers, db_sessi
 
 def test_abandon_of_unfailed_drill_still_records_abandoned(client, auth_headers, db_session):
     """Guards against over-broad preservation: a drill with no terminal outcome
-    still gets one written by abandon, from both non-terminal states. Abandon is
-    deliberately outside the delta lane."""
-    with patch("app.api.drills.compute_opening_score_delta") as delta:
+    still gets one written by abandon, from both non-terminal states. Its moves become
+    evidence at that point, so each abandon requests its scores once."""
+    with patch("app.api.drills.compute_opening_score_delta", return_value=[]) as delta:
         for state in ("active", "root_reached"):
             session_id = _start_drill(client, auth_headers).json()["session_id"]
             session = db_session.query(GameSession).filter(GameSession.id == uuid.UUID(session_id)).one()
@@ -3045,7 +3045,7 @@ def test_abandon_of_unfailed_drill_still_records_abandoned(client, auth_headers,
             assert session.drill_state == "abandoned", state
             assert session.drill_terminal_reason is None, state
             assert session.status == "ended", state
-    delta.assert_not_called()
+    assert delta.call_count == 2
 
 
 # Preferred routes are local supplemental topology, not a required player script.
@@ -3185,7 +3185,7 @@ def test_preferred_preparation_precedes_lock_and_replay_skips_it(client, auth_he
     routing = _routing_view([ENGLISH])
     target = _positions(ENGLISH)[-1]
     events = []
-    real_prepare = game_api.route_map_for_target
+    real_prepare = game_api.route_map_for_session
     real_lock = game_api.for_no_key_update
     def prepare(*args, **kwargs):
         events.append('prepare')
@@ -3193,7 +3193,7 @@ def test_preferred_preparation_precedes_lock_and_replay_skips_it(client, auth_he
     def lock(query):
         events.append('lock')
         return real_lock(query)
-    monkeypatch.setattr(game_api, 'route_map_for_target', prepare)
+    monkeypatch.setattr(game_api, 'route_map_for_session', prepare)
     monkeypatch.setattr(game_api, 'for_no_key_update', lock)
     monkeypatch.setattr(game_api, 'routing_view', lambda _: routing)
     with patch('app.api.drills.get_opening_roots', return_value=_roots_for(target)):

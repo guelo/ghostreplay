@@ -20,16 +20,18 @@ from sqlalchemy.orm import Session
 from app.accuracy import recompute_session_accuracy
 from app.centipawn_loss import centipawn_loss
 from app.db import get_db
+from app.drill_scheduler import route_map_for_session
 from app.drill_steering import (
     post_root_structural_moves,
     reference_opening_reply,
     replay_history_fen,
     replay_line_move,
-    route_map_for_target,
+    route_allows_history,
     opponent_route_move,
 )
 from app.fen import fen_hash, active_color, normalize_fen
 from app.models import (
+    DrillAssignment,
     GameSession,
     OpponentDecision,
     Position,
@@ -1521,8 +1523,6 @@ def get_next_opponent_move(
         and session.drill_state == "root_reached"
     )
     drill_opening_key = session.drill_opening_key
-    drill_line = session.drill_line
-    drill_route_mode = session.drill_route_mode
     drill_replay_line = session.drill_replay_line
     if (
         session.session_mode == DRILL_SESSION_MODE
@@ -1571,8 +1571,8 @@ def get_next_opponent_move(
         route_map = None
         if drill_opening_key:
             try:
-                route_map = route_map_for_target(
-                    routing, drill_opening_key, decode_uci_line(drill_line), drill_route_mode,
+                route_map = route_map_for_session(
+                    routing, session, db.get(DrillAssignment, request.session_id)
                 )
             except ValueError:
                 pass
@@ -1629,6 +1629,11 @@ def get_next_opponent_move(
                 )
             if route_map is None or not route_map.plies_by_fen:
                 raise HTTPException(status_code=400, detail="Drill route is unavailable")
+            if route_map.constrained and not route_allows_history(
+                routing, route_map, request.moves
+            ):
+                # The position may be on the route, but the game skipped a required one.
+                raise HTTPException(status_code=400, detail="Current drill position is off route")
             if route_map.is_target(request.fen):
                 # The request position IS the root: client-OBSERVED, not merely
                 # served, so this branch does transition — and stamps the boundary

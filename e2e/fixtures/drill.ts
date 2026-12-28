@@ -1,5 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 
+type Tier = "Strict" | "Standard" | "Lenient";
+
 /**
  * Start a real drill on the B20 Sicilian Defense root through the setup panel.
  *
@@ -18,12 +20,24 @@ import { expect, type Page } from '@playwright/test'
  * The list is filtered by ECO ("B20" narrows ~11k roots to 48 rows) rather than
  * by name, and "B20 — Sicilian Defense" is the unique exact label among them.
  *
+ * The server practises replies below the chosen opening only where the player knows a
+ * move that leads to one. As White here an account that has never played past 1.e4 c5
+ * knows none, so the drill is the opening itself and both properties hold.
+ *
  * The opponent is whichever bot the app samples around the player's rating. A
  * caller that needs a particular one pins it before calling this.
  */
-export const startSicilianDrillAsWhite = async (
+export const startSicilianDrillAsWhite = (page: Page, tier: Tier): Promise<void> =>
+  startSicilianDrill(page, "White", tier);
+
+/**
+ * The same opening from either side. As Black the opponent moves next at 1.e4 c5, so the
+ * server always has a reply to assign and the drill goes on to it.
+ */
+export const startSicilianDrill = async (
   page: Page,
-  tier: "Strict" | "Standard" | "Lenient",
+  side: "White" | "Black",
+  tier: Tier,
 ): Promise<void> => {
   await page.getByRole("button", { name: "Drill" }).click();
   const trigger = page.locator(".opening-picker__trigger");
@@ -37,19 +51,18 @@ export const startSicilianDrillAsWhite = async (
     .click();
   await expect(trigger).toContainText("Sicilian Defense");
 
-  // Side is sticky in localStorage, so set it rather than trusting the default:
-  // the whole route below is White's.
+  // Side is sticky in localStorage, so set it rather than trusting the default.
   await page
     .locator(".drill-field")
-    .getByRole("button", { name: "White" })
+    .getByRole("button", { name: side })
     .click();
   await page
     .locator(".strictness-tier-grid")
     .getByRole("button", { name: tier })
     .click();
   await page.getByRole("button", { name: "Start Drill" }).click();
-  await expect(page.locator(".chess-status--drill")).toContainText(
-    "Sicilian Defense",
-    { timeout: 30_000 },
-  );
+  // Not the name: a reply the server picked may have one of its own ("Sicilian: 2.d3").
+  await expect(page.locator(".chess-status--drill")).toContainText("Drilling:", {
+    timeout: 30_000,
+  });
 };

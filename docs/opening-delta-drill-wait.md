@@ -42,7 +42,7 @@ The old terminal loop still reports its actual outcome, with
 
 | Property | Meaning |
 |---|---|
-| `trigger` | `drill_accuracy_fail`, `drill_natural_end`, `game_end`, `game_resign`, `game_revert`, `game_opening_boundary`, or `drill_opening_boundary` |
+| `trigger` | `drill_accuracy_fail`, `drill_natural_end`, `drill_leave`, `game_end`, `game_resign`, `game_revert`, `game_opening_boundary`, or `drill_opening_boundary` |
 | `mode` | `drill` or `game`, derived from the trigger |
 | `outcome` | `fresh`, `attempts_exhausted`, `abandoned`, or `capacity_evicted` |
 | `elapsed_ms` | Monotonic time from loop creation through finalization |

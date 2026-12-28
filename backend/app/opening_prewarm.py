@@ -23,7 +23,10 @@ import threading
 import time
 
 from app.database_url import is_deploy_platform
+from app.drill_steering import warm_book_moves
 from app.gc_pauses import freeze_long_lived
+from app.opening_densify import routing_view
+from app.opening_graph import get_opening_graph
 from app.opening_roots import get_opening_roots
 
 logger = logging.getLogger(__name__)
@@ -64,6 +67,14 @@ def prewarm_openings() -> None:
         # them. This does not wait for a quiet moment: a request this early has just
         # waited for the build itself.
         freeze_long_lived("startup")
+        # Takes a few seconds, so last. A drill started before it finishes tests only the
+        # positions below its own opening.
+        warmed = warm_book_moves(routing_view(get_opening_graph()))
+        logger.info(
+            "opening prewarm: book moves for %d positions ready in %.1fs",
+            warmed,
+            time.monotonic() - started,
+        )
     except Exception:
         logger.exception("opening prewarm failed")
 

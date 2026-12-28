@@ -209,6 +209,8 @@ REQUIRED_PG_GATE_TESTS = frozenset({
     "test_opening_score_reader_pg.py::test_pg_the_session_start_proof_never_scans_global_shared_evidence",
     "test_drill_route_mode_migration.py::test_pg_route_mode_migration_constraints",
     "test_drill_line_clear_migration.py::test_pg_line_clear_migration_constraints",
+    "test_drill_assignments_migration.py::test_pg_drill_assignments_migration",
+    "test_drill_scheduler_pg.py::test_pg_starts_at_once_get_different_targets",
     "test_imported_games_migration.py::test_pg_imported_games_migration",
     # Compact decision targeting: migration, counter parity and snapshot/upsert races.
     "test_opponent_decision_retention_migration.py::test_pg_backfill_command_refuses_initialized_deadlines",
@@ -622,6 +624,9 @@ REQUIRED_PG_GATE_TESTS = frozenset({
 # the matrix (e.g. the both-FOR-UPDATE deadlock case) fails the gate rather than
 # quietly shrinking it.
 REQUIRED_PG_GATE_PARAM_CASES = frozenset({
+    "test_drill_scheduler_pg.py::test_pg_starts_at_once_get_different_targets[2-2-False]",
+    "test_drill_scheduler_pg.py::test_pg_starts_at_once_get_different_targets[2-2-True]",
+    "test_drill_scheduler_pg.py::test_pg_starts_at_once_get_different_targets[1-1-False]",
     "test_history_pg.py::test_pg_history_pages_return_every_game_once[1]",
     "test_history_pg.py::test_pg_history_pages_return_every_game_once[2]",
     "test_history_pg.py::test_pg_history_pages_return_every_game_once[100]",

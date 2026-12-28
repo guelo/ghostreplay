@@ -32,7 +32,7 @@ from app.drill_progress import (
     is_player_ply,
     run_from_line,
 )
-from app.drill_steering import reference_opening_reply
+from app.drill_steering import book_moves_at
 from app.fen import normalize_fen
 from app.models import DrillVariationClear, GameSession, SessionMove
 from app.opening_densify import RoutingView
@@ -63,6 +63,8 @@ class VariationHistory:
     last_clear_cp: int | None = None
     # None when that clear's time is unknown. An older time must not stand in for it.
     last_cleared_at: datetime | None = None
+    # Start time of the drill that set the retry flag. None whenever the flag is off.
+    missed_at: datetime | None = None
 
 
 NO_HISTORY = VariationHistory()
@@ -80,6 +82,7 @@ class DrillOutcome:
     clear_plies: dict[str, int] = field(default_factory=dict)
     missed: frozenset[str] = frozenset()
     miss_loss_cp: int | None = None
+    started_at: datetime | None = None
 
 
 def as_utc(value: datetime) -> datetime:
@@ -121,13 +124,9 @@ class BookReplies:
         return self._known[key]
 
     def _lookup(self, parent_fen: str, resulting_fen: str) -> bool:
-        node = self._routing.get_node(parent_fen)
-        if node is None:
-            return False
         return any(
-            position_key(child_fen) == resulting_fen
-            and reference_opening_reply(self._routing, parent_fen, uci) is not None
-            for uci, child_fen in node.children.items()
+            move.resulting_fen == resulting_fen
+            for move in book_moves_at(self._routing, parent_fen)
         )
 
 
@@ -210,6 +209,7 @@ def drill_outcome(
         clear_plies=clear_plies,
         missed=frozenset(missed),
         miss_loss_cp=drill.drill_miss_loss_cp,
+        started_at=as_utc(drill.started_at),
     )
 
 
@@ -238,12 +238,15 @@ def fold_outcomes(outcomes: Iterable[DrillOutcome]) -> dict[str, VariationHistor
                     missed_last_time=False,
                     last_clear_cp=outcome.limit_cp,
                     last_cleared_at=outcome.clears[position],
+                    missed_at=None,
                 )
             histories[position] = history
         for position in outcome.missed:
             history = histories.get(position, NO_HISTORY)
             if miss_qualifies(history, outcome.limit_cp, outcome.miss_loss_cp):
-                histories[position] = replace(history, missed_last_time=True)
+                histories[position] = replace(
+                    history, missed_last_time=True, missed_at=outcome.started_at
+                )
     # A reply that was faced and never answered well is the same as a new one.
     return {
         position: history
@@ -256,6 +259,76 @@ def _position_prefix(position: str) -> str:
     # Stored FENs may carry an en passant square that the key drops, so match only the
     # fields before it. Callers compare the exact key afterwards.
     return " ".join(position.split(" ")[:3]) + " "
+
+
+# Everything ``drill_outcome`` reads from a session.
+DRILL_COLUMNS = (
+    GameSession.id,
+    GameSession.started_at,
+    GameSession.player_color,
+    GameSession.drill_opening_key,
+    GameSession.drill_root_reached_ply,
+    GameSession.drill_accepted_ply,
+    GameSession.drill_cleared_at,
+    GameSession.drill_terminal_reason,
+    GameSession.drill_miss_loss_cp,
+    GameSession.drill_strictness,
+    GameSession.drill_strictness_cp,
+)
+
+
+def confirmed_drill_conditions(user_id: int, player_color: str) -> list:
+    """The drills that count: confirmed at their target and never converted."""
+    return [
+        GameSession.user_id == user_id,
+        GameSession.session_mode == DRILL_SESSION_MODE,
+        GameSession.player_color == player_color,
+        GameSession.drill_opening_key.is_not(None),
+        GameSession.drill_root_reached_ply.is_not(None),
+        GameSession.drill_state != VISIBLE_DRILL_STATE,
+    ]
+
+
+def fold_drills(
+    db: Session,
+    routing: RoutingView,
+    drills: Iterable,
+    fens_by_session: dict[uuid.UUID, dict[int, str]],
+    *,
+    user_id: int,
+    player_color: str,
+    position: str | None = None,
+) -> dict[str, VariationHistory]:
+    """Histories from drills already read, given in session order.
+
+    ``fens_by_session`` holds each drill's position keys from one ply before its target;
+    earlier plies are harmless.
+    """
+    conditions = [
+        DrillVariationClear.user_id == user_id,
+        DrillVariationClear.player_color == player_color,
+    ]
+    if position is not None:
+        conditions.append(DrillVariationClear.position_fen == position)
+    clears_by_session: defaultdict[uuid.UUID, dict[str, datetime | None]] = defaultdict(dict)
+    for session_id, position_fen, cleared_at in db.execute(
+        select(
+            DrillVariationClear.session_id,
+            DrillVariationClear.position_fen,
+            DrillVariationClear.cleared_at,
+        ).where(*conditions)
+    ):
+        clears_by_session[session_id][position_fen] = cleared_at
+    book = BookReplies(routing)
+    return fold_outcomes(
+        drill_outcome(
+            drill,
+            fens_by_session.get(drill.id, {}),
+            clears_by_session.get(drill.id, {}),
+            book,
+        )
+        for drill in drills
+    )
 
 
 def load_variation_histories(
@@ -272,14 +345,7 @@ def load_variation_histories(
     ``before`` leaves out that drill and any that started after it. ``position`` reads
     only the drills that touched one position, and returns at most that entry.
     """
-    conditions = [
-        GameSession.user_id == user_id,
-        GameSession.session_mode == DRILL_SESSION_MODE,
-        GameSession.player_color == player_color,
-        GameSession.drill_opening_key.is_not(None),
-        GameSession.drill_root_reached_ply.is_not(None),
-        GameSession.drill_state != VISIBLE_DRILL_STATE,
-    ]
+    conditions = confirmed_drill_conditions(user_id, player_color)
     if position is not None:
         # Aliased, because the same conditions also filter a join on session_moves.
         touching_move = aliased(SessionMove)
@@ -303,21 +369,7 @@ def load_variation_histories(
                 .correlate(GameSession),
             )
         )
-    drills = db.execute(
-        select(
-            GameSession.id,
-            GameSession.started_at,
-            GameSession.player_color,
-            GameSession.drill_opening_key,
-            GameSession.drill_root_reached_ply,
-            GameSession.drill_accepted_ply,
-            GameSession.drill_cleared_at,
-            GameSession.drill_terminal_reason,
-            GameSession.drill_miss_loss_cp,
-            GameSession.drill_strictness,
-            GameSession.drill_strictness_cp,
-        ).where(*conditions)
-    ).all()
+    drills = db.execute(select(*DRILL_COLUMNS).where(*conditions)).all()
     drills = sorted(drills, key=session_order)
     if before is not None:
         limit = session_order(before)
@@ -325,32 +377,14 @@ def load_variation_histories(
     if not drills:
         return {}
 
-    fens_by_session = _load_positions(db, conditions)
-    clears_by_session: defaultdict[uuid.UUID, dict[str, datetime | None]] = defaultdict(dict)
-    clear_conditions = [
-        DrillVariationClear.user_id == user_id,
-        DrillVariationClear.player_color == player_color,
-    ]
-    if position is not None:
-        clear_conditions.append(DrillVariationClear.position_fen == position)
-    for session_id, position_fen, cleared_at in db.execute(
-        select(
-            DrillVariationClear.session_id,
-            DrillVariationClear.position_fen,
-            DrillVariationClear.cleared_at,
-        ).where(*clear_conditions)
-    ):
-        clears_by_session[session_id][position_fen] = cleared_at
-
-    book = BookReplies(routing)
-    histories = fold_outcomes(
-        drill_outcome(
-            drill,
-            fens_by_session.get(drill.id, {}),
-            clears_by_session.get(drill.id, {}),
-            book,
-        )
-        for drill in drills
+    histories = fold_drills(
+        db,
+        routing,
+        drills,
+        _load_positions(db, conditions),
+        user_id=user_id,
+        player_color=player_color,
+        position=position,
     )
     if position is None:
         return histories

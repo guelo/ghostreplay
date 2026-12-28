@@ -1035,8 +1035,49 @@ export interface DrillStartRequest {
   // Saved route from the standard start; required for prefer_line.
   line?: string[]
   route_mode?: DrillRouteMode
+  /** Ask the server to pick the opponent reply to practise. The opening above is then
+   *  the one it is picked under. Never sent with a retry, which keeps its own reply. */
+  schedule?: DrillSchedule
   /** "Retry this line": replay the opponent moves of this earlier drill. */
   retry_of_session_id?: string
+}
+
+/** A position below the chosen opening that narrows what may be picked. */
+export interface DrillFocus {
+  fen: string
+  /** From the starting position. */
+  line: string[]
+}
+
+export interface DrillSchedule {
+  kind: 'next'
+  focus: DrillFocus | null
+}
+
+/** The opponent reply a scheduled drill practises, and what it was picked under. */
+export interface DrillAssignment {
+  /** The opening the player chose. It stays the same from one reply to the next. */
+  anchor: OpeningRootItem & { line: string[] | null; route_mode: DrillRouteMode }
+  focus: DrillFocus | null
+  /** Why the opening itself is drilled. Null when a reply was picked. */
+  fallback_reason:
+    | 'no_book_replies'
+    | 'no_known_move'
+    | 'anchor_off_book'
+    | 'no_valid_route'
+    | null
+  /** Null when there was nothing to pick, and the opening itself is drilled. */
+  target: {
+    position_fen: string
+    parent_fen: string
+    uci: string
+    san: string
+    name: string
+  } | null
+  /** The whole drilled line from the starting position. */
+  route: string[] | null
+  /** The moves to the target from the starting position, both sides. */
+  guide_sans: string[]
 }
 
 export interface DrillClearRequest {
@@ -1106,6 +1147,8 @@ export interface DrillSessionContract {
   /** From /start only. Longest earlier run at the same or a tighter limit. Older
    *  servers omit it, and then neither the best nor Retry can be offered. */
   best_run?: number | null
+  /** Null for a drill the server did not schedule. Older servers omit it. */
+  assignment?: DrillAssignment | null
 }
 
 export type DrillRouteStatus = 'on_route' | 'root_reached' | 'failed'
@@ -1132,6 +1175,8 @@ export interface DrillRouteCheckResponse {
   failure: DrillRouteFailure | null
   /** The session's evidence boundary, once confirmation has stamped it. */
   drill_root_reached_ply?: number | null
+  /** Scheduled drills on route only: the moves still needed from `current_fen`. */
+  guide_sans?: string[] | null
 }
 
 export interface DrillRouteMetadata {
