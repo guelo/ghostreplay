@@ -90,7 +90,49 @@ continues expiry even with cleanup disabled, and even if the sweep raises.
 Turning the whole job off stops both activities; use the documented manual
 `fold_srs_opportunities.py expire` path while it is off.
 
-Wire release monitoring to these log events before activating:
+### External check
+
+The job reports each run to one healthchecks.io check, which emails on a failure
+and on silence. Set `GHOSTREPLAY_SRS_CLEANUP_PING_URL` to the check's ping URL,
+without a suffix. The URL is a secret: it belongs only in the API environment
+(`api.env` on the VPS), never in the repo or the tracker, and the job never logs
+it. Unset means no pings.
+
+| Check setting | Value |
+| --- | --- |
+| Period | 1 hour |
+| Grace | 30 minutes |
+| Notification | email |
+
+After the sweep and expiry, the job POSTs to the URL, or to `<url>/fail` when any
+of these body fields is not zero:
+
+| Field | Meaning |
+| --- | --- |
+| `job_failed` | the run raised (`srs_cleanup_job_failed`) |
+| `alerts` | users with `srs_cleanup_lag_alert` |
+| `errors` | `srs_cleanup_user_failed` plus `srs_cleanup_backlog_unknown` |
+| `export_unavailable` | `srs_cleanup_export_unavailable` |
+| `orphan_sweep_skipped` | `srs_fold_orphan_sweep_skipped` |
+| `undeletable` | expired or orphaned export files that could not be removed |
+
+The rest of the body is `disabled`, `candidates`, `batches`, `rows_deleted`,
+`capped`, `deferred`, `manifests_deleted`, `artifacts_deleted` and
+`orphans_deleted`. Every value is a number; there are no user IDs, paths or error
+texts, so use the log events below to investigate. A sweep with cleanup disabled
+is a success, with `disabled=1`. After a run that raised, the half that did not
+finish reports zeros.
+
+A ping gets four seconds in total and is not retried. A failed one logs
+`srs_cleanup_ping_failed` (WARNING) and changes nothing else. Because the next
+ping is an hour away, one lost ping is enough to exceed the grace time and send
+an email; the next run clears it. A run cut short by shutdown sends no success
+ping, and the next process reports at startup. `srs_cleanup_shutdown_timeout` is
+logged while the process is exiting and is not sent.
+
+### Log events
+
+Investigate with these log events:
 
 - `srs_cleanup_lag_alert` (ERROR): a user's oldest foldable lag upper bound is
   at least 24 hours. It includes the exact pair count and `lag_upper_bound_seconds`; it is not suppressed by
@@ -106,6 +148,13 @@ Wire release monitoring to these log events before activating:
   are not swept; backlog, lag alerts and manifest expiry continue. A full disk
   is not caught up front and still shows as `export_failed` retries. See
   [ROLLOUT_SRS_RETENTION.md](ROLLOUT_SRS_RETENTION.md#export-storage-guard).
+- `could not remove expired fold export` and `could not remove orphaned fold
+  export` (WARNING, once per attempt, with the path): the file outlives the seven-day bound
+  and may hold rows a user asked to purge. Restore the process's write permission
+  on the export directory. A file old enough for the orphan sweep is retried, and
+  counted in `undeletable`, every hour. A younger one (a training-history purge)
+  is counted once, then waits for the seven-day age rule, so act on the first
+  alert even if the next run succeeds.
 - `srs_cleanup_sweep` (INFO): disabled and export-unavailable state, candidate/batch/deleted counts,
   deferred/capped/alert/error counts. Monitor for at least one successful hourly
   execution; absence of logs is not evidence of a healthy empty backlog.
@@ -113,8 +162,9 @@ Wire release monitoring to these log events before activating:
   forced cleanup still runs under the database locks.
 
 Verify the actual deployed commit and settings, an hourly execution and expiry
-on the mounted volume, and alert delivery during rollout. The code only emits
-the alert events; it does not configure an external alert destination.
+on the mounted volume, and alert delivery during rollout: a synthetic `/fail`
+and a missed ping must both email the user. The code sends the pings; creating
+the check, its schedule and its email address is done in healthchecks.io.
 
 ## Component verification
 

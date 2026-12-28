@@ -1451,6 +1451,42 @@ def test_expiry_removes_committed_manifests_their_artifacts_and_orphans(db_sessi
     assert db_session.query(OpportunityFoldBatch).count() == 0
 
 
+def test_expiry_counts_each_file_it_cannot_remove_once(db_session, monkeypatch):
+    """One expired artifact and one orphan are stuck: two files, not three.
+
+    The orphan half retries the expired artifact in the same run, because its
+    manifest is already gone. Later runs keep counting both until they can go.
+    """
+    user_id = 9611
+    _simple(db_session, user_id=user_id, rows=2)
+    db_session.commit()
+    fold_user_batch(engine, user_id=user_id, limits=PATIENT)
+    db_session.expire_all()
+    batch = db_session.query(OpportunityFoldBatch).one()
+    artifact = Path(batch.artifact_uri)
+    orphan = artifact.parent / f"fold-{user_id}-{uuid.uuid4()}.json"
+    orphan.write_text("{}")
+    stale = (datetime.now(timezone.utc) - timedelta(days=8)).timestamp()
+    for path in (artifact, orphan):
+        os.utime(path, (stale, stale))
+    batch.committed_at = datetime.now(timezone.utc) - timedelta(days=8)
+    batch.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+    db_session.commit()
+
+    def refuse(path, *args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    with monkeypatch.context() as locked:
+        locked.setattr(Path, "unlink", refuse)
+        first = expire_fold_artifacts(engine)
+        second = expire_fold_artifacts(engine)
+
+    assert (first.manifests_deleted, first.artifacts_deleted, first.orphans_deleted) == (1, 0, 0)
+    assert (first.undeletable, second.undeletable) == (2, 2)
+    recovered = expire_fold_artifacts(engine)
+    assert (recovered.orphans_deleted, recovered.undeletable) == (2, 0)
+
+
 def test_expiry_without_export_storage_still_expires_manifests(db_session, monkeypatch, caplog):
     """A missing directory skips only the orphan half, and says so without raising.
 

@@ -289,7 +289,9 @@ archive. An opt-in hourly job on the API service schedules cleanup and expires
 recovery artifacts. Best-effort session activity hints favor idle users, but
 overdue work receives bounded forced visits regardless of activity. Backlog
 reporting measures remaining eligible rows; partial work and skipped attempts
-cannot claim completion, and excessive lag emits an alert. The job and cleanup
+cannot claim completion, and excessive lag emits an alert. When a ping URL is
+configured, each run reports success or failure, with aggregate counts only, to
+an external healthchecks.io check that also alerts on silence. The job and cleanup
 switch default off. Scheduling, activity hints and rollout monitoring are defined
 in [`backend/scripts/SCHEDULE_SRS_CLEANUP.md`](backend/scripts/SCHEDULE_SRS_CLEANUP.md)
 and implemented in

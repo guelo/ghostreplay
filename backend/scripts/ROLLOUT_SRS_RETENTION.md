@@ -81,10 +81,14 @@ is the same instant as before.
    synthetic file survives a redeploy before any real export is trusted. Keep
    the directory exclusive to this database. Never place it in the deploy image
    or attach it to a separate service that the API cannot access.
-3. Verify one API process owns maintenance. Test external delivery for the
-   error events in the scheduling runbook, using a synthetic alert. The
-   destination is healthchecks.io with email, the same as the VPS monitoring
-   in `g-3ap0e`. The job does not ping it yet: that is `g-srs-job-heartbeat`.
+3. Verify one API process owns maintenance. Create the healthchecks.io check
+   described in the
+   [scheduling runbook](SCHEDULE_SRS_CLEANUP.md#external-check) (period 1 hour,
+   grace 30 minutes, email), in the project `g-3ap0e` uses for VPS monitoring,
+   and set `GHOSTREPLAY_SRS_CLEANUP_PING_URL` in the API environment. Then show
+   that both kinds of alert reach the user by email: send a synthetic `/fail`
+   to the check, then a success, and let the next ping be missed past the grace
+   time. Send these by hand: the job's own pings start in step 4.
 4. With cleanup still false, enable the hourly job on that process. Verify its
    disabled sweep and expiry run at startup and again on the hourly cadence.
    Verify expiry on synthetic artifacts only; do not invent production manifests.
@@ -111,7 +115,7 @@ refused:
 | `fold_srs_opportunities.py status` | Prints `export directory: UNAVAILABLE (<reason>)` and the rest of the status. Status does not write, so it cannot detect an unwritable directory |
 | `fold_srs_opportunities.py sweep` | With cleanup disabled, reports `disabled` as before. With cleanup enabled and candidates, attempts no fold, prints one `ERROR export storage: ...`, exits 1 |
 | Hourly `scheduled_sweep` (cleanup enabled) | Logs one `srs_cleanup_export_unavailable` ERROR, attempts no fold, still measures backlog and raises lag alerts |
-| Expiry (`expire` verb and hourly job) | Still deletes expired manifests and the files they name; skips the orphan sweep, logs `srs_fold_orphan_sweep_skipped`, and the verb exits 1. Expiry does not probe |
+| Expiry (`expire` verb and hourly job) | Still deletes expired manifests and the files they name; skips the orphan sweep, logs `srs_fold_orphan_sweep_skipped`, and the verb exits 1. Expiry does not probe; a file it cannot remove is counted as `undeletable`, and the verb exits 1 |
 | A single `fold_user_batch` | Reports `export_failed` and deletes nothing |
 
 A full disk is not refused up front: an empty probe file fits on a full disk,

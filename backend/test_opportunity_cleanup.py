@@ -1,6 +1,9 @@
 """Scheduling contracts use virtual time; transfer/eligibility use real SQL."""
 import os
+import threading
+import time
 from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +14,7 @@ from app import opportunity_cleanup as cleanup, opportunity_fold as fold
 from app.models import OpponentTargetFact
 from app.opportunity_cleanup import Backlog
 from app.opportunity_fold import FoldOutcome, FoldResult
+from app.opportunity_fold_recovery import ExpiryReport
 from app.session_activity import known_inflight
 from app.opportunity_retention import database_clock
 from app.srs_math import as_utc
@@ -419,3 +423,141 @@ def test_hourly_job_is_opt_in_and_uses_hourly_cadence(monkeypatch):
     worker.stop = Stop()
     worker._run()
     assert calls == [0, 3600]
+
+
+PING_SECRET = 'not-a-real-check-uuid'
+
+
+@pytest.fixture
+def pings(monkeypatch):
+    """A real local endpoint: what it received, and how it answers."""
+    from app import opportunity_cleanup_job as job
+    release = threading.Event()
+    seen = SimpleNamespace(calls=[], status=200, hang=False)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers['Content-Length'])).decode()
+            seen.calls.append((self.path, dict(
+                line.split('=') for line in body.splitlines())))
+            if seen.hang:
+                release.wait(10)
+                return
+            self.send_response(seen.status)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01})
+    thread.start()
+    monkeypatch.setenv('NO_PROXY', '127.0.0.1')
+    monkeypatch.setenv(job.PING_URL_ENV,
+                       f'http://127.0.0.1:{server.server_port}/{PING_SECRET}')
+    seen.sweep, seen.expiry = cleanup.CleanupReport(), ExpiryReport()
+    monkeypatch.setattr(job, 'scheduled_sweep', lambda *a, **k: seen.sweep)
+    monkeypatch.setattr(job, 'expire_fold_artifacts', lambda *a: seen.expiry)
+    yield seen
+    release.set()
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+def test_no_ping_url_sends_nothing(pings, monkeypatch):
+    from app import opportunity_cleanup_job as job
+    monkeypatch.delenv(job.PING_URL_ENV)
+    monkeypatch.setattr(job.requests, 'post', lambda *a, **k: pytest.fail('sent'))
+    pings.sweep.alert_users.append(987654)
+    assert job.run_once(engine) is pings.sweep
+    assert pings.calls == []
+
+
+def test_clean_run_pings_success_with_sweep_and_expiry_counts(pings):
+    from app import opportunity_cleanup_job as job
+    pings.sweep.sweep.candidates = 3
+    pings.sweep.sweep.rows_deleted = 40
+    pings.sweep.capped.append(987654)
+    pings.sweep.deferred.append(987655)
+    pings.expiry = ExpiryReport(manifests_deleted=5, artifacts_deleted=4, orphans_deleted=2)
+    job.run_once(engine)
+    (path, body), = pings.calls
+    # Capped and deferred users are normal scheduling, not failures.
+    assert path == f'/{PING_SECRET}'
+    assert all(value.isdigit() for value in body.values())
+    assert not {'987654', '987655'} & set(body.values())
+    assert (body['candidates'], body['rows_deleted'], body['capped'], body['deferred']) == (
+        '3', '40', '1', '1')
+    assert (body['manifests_deleted'], body['artifacts_deleted'],
+            body['orphans_deleted']) == ('5', '4', '2')
+
+
+@pytest.mark.parametrize('field,arrange', [
+    ('alerts', lambda p: p.sweep.alert_users.append(987654)),
+    # Both srs_cleanup_user_failed and srs_cleanup_backlog_unknown land here.
+    ('errors', lambda p: p.sweep.sweep.errors.append('user 987654: backlog unknown')),
+    ('export_unavailable', lambda p: setattr(p.sweep, 'export_unavailable', '/private/x')),
+    ('orphan_sweep_skipped', lambda p: setattr(p.expiry, 'orphan_sweep_skipped', '/private/x')),
+    ('undeletable', lambda p: setattr(p.expiry, 'undeletable', 1)),
+])
+def test_each_error_condition_pings_fail_with_counts_only(pings, field, arrange):
+    from app import opportunity_cleanup_job as job
+    arrange(pings)
+    job.run_once(engine)
+    (path, body), = pings.calls
+    assert path == f'/{PING_SECRET}/fail'
+    assert body[field] == '1'
+    assert all(value.isdigit() for value in body.values())
+    assert '987654' not in body.values()
+
+
+@pytest.mark.parametrize('broken', ['scheduled_sweep', 'expire_fold_artifacts'])
+def test_a_raising_run_pings_fail_and_still_raises(pings, monkeypatch, broken):
+    from app import opportunity_cleanup_job as job
+    def fail(*a, **k):
+        raise RuntimeError('user 987654')
+    monkeypatch.setattr(job, broken, fail)
+    pings.expiry.manifests_deleted = 5
+    with pytest.raises(RuntimeError):
+        job.run_once(engine)
+    (path, body), = pings.calls
+    assert path == f'/{PING_SECRET}/fail'
+    assert body['job_failed'] == '1'
+    # The half that did finish is still reported.
+    assert body['manifests_deleted'] == ('5' if broken == 'scheduled_sweep' else '0')
+
+
+@pytest.mark.parametrize('alerting', [False, True])
+def test_a_run_cut_short_never_claims_success(pings, alerting):
+    from app import opportunity_cleanup_job as job
+    if alerting:
+        pings.sweep.alert_users.append(1)
+    job.run_once(engine, stopped=lambda: True)
+    assert [path for path, _ in pings.calls] == (
+        [f'/{PING_SECRET}/fail'] if alerting else [])
+
+
+@pytest.mark.parametrize('problem', ['refused', 'status', 'malformed', 'hang'])
+def test_a_bad_ping_endpoint_neither_fails_nor_stalls_the_run(
+        pings, monkeypatch, caplog, problem):
+    """And the log never carries the URL, which is a secret."""
+    from app import opportunity_cleanup_job as job
+    if problem == 'refused':
+        monkeypatch.setenv(job.PING_URL_ENV, f'http://127.0.0.1:1/{PING_SECRET}')
+    elif problem == 'malformed':
+        monkeypatch.setenv(job.PING_URL_ENV, PING_SECRET)
+    elif problem == 'status':
+        pings.status = 503
+    else:
+        # The socket timeout stays long: only the overall deadline can end this.
+        pings.hang = True
+        monkeypatch.setattr(job, 'PING_SECONDS', .2)
+    started = time.monotonic()
+    with caplog.at_level('INFO'):
+        assert job.run_once(engine) is pings.sweep
+    assert time.monotonic() - started < 2
+    assert any(r.getMessage().startswith('srs_cleanup_ping_failed')
+               and r.levelname == 'WARNING' for r in caplog.records)
+    assert PING_SECRET not in caplog.text

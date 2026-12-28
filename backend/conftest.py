@@ -21,6 +21,8 @@ os.environ.setdefault("JWT_SECRET", "test-secret-32-bytes-minimum-length")
 # a client even if the disable flag is later changed.
 os.environ["POSTHOG_DISABLED"] = "true"
 os.environ.pop("POSTHOG_PROJECT_TOKEN", None)
+# Same reason: a test run must never report to the real maintenance check.
+os.environ.pop("GHOSTREPLAY_SRS_CLEANUP_PING_URL", None)
 # The local Maia3 engine must never spawn in tests. Forced, not setdefault, so a
 # developer's shell MAIA3_ENABLED=1 cannot start engines: an opponent move that
 # reaches the engine fails fast with Maia3Error (503), as on a machine without

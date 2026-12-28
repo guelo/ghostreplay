@@ -647,6 +647,9 @@ class ExpiryReport:
     manifests_deleted: int = 0
     artifacts_deleted: int = 0
     orphans_deleted: int = 0
+    # Files this run should have removed and could not. Each one outlives the
+    # recovery bound and may hold rows a user asked to purge.
+    undeletable: int = 0
     # Why the orphan half did not run, or None when it did. Expired manifests
     # name their own files, so they still expire without an export directory.
     orphan_sweep_skipped: str | None = None
@@ -679,6 +682,9 @@ def expire_fold_artifacts(engine) -> ExpiryReport:
     go: the seven-day bound and a purge's expired manifests do not depend on the
     setting. The orphan sweep is skipped, logged once, and reported in
     ``orphan_sweep_skipped``. Nothing raises after the commit.
+
+    A file that cannot be removed is logged and counted in ``undeletable``, once
+    per run even when the orphan sweep retries what the first half left behind.
     """
     report = ExpiryReport()
     try:
@@ -707,17 +713,20 @@ def expire_fold_artifacts(engine) -> ExpiryReport:
         )
         purged = _purged_users(db, directory)
 
+    stuck: set[str] = set()
     for row in expired:
         try:
             if discard_export(Path(row.artifact_uri)):
                 report.artifacts_deleted += 1
         except FoldExportError:
+            stuck.add(Path(row.artifact_uri).name)
             logger.warning("could not remove expired fold export %s", row.artifact_uri)
 
     if directory is not None:
         report.orphans_deleted = _sweep_orphans(
-            directory, live, cutoff=now - RECOVERY_WINDOW, purged=purged
+            directory, live, cutoff=now - RECOVERY_WINDOW, purged=purged, stuck=stuck
         )
+    report.undeletable = len(stuck)
     return report
 
 
@@ -802,7 +811,8 @@ def _owner_of(name: str) -> int | None:
 
 
 def _sweep_orphans(
-    directory: Path, live: set, *, cutoff: datetime, purged: set[int]
+    directory: Path, live: set, *, cutoff: datetime, purged: set[int],
+    stuck: set[str],
 ) -> int:
     """Remove artifact files older than the window that no manifest claims.
 
@@ -820,6 +830,9 @@ def _sweep_orphans(
 
     ``purged`` are the owners whose SRS evidence has been deleted on request.
     Their files skip the age rule entirely — see :func:`_purged_users`.
+
+    ``stuck`` holds the names of files that could not be removed, and is updated
+    in place: a failure here adds one, and a retry that succeeds takes it out.
     """
     if not directory.is_dir():
         return 0
@@ -841,7 +854,9 @@ def _sweep_orphans(
         try:
             path.unlink()
             removed += 1
+            stuck.discard(path.name)
         except OSError:
+            stuck.add(path.name)
             logger.warning("could not remove orphaned fold export %s", path)
     return removed
 

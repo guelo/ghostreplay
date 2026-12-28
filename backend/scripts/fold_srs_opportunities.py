@@ -172,14 +172,17 @@ def main(argv: list[str] | None = None) -> int:
     report = expire_fold_artifacts(engine)
     print(f"manifests_deleted={report.manifests_deleted} "
           f"artifacts_deleted={report.artifacts_deleted} "
-          f"orphans_deleted={report.orphans_deleted}")
+          f"orphans_deleted={report.orphans_deleted} "
+          f"undeletable={report.undeletable}")
     if report.orphan_sweep_skipped:
         # Expired manifests still went. The orphan half did not, so the run did
         # not do everything it was asked.
         print(f"  ERROR orphan sweep skipped: {report.orphan_sweep_skipped}",
               file=sys.stderr)
-        return 1
-    return 0
+    if report.undeletable:
+        print(f"  ERROR {report.undeletable} export file(s) could not be removed; "
+              "the warnings above name them", file=sys.stderr)
+    return 1 if report.orphan_sweep_skipped or report.undeletable else 0
 
 
 if __name__ == "__main__":  # pragma: no cover - CLI entry point
