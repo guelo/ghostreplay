@@ -2714,3 +2714,23 @@ export const getStatsAchievements = async (): Promise<StatsAchievementsSummary> 
     { fallbackMessage: 'Failed to load achievements' },
   )
 }
+
+export interface OpeningStreakRecordsResponse {
+  player_color: OpeningPlayerColor
+  /** opening_key -> longest run of best moves from that opening. */
+  records: Record<string, number>
+}
+
+/** Fetch the best streak per opening over all of the player's normal games. */
+export const fetchOpeningStreakRecords = async (
+  playerColor: OpeningPlayerColor,
+  options: { signal?: AbortSignal } = {},
+): Promise<OpeningStreakRecordsResponse> => {
+  const params = new URLSearchParams({ player_color: playerColor })
+
+  return requestJson<OpeningStreakRecordsResponse>(
+    `${API_BASE_URL}/api/openings/streak-records?${params}`,
+    { method: 'GET', headers: getAuthHeaders(), signal: options.signal },
+    { fallbackMessage: 'Failed to load opening streak records' },
+  )
+}

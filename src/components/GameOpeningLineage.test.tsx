@@ -56,6 +56,7 @@ function renderLineage(
     activeMoveIndex?: number | null;
     revealIdentity?: string;
     hideScoreChangeBadges?: boolean;
+    streakRecords?: ReadonlyMap<string, number> | null;
   } = {},
 ) {
   const onSelectRoot = handlers.onSelectRoot ?? vi.fn();
@@ -72,6 +73,7 @@ function renderLineage(
         activeMoveIndex={handlers.activeMoveIndex}
         revealIdentity={handlers.revealIdentity}
         hideScoreChangeBadges={handlers.hideScoreChangeBadges}
+        streakRecords={handlers.streakRecords}
         onSelectRoot={onSelectRoot}
         onStartDrill={onStartDrill}
       />
@@ -726,6 +728,40 @@ describe("GameOpeningLineage", () => {
       const ruyLopez = screen.getByRole("button", { name: /Ruy Lopez/ });
       expect(within(ruyLopez).getByText("41")).toBeInTheDocument();
       expect(within(ruyLopez).queryByText("44")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("best streak", () => {
+    const lineage = [
+      makeItem({ opening_key: "a", opening_name: "Open Game", moves: ["e4"] }),
+      makeItem({
+        opening_key: "b",
+        opening_name: "Ruy Lopez",
+        moves: ["e4", "e5"],
+      }),
+    ];
+
+    it("shows the expanded opening's own record", () => {
+      renderLineage(lineage, {
+        activeMoveIndex: 1,
+        streakRecords: new Map([["a", 2], ["b", 5]]),
+      });
+      expect(
+        screen.getByRole("img", { name: "Best streak 5" }),
+      ).toBeInTheDocument();
+    });
+
+    it("shows a dash for an opening without a record", () => {
+      renderLineage(lineage, {
+        activeMoveIndex: 1,
+        streakRecords: new Map([["a", 2]]),
+      });
+      expect(screen.getByText("Best streak").nextSibling).toHaveTextContent("—");
+    });
+
+    it("leaves the tile out when no records are passed", () => {
+      renderLineage(lineage, { activeMoveIndex: 1 });
+      expect(screen.queryByText("Best streak")).not.toBeInTheDocument();
     });
   });
 

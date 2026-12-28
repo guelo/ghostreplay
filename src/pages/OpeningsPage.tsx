@@ -12,6 +12,7 @@ import {
   buildOpeningsSearchParams,
   parseOpeningsSearchParams,
 } from "../openings/route";
+import { useOpeningStreakRecords } from "../hooks/useOpeningStreakRecords";
 import type { OpeningPlayerColor } from "../utils/api";
 import "./OpeningsPage.css";
 
@@ -26,6 +27,7 @@ function SelectedOpeningsExplorer({
 }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const streakRecords = useOpeningStreakRecords(playerColor);
 
   const selectLine = useCallback(
     (newLine: string[]) => {
@@ -73,6 +75,7 @@ function SelectedOpeningsExplorer({
       onSelectLine={selectLine}
       onCanonicalLine={canonicalizeLine}
       expandedAction={expandedAction}
+      streakRecords={streakRecords}
     />
   );
 }

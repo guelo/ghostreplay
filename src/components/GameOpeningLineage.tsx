@@ -16,6 +16,7 @@ import {
   describeOpeningDeltaBadge,
 } from "../utils/openingDeltaBadge";
 import { lineageDrillRoute } from "../openings/lineageDrill";
+import type { OpeningStreakRecords } from "../hooks/useOpeningStreakRecords";
 import "./GameOpeningLineage.css";
 
 interface GameOpeningLineageProps {
@@ -57,6 +58,9 @@ interface GameOpeningLineageProps {
    *  score from `scoreChanges`. Drills set this: playing on past a prepared line can
    *  lower a row, which would read as a penalty for good moves. */
   hideScoreChangeBadges?: boolean;
+  /** Best streak per opening_key for the expanded card. Omit to leave the tile
+   *  out (drills); null while the records are unknown. */
+  streakRecords?: OpeningStreakRecords | null;
 }
 
 /**
@@ -165,6 +169,7 @@ function GameOpeningLineage({
   activeMoveIndex,
   revealIdentity = "static",
   hideScoreChangeBadges = false,
+  streakRecords,
 }: GameOpeningLineageProps) {
   const reasonId = useId();
   const drillingAvailable = onStartDrill !== undefined;
@@ -335,6 +340,11 @@ function GameOpeningLineage({
                     scorePending={scorePending}
                     scoreChange={badge}
                     scoreChangePhase={scoreChangePhase}
+                    bestStreak={
+                      streakRecords === undefined
+                        ? undefined
+                        : (streakRecords?.get(item.opening_key) ?? null)
+                    }
                     onCollapse={() => setManual({ token: syncToken, key: null })}
                     footerAction={
                       <>

@@ -508,6 +508,43 @@ const familyView: OpeningTreeNodeView = {
   moveListStartPly: 1,
 };
 
+describe("OpeningTreeNodeCard — best streak", () => {
+  const renderCard = (
+    variant: "compact" | "expanded",
+    bestStreak?: number | null,
+  ) =>
+    render(
+      <OpeningTreeNodeCard
+        variant={variant}
+        node={childView}
+        bestStreak={bestStreak}
+      />,
+    );
+
+  it("leaves the tile out when no record is passed", () => {
+    renderCard("expanded");
+    expect(screen.queryByText("Best streak")).not.toBeInTheDocument();
+  });
+
+  it("shows a dash while the record is unknown", () => {
+    renderCard("expanded", null);
+    expect(screen.getByText("Best streak").nextSibling).toHaveTextContent("—");
+  });
+
+  it.each([0, 4])("shows a record of %i", (record) => {
+    renderCard("expanded", record);
+    expect(
+      screen.getByRole("img", { name: `Best streak ${record}` }),
+    ).toHaveTextContent(String(record));
+  });
+
+  it("never shows on a compact card", () => {
+    renderCard("compact", 4);
+    expect(screen.queryByText("Best streak")).not.toBeInTheDocument();
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  });
+});
+
 describe("OpeningTreeNodeCard — family mode", () => {
   it("compact: shows the name as the primary line with score, grade, and the played move list", () => {
     render(

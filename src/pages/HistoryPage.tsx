@@ -15,6 +15,7 @@ import GameOpeningLineage from "../components/GameOpeningLineage";
 import AppNav from "../components/AppNav";
 import { useGameReviewStats } from "../hooks/useGameReviewStats";
 import { useMediaQuery } from "../hooks/useMediaQuery";
+import { useOpeningStreakRecords } from "../hooks/useOpeningStreakRecords";
 import { useSessionOpenings } from "../hooks/useSessionOpenings";
 import { projectExactBest } from "../utils/projectExactBest";
 import { isSessionAnalysisProcessing } from "../utils/sessionAnalysisStatus";
@@ -185,6 +186,8 @@ function HistoryPage() {
 
   const selectedGame = games.find((g) => g.session_id === selectedId) ?? null;
   const playerColor = (selectedGame?.player_color as 'white' | 'black') ?? 'white';
+  // Keyed by colour alone, so moving between games does not rescan every game.
+  const streakRecords = useOpeningStreakRecords(selectedGame ? playerColor : null);
   const handleGameChange = useCallback((id: string) => {
     if (id && id !== selectedId) {
       captureEvent("history_game_selected", {
@@ -365,6 +368,7 @@ function HistoryPage() {
                           lineage={openingLineage}
                           startPly={openingStartPly}
                           scoreStatus={openingScoreStatus}
+                          streakRecords={streakRecords}
                           activeMoveIndex={displayedMainlineIndex}
                           onSelectRoot={handleSelectRoot}
                           onStartDrill={handleStartDrill}

@@ -13,6 +13,7 @@ import GameReviewStats from "../components/GameReviewStats";
 import GameOpeningLineage from "../components/GameOpeningLineage";
 import AppNav from "../components/AppNav";
 import { useGameReviewStats } from "../hooks/useGameReviewStats";
+import { useOpeningStreakRecords } from "../hooks/useOpeningStreakRecords";
 import { useSessionOpenings } from "../hooks/useSessionOpenings";
 import { lineageDrillSelection } from "../openings/lineageDrill";
 import type { DrillSetupNavigation } from "../openings/drillSelection";
@@ -154,6 +155,7 @@ function GameAnalysisPage() {
 
   const playerColor = analysis?.player_color;
   const missingColor = analysis && !playerColor;
+  const streakRecords = useOpeningStreakRecords(playerColor ?? null);
 
   // Mirror the exact-best projection the live/interactive paths already apply
   // (g-kfxj): a played move equal to the TRUSTED position best is promoted to
@@ -291,6 +293,7 @@ function GameAnalysisPage() {
                         lineage={openingLineage}
                         startPly={openingStartPly}
                         scoreStatus={openingScoreStatus}
+                        streakRecords={streakRecords}
                         activeMoveIndex={displayedMainlineIndex}
                         onSelectRoot={handleSelectRoot}
                         onStartDrill={handleStartDrill}

@@ -118,6 +118,10 @@ interface OpeningTreeNodeCardProps {
   /** Owned by the lineage so a compact-card remount cannot replay a completed
    * score outcome from its stale pre-game value. */
   scoreChangePhase?: ScoreChangePhase;
+
+  /** Expanded: longest run of best moves from this opening in normal games.
+   *  Omit to leave the tile out; null means unknown and shows "—". */
+  bestStreak?: number | null;
 }
 
 /**
@@ -545,12 +549,14 @@ function ExpandedBody({
   scorePending,
   scoreChange,
   scoreChangePhase = "settled",
+  bestStreak,
 }: {
   node: OpeningTreeNodeView;
   kind: "move" | "family";
   scorePending?: boolean;
   scoreChange?: OpeningDeltaBadge | null;
   scoreChangePhase?: ScoreChangePhase;
+  bestStreak?: number | null;
 }) {
   const isRoot = isSynthesizedRoot(node, kind);
   const isMove = kind === "move";
@@ -616,6 +622,20 @@ function ExpandedBody({
           <dt>Games</dt>
           <dd>{formatGames(node.gameCount)}</dd>
         </div>
+        {bestStreak !== undefined && (
+          <div className="tree-node-card__metric tree-node-card__metric--wide">
+            <dt>Best streak</dt>
+            <dd>
+              {bestStreak === null ? (
+                "—"
+              ) : (
+                <span role="img" aria-label={`Best streak ${bestStreak}`}>
+                  ⭐ {bestStreak}
+                </span>
+              )}
+            </dd>
+          </div>
+        )}
       </dl>
 
       {isMove && node.isTerminal && (
@@ -649,6 +669,7 @@ function OpeningTreeNodeCard({
   scorePending,
   scoreChange,
   scoreChangePhase,
+  bestStreak,
 }: OpeningTreeNodeCardProps) {
   const className = [
     "tree-node-card",
@@ -716,6 +737,7 @@ function OpeningTreeNodeCard({
         scorePending={scorePending}
         scoreChange={scoreChange}
         scoreChangePhase={scoreChangePhase}
+        bestStreak={bestStreak}
       />
       {footerAction && (
         // Raised above the collapse overlay (z-index) so it stays clickable; its

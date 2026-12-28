@@ -38,6 +38,7 @@ beforeAll(() => {
 const mockFetchHistory = vi.fn();
 const mockFetchAnalysis = vi.fn();
 const mockFetchSessionOpenings = vi.fn();
+const mockFetchOpeningStreakRecords = vi.fn();
 vi.mock('../utils/api', async () => {
   const actual = await vi.importActual('../utils/api');
   return {
@@ -45,6 +46,7 @@ vi.mock('../utils/api', async () => {
     fetchHistory: (...args: unknown[]) => mockFetchHistory(...args),
     fetchAnalysis: (...args: unknown[]) => mockFetchAnalysis(...args),
     fetchSessionOpenings: (...args: unknown[]) => mockFetchSessionOpenings(...args),
+    fetchOpeningStreakRecords: (...args: unknown[]) => mockFetchOpeningStreakRecords(...args),
   };
 });
 
@@ -189,6 +191,7 @@ describe('HistoryPage', () => {
     setMatchMedia(false);
     displayedIndexChange.current = undefined;
     mockFetchSessionOpenings.mockResolvedValue({ player_color: 'white', lineage: [], start_ply: 1 });
+    mockFetchOpeningStreakRecords.mockResolvedValue({ player_color: 'white', records: {} });
   });
 
   it('fetches history and analysis, then renders board with initialMoveIndex=0 for non-empty game', async () => {
@@ -689,6 +692,43 @@ describe('HistoryPage', () => {
     await waitFor(() => {
       expect(mockFetchAnalysis).toHaveBeenCalledWith('def-456');
     });
+  });
+
+  it('fetches streak records once per colour, not once per game', async () => {
+    const user = userEvent.setup();
+    const game = (session_id: string, player_color: string, opening_name: string) => ({
+      ...HISTORY_RESPONSE[0],
+      session_id,
+      player_color,
+      opening_name,
+    });
+    mockFetchHistory.mockResolvedValue([
+      game('g1', 'white', 'Ruy Lopez'),
+      game('g2', 'white', 'Italian Game'),
+      game('g3', 'black', 'French Defense'),
+    ]);
+    mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
+
+    render(
+      <MemoryRouter>
+        <HistoryPage />
+      </MemoryRouter>
+    );
+    const select = async (from: RegExp, opening: string, id: string) => {
+      await user.click(screen.getByRole('button', { name: from }));
+      await user.click(screen.getByText(opening));
+      await waitFor(() => expect(mockFetchAnalysis).toHaveBeenCalledWith(id));
+    };
+    const colours = () => mockFetchOpeningStreakRecords.mock.calls.map(([colour]) => colour);
+
+    await waitFor(() => expect(mockFetchAnalysis).toHaveBeenCalledWith('g1'));
+    expect(colours()).toEqual(['white']);
+
+    await select(/vs 1500/, 'Italian Game', 'g2');
+    expect(colours()).toEqual(['white']);
+
+    await select(/vs 1500/, 'French Defense', 'g3');
+    await waitFor(() => expect(colours()).toEqual(['white', 'black']));
   });
 
   it('shows empty state when no games played', async () => {

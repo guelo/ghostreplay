@@ -127,6 +127,10 @@ results arriving after replacement are suppressed. The focused lifecycle
 and timing contract is in
 [drill mode](docs/features/drill-mode.md).
 
+Expanded opening cards outside drills show the player's best streak: the most
+engine-best moves in a row from that opening in normal games; see
+[the metric's rules](docs/features/stats-metrics.md#best-streak-per-opening).
+
 ## System architecture
 
 The browser owns the board experience, legal local move application, and live

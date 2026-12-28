@@ -21,6 +21,7 @@ import type { PlayerMoveApplyResult } from "../hooks/useChessGameController";
 import { useOpponentMove } from "../hooks/useOpponentMove";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useBoardNotice } from "../hooks/useBoardNotice";
+import { useOpeningStreakRecords } from "../hooks/useOpeningStreakRecords";
 import { useSessionOpenings } from "../hooks/useSessionOpenings";
 import { useSessionUploadCommitRevision } from "../hooks/useSessionUploadCommitRevision";
 import { useOpeningBoundaryDelta } from "../hooks/useOpeningBoundaryDelta";
@@ -2922,6 +2923,20 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   // the viewport. Only on a false→true transition while narrow; seed on first
   // run so an initial mount with existing moves does not jump.
   const isNarrow = useMediaQuery(GAME_MOBILE_QUERY);
+
+  // Best streak per opening. Drills neither raise nor show it, and the cards are
+  // hidden on narrow screens. While a game is starting, playerColor can already be
+  // the next game's while sessionId is still the last one's.
+  const showsStreakRecords =
+    sessionId !== null && !isDrillSession && !isNarrow && !isStartingGame;
+  // Ending the game or taking a move back uploads the line before these flags
+  // change, so the refetch includes that game. It misses analysis that finishes
+  // after the upload's short wait. Later practice moves are never saved.
+  const isLineSaved = !isGameActive || isPracticeContinuation;
+  const streakRecords = useOpeningStreakRecords(
+    showsStreakRecords ? playerColor : null,
+    JSON.stringify([sessionId, isLineSaved]),
+  );
   const sectionRef = useRef<HTMLElement | null>(null);
   const prevHasBelowRef = useRef<boolean | undefined>(undefined);
   useEffect(() => {
@@ -2991,6 +3006,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                     startPly={openingLineageStartPly}
                     scoreChanges={openingScoreChanges}
                     hideScoreChangeBadges={isDrillSession}
+                    streakRecords={isDrillSession ? undefined : streakRecords}
                     scoreStatus={openingScoreStatus}
                     pendingScoreIndices={openingLineagePendingScoreIndices}
                     revealIdentity={sessionId ?? "no-session"}

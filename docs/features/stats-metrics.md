@@ -54,6 +54,34 @@ than zero when their relevant population is empty. Clients must test explicitly 
 an honest zero is still displayable. Other summary metrics choose their own empty-state
 semantics; for example, an empty library can report zero average blunder loss.
 
+## Best streak per opening
+
+An expanded opening card shows **Best streak**: the longest run of best moves the player
+has made starting from that opening's position, with that color.
+
+- A run starts at 0 when the board reaches a registered opening position. Each later player
+  move classified best adds 1, and the first classified player move that is not best ends
+  it. Later streaks in the same game do not count for that opening.
+- The move that reaches the opening counts neither for nor against it. Moves without a
+  classification are skipped.
+- Nested openings each keep their own record, and transpositions share one. If the position
+  occurs again after its run ended, a new run starts; the longest is kept.
+
+The population is every visible session, active games included, over all time. Drills neither
+raise nor show the record. This is not the drill **best run**, which counts moves accepted
+within the chosen accuracy limit during practice; Best streak counts only engine-best moves
+in real games.
+
+Records are derived from saved moves on each request and are not stored. The saved
+classification decides, not the star on screen: `/history` and `/game` promote some moves to
+best for display only, so a card can show a smaller number than the stars beside it. A move
+saved before its analysis finished has no classification, so it is skipped until a late
+result is saved for it. Some never get one, such as a player's own checkmating move.
+
+An opening without a record shows "—", which is distinct from a record of 0. The number does
+not change during a game; `/play` reads it again when a game ends or a move is taken back.
+Analysis saved after that shows the next time the records are read.
+
 ## Authorities
 
 - Population, calculation, and response contract:
@@ -62,5 +90,9 @@ semantics; for example, an empty library can report zero average blunder loss.
   [backend/app/session_contracts.py](../../backend/app/session_contracts.py).
 - Cached session-accuracy lifecycle:
   [session accuracy versioning](../session-accuracy-versioning.md).
+- Best streak per opening:
+  [backend/app/opening_streaks.py](../../backend/app/opening_streaks.py), with shared cases
+  in [openingStreakParity.json](../../src/openings/__fixtures__/openingStreakParity.json).
 - Behavioral coverage:
-  [backend/test_stats_api.py](../../backend/test_stats_api.py).
+  [backend/test_stats_api.py](../../backend/test_stats_api.py) and
+  [backend/test_opening_streaks.py](../../backend/test_opening_streaks.py).

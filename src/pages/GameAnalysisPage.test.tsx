@@ -26,12 +26,14 @@ beforeAll(() => {
 import { ApiError } from '../utils/api';
 const mockFetchAnalysis = vi.fn();
 const mockFetchSessionOpenings = vi.fn();
+const mockFetchOpeningStreakRecords = vi.fn();
 vi.mock('../utils/api', async () => {
   const actual = await vi.importActual('../utils/api');
   return {
     ...actual,
     fetchAnalysis: (...args: unknown[]) => mockFetchAnalysis(...args),
     fetchSessionOpenings: (...args: unknown[]) => mockFetchSessionOpenings(...args),
+    fetchOpeningStreakRecords: (...args: unknown[]) => mockFetchOpeningStreakRecords(...args),
   };
 });
 
@@ -162,6 +164,7 @@ describe('GameAnalysisPage', () => {
       start_ply: 1,
       score_status: 'ready',
     });
+    mockFetchOpeningStreakRecords.mockResolvedValue({ player_color: 'black', records: {} });
   });
 
   it('redirects to /play when no id param is present', () => {
@@ -339,6 +342,20 @@ describe('GameAnalysisPage', () => {
 
       expect(mockFetchSessionOpenings).toHaveBeenCalledWith('abc-123', expect.anything());
       expect(mockJumpToMove).toHaveBeenLastCalledWith(1);
+    });
+
+    it("shows the opening's best streak for the game's player color", async () => {
+      mockFetchOpeningStreakRecords.mockResolvedValue({
+        player_color: 'black',
+        records: { 'k-open': 4 },
+      });
+      renderPage('/game?id=abc-123');
+      await screen.findByText('Open Game');
+
+      act(() => displayedIndexChange.current?.(1));
+
+      expect(await screen.findByRole('img', { name: 'Best streak 4' })).toBeInTheDocument();
+      expect(mockFetchOpeningStreakRecords.mock.calls.map(([color]) => color)).toEqual(['black']);
     });
 
     it('expands the card matching the displayed board position', async () => {

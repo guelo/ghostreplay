@@ -28,6 +28,7 @@ import {
 const getOpeningTreeMock = vi.fn();
 const getOpeningTreeStatusMock = vi.fn();
 const captureEventMock = vi.fn();
+const fetchOpeningStreakRecordsMock = vi.fn();
 
 vi.mock("../analytics/posthog", () => ({
   captureEvent: (...args: unknown[]) => captureEventMock(...args),
@@ -54,6 +55,8 @@ vi.mock("../utils/api", async () => {
     getOpeningTreeStatus: (
       ...args: Parameters<typeof actual.getOpeningTreeStatus>
     ) => getOpeningTreeStatusMock(...args),
+    fetchOpeningStreakRecords: (...args: unknown[]) =>
+      fetchOpeningStreakRecordsMock(...args),
   };
 });
 
@@ -452,6 +455,11 @@ beforeEach(() => {
     state: "warm",
   });
   captureEventMock.mockReset();
+  fetchOpeningStreakRecordsMock.mockReset();
+  fetchOpeningStreakRecordsMock.mockResolvedValue({
+    player_color: "white",
+    records: {},
+  });
   boardOptions = {};
 });
 
@@ -638,6 +646,27 @@ describe("OpeningsPage tree", () => {
     // URL already canonical → no rewrite, one fetch.
     expect(location()).toBe("/openings?color=white&move=e2e4&move=c7c5");
     expect(getOpeningTreeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the selected opening's best streak, fetched once per colour", async () => {
+    getOpeningTreeMock.mockResolvedValue(WHITE_SICILIAN);
+    fetchOpeningStreakRecordsMock.mockResolvedValue({
+      player_color: "white",
+      records: { "sicilian-key": 4 },
+    });
+    renderAt("/openings?color=white&move=e2e4&move=c7c5");
+
+    expect(
+      await screen.findByRole("img", { name: "Best streak 4" }),
+    ).toBeInTheDocument();
+    expect(fetchOpeningStreakRecordsMock).toHaveBeenCalledTimes(1);
+
+    // The previous move is not a registered opening, so it has no record.
+    fireEvent.click(screen.getAllByTestId("tree-column-header")[1]);
+    await waitFor(() =>
+      expect(screen.queryByText("Best streak")).not.toBeInTheDocument(),
+    );
+    expect(fetchOpeningStreakRecordsMock).toHaveBeenCalledTimes(1);
   });
 
   it('labels each column header with the selected move (Start / move / "Choose one")', async () => {

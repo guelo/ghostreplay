@@ -27,6 +27,7 @@ import {
   useOpeningsTree,
   type OpeningsTreeRoute,
 } from "../hooks/useOpeningsTree";
+import type { OpeningStreakRecords } from "../hooks/useOpeningStreakRecords";
 import "./OpeningsTreeExplorer.css";
 
 const LAST_MOVE_HIGHLIGHT: React.CSSProperties = {
@@ -48,6 +49,8 @@ export type OpeningsTreeExplorerProps = {
     label: string;
     onSelect: (target: OpeningsTreeActionTarget) => void;
   };
+  /** Best streak per opening key; null while unknown. Omit to leave it out. */
+  streakRecords?: OpeningStreakRecords | null;
 };
 
 /** Narrow a raw board coordinate to a chess.js Square (`a1`–`h8`). */
@@ -65,6 +68,7 @@ function TreeColumnView({
   expandedAction,
   expandedLineValidation,
   expandedActionReasonId,
+  streakRecords,
 }: {
   column: DisplayColumn;
   columnIndex: number;
@@ -83,6 +87,7 @@ function TreeColumnView({
   // or an 81st ply the backend has not yet truncated) cannot guide a drill.
   expandedLineValidation: DrillLineValidation | null;
   expandedActionReasonId: string;
+  streakRecords?: OpeningStreakRecords | null;
 }) {
   // The column hosting the expanded (deepest selected) card is the active one.
   const isActive = column.nodes.some((node) => node.isExpanded);
@@ -135,6 +140,12 @@ function TreeColumnView({
             <OpeningTreeNodeCard
               variant="expanded"
               node={node.view}
+              // Only registered openings have a record.
+              bestStreak={
+                streakRecords === undefined || node.view.drillOpeningKey === null
+                  ? undefined
+                  : (streakRecords?.get(node.view.drillOpeningKey) ?? null)
+              }
               // The synthesized root has no target FEN, so it never receives an
               // expanded action. Callers choose the label and behavior.
               footerAction={
@@ -240,6 +251,7 @@ function OpeningsTreeExplorer({
   onSelectLine,
   onCanonicalLine,
   expandedAction,
+  streakRecords,
 }: OpeningsTreeExplorerProps) {
   const { playerColor, moves, opening } = route;
   const instanceId = useId().replace(/:/g, "");
@@ -882,6 +894,7 @@ function OpeningsTreeExplorer({
                         expandedAction={expandedAction}
                         expandedLineValidation={expandedLineValidation}
                         expandedActionReasonId={expandedActionReasonId}
+                        streakRecords={streakRecords}
                       />
                     ))}
 

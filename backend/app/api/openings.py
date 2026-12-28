@@ -60,6 +60,7 @@ from app.opening_rootcalc import (
 from app.opening_roots import OpeningRoots, get_opening_roots
 from app.opening_roots_transport import opening_roots_response
 from app.opening_score_delta import OpeningScoreDeltaItem, read_opening_score_delta
+from app.opening_streaks import load_opening_streak_records
 from app.security import TokenPayload, get_current_user
 from app.tree_eval import lookup_move_evals, lookup_root_eval
 
@@ -599,6 +600,29 @@ def get_family_drill_down(
         scored_roots=scored_count,
         computed_at=computed_at,
     )
+
+
+class OpeningStreakRecordsResponse(BaseModel):
+    player_color: Literal["white", "black"]
+    # opening_key -> longest run of best moves from that opening.
+    records: dict[str, int]
+
+
+@router.get("/streak-records", response_model=OpeningStreakRecordsResponse)
+def get_opening_streak_records(
+    player_color: Literal["white", "black"] = Query(...),
+    db: Session = Depends(get_db),
+    user: TokenPayload = Depends(get_current_user),
+) -> OpeningStreakRecordsResponse:
+    """Best streak per opening over all of the player's normal games.
+
+    Scans every saved game, so it is separate from the per-session lineage that
+    the client refetches after each move. Openings without a record are absent.
+    """
+    records = load_opening_streak_records(
+        db, user.user_id, player_color, get_opening_roots()
+    )
+    return OpeningStreakRecordsResponse(player_color=player_color, records=records)
 
 
 # ---------------------------------------------------------------------------

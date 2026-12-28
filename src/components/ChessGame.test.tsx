@@ -33,6 +33,7 @@ const reviewSrsBlunderMock = vi.fn();
 const fetchCurrentRatingMock = vi.fn();
 const getStatsAchievementsMock = vi.fn();
 const fetchSessionOpeningsMock = vi.fn();
+const fetchOpeningStreakRecordsMock = vi.fn();
 const fetchAnalysisMock = vi.fn();
 const pollFreshOpeningDeltaMock = vi.fn();
 const getOpeningDeltaPollSnapshotMock = vi.fn();
@@ -72,6 +73,8 @@ vi.mock("../utils/api", async (importOriginal) => {
     // override it would fall through to the real network helper in every test.
     fetchSessionOpenings: (...args: unknown[]) =>
       fetchSessionOpeningsMock(...args),
+    fetchOpeningStreakRecords: (...args: unknown[]) =>
+      fetchOpeningStreakRecordsMock(...args),
     // The post-game accuracy row (useSessionAccuracy) polls this at game end.
     fetchAnalysis: (...args: unknown[]) => fetchAnalysisMock(...args),
   };
@@ -491,6 +494,10 @@ beforeEach(() => {
     lineage: [],
     start_ply: 1,
   });
+  fetchOpeningStreakRecordsMock.mockReset();
+  // Never settles by default, so tests that ignore the records get no late state
+  // update from them. The best-streak tests supply their own responses.
+  fetchOpeningStreakRecordsMock.mockReturnValue(new Promise(() => {}));
   fetchAnalysisMock.mockReset();
   // Completed-but-unmeasurable is the quiet default: one request, no poll, and
   // no accuracy row, so tests that predate g-frlfp see exactly what they did.
@@ -6361,6 +6368,143 @@ describe("ChessGame opening lineage", () => {
     expect(
       screen.getByRole("region", { name: "Openings played" }),
     ).toBeInTheDocument();
+  });
+
+  // --- Best streak on the live cards (g-h4md8) ------------------------------
+
+  describe("best streak", () => {
+    const streak = (n: number) =>
+      screen.findByRole("img", { name: `Best streak ${n}` });
+    const records = (k1: number) => ({ player_color: "white", records: { k1 } });
+
+    const expandCard = async () =>
+      fireEvent.click(
+        await screen.findByRole("button", { name: /^Select King's Pawn Game/ }),
+      );
+
+    const startGameWithExpandedCard = async () => {
+      startGameMock.mockResolvedValueOnce({
+        session_id: "session-streak",
+        engine_elo: 1500,
+        player_color: "white",
+      });
+      fetchSessionOpeningsMock.mockResolvedValue(lineageResponse("k1"));
+      render(<ChessGame />);
+      fireEvent.click(screen.getByRole("button", { name: /new game/i }));
+      fireEvent.click(screen.getByRole("button", { name: /play white/i }));
+      await expandCard();
+    };
+
+    const playE4 = async () => {
+      await act(async () => {
+        capturedPieceDrop?.({ sourceSquare: "e2", targetSquare: "e4" });
+      });
+      await screen.findByRole("button", { name: /e5/i });
+    };
+
+    /** The card moved from the first record to the second, after the upload. */
+    const expectRecordsReadAfterUpload = async () => {
+      await waitFor(() =>
+        expect(fetchOpeningStreakRecordsMock).toHaveBeenCalledTimes(2),
+      );
+      expect(uploadSessionMovesMock.mock.invocationCallOrder[0]).toBeLessThan(
+        fetchOpeningStreakRecordsMock.mock.invocationCallOrder[1],
+      );
+      await expandCard();
+      await streak(6);
+    };
+
+    const takeBack = async () => {
+      endGameMock.mockResolvedValueOnce({
+        session_id: "session-streak",
+        result: "resign",
+        ended_at: "2026-04-19T00:00:00Z",
+      });
+      fireEvent.click(screen.getByRole("button", { name: /revert last move/i }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /revert anyway/i }));
+      });
+    };
+
+    beforeEach(() => {
+      fetchOpeningStreakRecordsMock
+        .mockResolvedValueOnce(records(4))
+        .mockResolvedValueOnce(records(6));
+    });
+
+    it("reads the records again when the game ends, once the line is saved", async () => {
+      endGameMock.mockResolvedValue({});
+      await startGameWithExpandedCard();
+      await streak(4);
+      await playE4();
+      expect(fetchOpeningStreakRecordsMock).toHaveBeenCalledTimes(1);
+      uploadSessionMovesMock.mockClear();
+
+      fireEvent.click(screen.getByRole("button", { name: /resign/i }));
+      fireEvent.click(await screen.findByText("Resign"));
+
+      await screen.findByRole("button", { name: /view analysis/i });
+      await expectRecordsReadAfterUpload();
+    });
+
+    it("reads the records again after a takeback, but not when practice ends", async () => {
+      await startGameWithExpandedCard();
+      await streak(4);
+      await playE4();
+      uploadSessionMovesMock.mockClear();
+
+      await takeBack();
+      await expectRecordsReadAfterUpload();
+
+      act(() => useGameStore.getState().setIsGameActive(false));
+      expect(fetchOpeningStreakRecordsMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("reads the records once when the next game is the other colour", async () => {
+      endGameMock.mockResolvedValue({});
+      await startGameWithExpandedCard();
+      await streak(4);
+      fireEvent.click(screen.getByRole("button", { name: /resign/i }));
+      fireEvent.click(await screen.findByText("Resign"));
+      await screen.findByRole("button", { name: /view analysis/i });
+      fetchOpeningStreakRecordsMock.mockClear();
+
+      let finishStart!: (response: unknown) => void;
+      startGameMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishStart = resolve;
+        }),
+      );
+      fireEvent.click(screen.getAllByRole("button", { name: /new game/i })[0]);
+      fireEvent.click(screen.getByRole("button", { name: /play black/i }));
+      await waitFor(() =>
+        expect(useGameStore.getState().playerColor).toBe("black"),
+      );
+      expect(fetchOpeningStreakRecordsMock).not.toHaveBeenCalled();
+
+      await act(async () =>
+        finishStart({
+          session_id: "session-next",
+          engine_elo: 1500,
+          player_color: "black",
+        }),
+      );
+      expect(
+        fetchOpeningStreakRecordsMock.mock.calls.map(([color]) => color),
+      ).toEqual(["black"]);
+    });
+
+    it("shows no tile in a drill", async () => {
+      fetchOpeningStreakRecordsMock.mockResolvedValue(records(4));
+      await startGameWithExpandedCard();
+      await streak(4);
+
+      act(() => {
+        useGameStore.setState({ drillOpeningKey: "k1", drillState: "active" });
+      });
+
+      expect(screen.queryByText("Best streak")).not.toBeInTheDocument();
+    });
   });
 
   // --- Post-game lineage actions on /play (g-d65n, history parity) ----------

@@ -439,6 +439,9 @@ button.tree-node-card--compact {
 .tree-node-card__metric {
     padding: 0.45rem 0.55rem;
 }
+.tree-node-card__metric--wide {
+    grid-column: 1 / -1;
+}
 .tree-node-card__score-metric dt,
 .tree-node-card__metric dt {
     margin: 0;
