@@ -974,13 +974,29 @@ test.describe("play", () => {
     await page.unrouteAll();
   });
 
-  // --- Drill setup overlay (deterministic, no mocks) --------------------
+  // --- Drill setup overlay ----------------------------------------------
+  // The page shows through the scrim, so it is part of the capture. Its info
+  // panel gains the streak badge when the all-time best loads (g-drill-setup-shot-bg).
+  // That best comes from moves graded in earlier tests, so pin it and wait for it.
   test("drill setup overlay", async ({ page, loginAs }) => {
     // The openings graph is a process-wide singleton; first cold load is slow.
     test.setTimeout(300_000);
     await prepareDeterministicPage(page);
     await loginAs(page, "due");
+    await page.route("**/api/stats/achievements", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ perfect_streak: { personal_best: 2 } }),
+      }),
+    );
     await page.goto("/play");
+    // The label changes in the same update as the panel's "Your Elo", so this waits for the rating.
+    await waitForPinnedDrillOpponent(page);
+    await expect(page.locator(".perfect-streak")).toBeVisible();
+    await expect(page.locator(".game-end-banner-message")).toHaveText(
+      "Ready for a new game?",
+    );
 
     // The start overlay shows on load (showStartOverlay defaults true). Switch
     // to drill mode via the "Drill" toggle in the overlay.
@@ -1006,6 +1022,7 @@ test.describe("play", () => {
       state: "drill-setup",
       waitFor: (p) => p.locator(".strictness-slider-row"),
     });
+    await page.unrouteAll();
   });
 
   // --- Review-fail spotlight (real player moves, scripted replies) ------
