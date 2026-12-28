@@ -68,6 +68,8 @@ import type { OpponentPresentation } from "./chess-game/domain/opponentPresentat
 import {
   deriveDrillCorrectionAnnouncement,
   deriveDrillStopAnnouncement,
+  DRILL_CLEAR_ANNOUNCEMENT,
+  drillRunText,
   deriveEndGameAnnouncement,
   deriveGameStatusBadge,
   deriveStatusText,
@@ -97,7 +99,14 @@ import GameOpeningLineage from "./GameOpeningLineage";
 import PostGameBanner from "./chess-game/ui/PostGameBanner";
 import { shouldRenderPostGameBanner } from "./chess-game/ui/PostGameBanner.helpers";
 import { useSessionAccuracy } from "../hooks/useSessionAccuracy";
+import DrillClearStrip from "./chess-game/ui/DrillClearStrip";
 import DrillStopActions from "./chess-game/ui/DrillStopActions";
+import {
+  DRILL_CLEAR_RUN,
+  drillClearReply,
+  drillRun,
+} from "./chess-game/domain/drillProgress";
+import { saveDrillClear, settleDrillClear } from "../services/drillClear";
 import {
   buildDrillAnalysisSnapshot,
   type DrillAnalysisSnapshot,
@@ -381,6 +390,16 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     },
     [],
   );
+  // The first time a player ever clears a target. It has the lowest claim on the slot:
+  // it is only good news, and the pips and the strip have already said it.
+  const triggerDrillClearFanfare = useCallback(() => {
+    if (srsFailActiveRef.current) return;
+    endGameFanfareNonceRef.current += 1;
+    setEndGameFanfare({
+      id: endGameFanfareNonceRef.current,
+      announcement: DRILL_CLEAR_ANNOUNCEMENT,
+    });
+  }, []);
   const handleEndGameFanfareDone = useCallback((id: number) => {
     setEndGameFanfare((prev) => (prev?.id === id ? null : prev));
   }, []);
@@ -573,6 +592,30 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     drillState !== "converted" &&
     isGameActive;
   const drillTerminalReason = useGameStore((s) => s.drillTerminalReason);
+  const drillRootReachedPly = useGameStore((s) => s.drillRootReachedPly);
+  const drillAcceptedPly = useGameStore((s) => s.drillAcceptedPly);
+  const drillRecord = useGameStore((s) => s.drillRecord);
+  const drillClearStatus = useGameStore((s) => s.drillClearStatus);
+  const isLeavingDrill = useGameStore((s) => s.isLeavingDrill);
+  // A converted drill is an ordinary game again.
+  const isDrillSession = drillOpeningKey !== null && drillState !== "converted";
+  const currentDrillRun = drillRun(
+    drillRootReachedPly,
+    drillAcceptedPly,
+    playerColor,
+  );
+  const drillBestRun = drillRecord?.bestRun ?? null;
+  const drillProgress = useMemo(
+    () =>
+      drillRootReachedPly === null
+        ? null
+        : {
+            run: currentDrillRun,
+            bestRun: drillBestRun,
+            isCleared: drillClearStatus === "saved",
+          },
+    [currentDrillRun, drillBestRun, drillClearStatus, drillRootReachedPly],
+  );
   // -------------------------------------------------------------------
 
   // Recording/SRS decision state (blunderRecorded, contextMap, pendingSrsMap,
@@ -971,6 +1014,9 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
         }
         if (route.status === "root_reached") {
           setRootConfirmBarrier(null);
+          useGameStore
+            .getState()
+            .setDrillRootReachedPly(route.drill_root_reached_ply ?? null);
           useGameStore.getState().setDrillState("root_reached");
           setDrillRecovery(null);
           setEngineMessage("Opening root reached. Drill is live.");
@@ -1271,6 +1317,9 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
         if (route.status === "root_reached") {
           setDrillFailInfo(null);
           setDrillRecovery(null);
+          useGameStore
+            .getState()
+            .setDrillRootReachedPly(route.drill_root_reached_ply ?? null);
           useGameStore.getState().setDrillState("root_reached");
           setEngineMessage("Opening root reached. Drill is live.");
           return true;
@@ -1494,7 +1543,9 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   }, []);
 
   useEffect(() => {
-    if (moveHistory.length === 0) {
+    // Drills count good moves instead, so their moves never reach the streak or its
+    // record.
+    if (moveHistory.length === 0 || isDrillSession) {
       previousPerfectStreakRef.current = null;
       celebratedPerfectStreakKeysRef.current = new Set();
       setStreakToast(null);
@@ -1554,6 +1605,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   }, [
     analysisMapSnapshot,
     blocksStreakToast,
+    isDrillSession,
     isPerfectStreakBaselineLoaded,
     moveHistory,
     playerColor,
@@ -1763,17 +1815,20 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     async (
       sessionId: string,
       result: Extract<PlayerMoveApplyResult, { applied: true }>,
-      bestMove: string | null,
+      { bestMove, lossCp }: DrillGrade,
     ) => {
       // Durably upload the full move history before failDrill computes the
       // opening-score delta, so the recompute sees this drill's complete chain
       // (mirrors the natural-end barrier). Bounded; degrades on timeout.
-      const lineRevision = await uploadFullMoveHistoryBeforeEnd(
-        sessionId,
-        "accuracy_fail",
-      );
+      const [lineRevision] = await Promise.all([
+        uploadFullMoveHistoryBeforeEnd(sessionId, "accuracy_fail"),
+        settleDrillClear(sessionId),
+      ]);
       if (lineRevision === undefined) return;
-      const contract = await failDrill(sessionId, "accuracy", lineRevision);
+      const contract = await failDrill(sessionId, "accuracy", lineRevision, {
+        acceptedPly: useGameStore.getState().drillAcceptedPly,
+        missLossCp: lossCp,
+      });
       if (!isPostRootMoveStillCurrent(sessionId, result)) {
         return;
       }
@@ -1815,6 +1870,46 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       setEngineMessage,
       triggerDrillStopFanfare,
     ],
+  );
+
+  // A graded pass after the target: extend the run, and save the clear on the third.
+  // The save is never awaited here, so the opponent replies as usual.
+  const recordAcceptedDrillMove = useCallback(
+    (
+      sessionId: string,
+      result: Extract<PlayerMoveApplyResult, { applied: true }>,
+    ) => {
+      const store = useGameStore.getState();
+      if (store.drillRootReachedPly === null) return;
+      const acceptedPly = result.moveIndex + 1;
+      store.setDrillAcceptedPly(acceptedPly);
+      if (
+        drillRun(store.drillRootReachedPly, acceptedPly, store.playerColor) !==
+          DRILL_CLEAR_RUN ||
+        // A takeback leaves a saved clear saved.
+        store.drillClearStatus === "saved" ||
+        store.drillClearStatus === "saving"
+      ) {
+        return;
+      }
+      void saveDrillClear(sessionId, {
+        cleared_ply: acceptedPly,
+        reply: drillClearReply(store.moveHistory, acceptedPly, STARTING_FEN),
+      }).then((saved) => {
+        const current = useGameStore.getState();
+        if (
+          saved &&
+          !result.gameOver &&
+          current.sessionId === sessionId &&
+          current.isGameActive &&
+          current.drillState === "root_reached" &&
+          current.drillRecord?.previouslyCleared === false
+        ) {
+          triggerDrillClearFanfare();
+        }
+      });
+    },
+    [triggerDrillClearFanfare],
   );
 
   const continueAfterPlayerMove = useCallback(
@@ -1865,6 +1960,13 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
           return;
         }
 
+        // The player is leaving and the line has been uploaded, so this grade can no
+        // longer count. Keep it retryable in case the drill could not be ended.
+        if (useGameStore.getState().isLeavingDrill) {
+          setDrillRecovery({ kind: "analysis", result });
+          return;
+        }
+
         // Tri-state grade: a missing/non-finite eval is `unavailable` (NOT a
         // pass) and routes to the same recovery path as a failed analysis fetch
         // so the drill never silently advances on ungraded moves. At 0cp the
@@ -1879,7 +1981,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
         }
         if (drill.grade === "fail") {
           try {
-            await stopPostRootDrillForAccuracy(capturedSessionId, result, drill.bestMove);
+            await stopPostRootDrillForAccuracy(capturedSessionId, result, drill);
           } catch (error) {
             if (!isPostRootMoveStillCurrent(capturedSessionId, result)) {
               return;
@@ -1891,6 +1993,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
           }
           return;
         }
+        recordAcceptedDrillMove(capturedSessionId, result);
       } else if (captured.drillOpeningKey && capturedDrillState === "active") {
         const canContinue = await checkPostPlayerDrillRoute(result);
         if (!canContinue) {
@@ -1911,6 +2014,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       coordinator,
       handleGameEnd,
       isPostRootMoveStillCurrent,
+      recordAcceptedDrillMove,
       stopPostRootDrillForAccuracy,
       setEngineMessage,
     ],
@@ -2470,15 +2574,49 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     setShowStartOverlay(true);
   }, [openingFamilies]);
 
+  // Start the store's current drill over: opening, side and strictness replay exactly.
+  const restartDrill = useCallback(async (
+    options: { engineElo: number; retryOfSessionId?: string },
+  ) => {
+    const s = useGameStore.getState();
+    if (!s.drillOpeningKey || s.drillStrictness == null || s.drillStrictnessCp == null) {
+      return;
+    }
+    const result = await handleNewDrill({
+      openingKey: s.drillOpeningKey,
+      playerColor: s.playerColor,
+      strictness: s.drillStrictness,
+      strictnessCp: s.drillStrictnessCp,
+      line: s.drillLine ?? undefined,
+      routeMode: s.drillRouteMode,
+      ...options,
+    });
+
+    if (result) {
+      drillFailedMoveIndexRef.current = null;
+      setAnalyzeError(null);
+      // handleNewDrill already cleared isReviewedDrillReturn in its success path.
+      // Opponent-first restarts (player is black) are driven by the
+      // opponent-move effect, which runs after the new session is committed to
+      // the store. Calling applyOpponentMove directly here would capture the
+      // pre-restart sessionId and fire a request against the abandoned session.
+    } else {
+      // handleNewDrill clears end state only after a successful start, so the
+      // natural-end banner is intact — open the overlay preserving it.
+      handleAgainSettings();
+    }
+  }, [handleNewDrill, handleAgainSettings]);
+
   // Instantly restart the drill: opening/side/strictness replay exactly, but
   // opponent difficulty is re-randomized uniformly over every bin (g-ncvm,
   // widened by g-acsr).
   const handleAgainDrill = useCallback(async (
-    surface: "drill_stop" | "post_game",
+    surface: "drill_stop" | "drill_cleared" | "post_game",
     event?: ReactMouseEvent<HTMLButtonElement>,
   ) => {
-    if (isStartingGame) return;
     const s = useGameStore.getState();
+    // Another exit already owns this drill.
+    if (isStartingGame || s.isLeavingDrill) return;
     const matchingDelta =
       s.sessionId != null && s.openingScoreDelta?.sessionId === s.sessionId
         ? s.openingScoreDelta
@@ -2531,34 +2669,35 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       opening_delta_state_at_click: openingDeltaStateAtClick,
     });
 
-    const result = await handleNewDrill({
-      openingKey: s.drillOpeningKey,
-      playerColor: s.playerColor,
-      engineElo: nextEngineElo,
-      strictness: s.drillStrictness,
-      strictnessCp: s.drillStrictnessCp,
-      line: s.drillLine ?? undefined,
-      routeMode: s.drillRouteMode,
-    });
+    await restartDrill({ engineElo: nextEngineElo });
+  }, [isStartingGame, restartDrill, handleAgainSettings]);
 
-    if (result) {
-      drillFailedMoveIndexRef.current = null;
-      setAnalyzeError(null);
-      // handleNewDrill already cleared isReviewedDrillReturn in its success path.
-      // Opponent-first restarts (player is black) are driven by the
-      // opponent-move effect, which runs after the new session is committed to
-      // the store. Calling applyOpponentMove directly here would capture the
-      // pre-restart sessionId and fire a request against the abandoned session.
-    } else {
-      // handleNewDrill clears end state only after a successful start, so the
-      // natural-end banner is intact — open the overlay preserving it.
-      handleAgainSettings();
-    }
-  }, [isStartingGame, handleNewDrill, handleAgainSettings]);
+  // Replay the same opponent moves at the same strength. Unlike Again this does not wait
+  // for the score, because a retry is about the line just missed.
+  const handleRetryLine = useCallback(async () => {
+    const s = useGameStore.getState();
+    if (isStartingGame || s.isLeavingDrill || !s.sessionId) return;
+    captureEvent("drill_retry_line_clicked", {
+      opening_key: s.drillOpeningKey,
+      player_color: s.playerColor,
+      engine_elo: s.engineElo,
+      cleared: s.drillClearStatus === "saved",
+    });
+    await restartDrill({
+      engineElo: s.engineElo,
+      retryOfSessionId: s.sessionId,
+    });
+  }, [isStartingGame, restartDrill]);
 
   const handlePostGameDrillAgain = useCallback(
     (event: ReactMouseEvent<HTMLButtonElement>) => {
       void handleAgainDrill("post_game", event);
+    },
+    [handleAgainDrill],
+  );
+  const handleClearedDrillAgain = useCallback(
+    (event: ReactMouseEvent<HTMLButtonElement>) => {
+      void handleAgainDrill("drill_cleared", event);
     },
     [handleAgainDrill],
   );
@@ -2666,6 +2805,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
 
   const canDragLiveMove =
     !drillOpponentExpired &&
+    !isLeavingDrill &&
     isGameActive &&
     isPlayersTurn &&
     !isRevertPending &&
@@ -2713,10 +2853,21 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     srsFailActiveRef.current = srsFailTrigger !== null;
     if (srsFailTrigger !== null) {
       setEndGameFanfare((prev) =>
-        prev?.announcement.outcome === "drill-stop" ? null : prev,
+        prev?.announcement.outcome === "drill-stop" ||
+        prev?.announcement.outcome === "drill-clear"
+          ? null
+          : prev,
       );
     }
   }, [srsFailTrigger]);
+
+  // Nothing about one drill's clear or its unfinished grade belongs to the next.
+  useEffect(() => {
+    setDrillRecovery(null);
+    setEndGameFanfare((prev) =>
+      prev?.announcement.outcome === "drill-clear" ? null : prev,
+    );
+  }, [sessionId]);
 
   // Drill-stop counterpart (g-kfc6w). showEndedScrim stays false across an
   // entire drill stop, so the effect above never re-runs for one and cannot
@@ -2782,6 +2933,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
             isGameActive={isGameActive}
             isActiveDrill={isActiveDrill}
             drillOpeningName={drillOpeningName}
+            drillProgress={drillProgress}
             playerColorChoice={playerColorChoice}
             playerColor={playerColor}
             playerRating={playerRating}
@@ -2805,6 +2957,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                     lineage={openingLineage}
                     startPly={openingLineageStartPly}
                     scoreChanges={openingScoreChanges}
+                    hideScoreChangeBadges={isDrillSession}
                     scoreStatus={openingScoreStatus}
                     pendingScoreIndices={openingLineagePendingScoreIndices}
                     revealIdentity={sessionId ?? "no-session"}
@@ -2828,7 +2981,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 </div>
               ) : null
             }
-            perfectStreak={perfectStreak}
+            perfectStreak={isDrillSession ? null : perfectStreak}
             materialFen={panelMaterialFen}
             materialPerspective={opponentColor}
             showSoundToggle={!isNarrow}
@@ -2895,6 +3048,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                   endGameFanfare &&
                   !pendingPromotion &&
                   (endGameFanfare.announcement.outcome === "drill-stop" ||
+                    endGameFanfare.announcement.outcome === "drill-clear" ||
                     showEndedScrim)
                     ? endGameFanfare
                     : null
@@ -2969,6 +3123,19 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
               <DrillStopActions
                 terminalReason={drillTerminalReason}
                 correction={drillCorrection}
+                clearStatus={drillClearStatus}
+                runText={
+                  drillRootReachedPly !== null
+                    ? drillRunText(currentDrillRun, drillBestRun)
+                    : null
+                }
+                // An off-route stop has no line past the target to replay, and an
+                // older server (no drillRecord) cannot replay one.
+                onRetryLine={
+                  drillTerminalReason === "accuracy" && drillRecord !== null
+                    ? handleRetryLine
+                    : undefined
+                }
                 onAnotherDrill={handleStoppedDrillAgain}
                 onAnotherDrillSettings={handleAgainSettings}
                 drillAgainPending={isDrillDeltaPending}
@@ -2980,8 +3147,16 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 }
                 analyzeEnabled={moveHistory.length > 0}
                 isPreparing={isPreparingAnalysis}
-                disabled={isStartingGame}
+                disabled={isStartingGame || isLeavingDrill}
                 errorMessage={analyzeError}
+              />
+            )}
+            {isActiveDrill && drillClearStatus !== "none" && (
+              <DrillClearStrip
+                status={drillClearStatus}
+                onAgain={handleClearedDrillAgain}
+                againPending={isDrillDeltaPending}
+                disabled={isStartingGame || isLeavingDrill}
               />
             )}
             {isGameActive && drillOpeningKey && engineMessage && !isStoppedDrill && (

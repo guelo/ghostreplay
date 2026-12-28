@@ -148,6 +148,10 @@ def _create_test_schema(conn) -> None:
             converted_at TIMESTAMP,
             rated_start_ply INTEGER,
             drill_root_reached_ply INTEGER,
+            drill_cleared_at TIMESTAMP,
+            drill_accepted_ply INTEGER,
+            drill_miss_loss_cp INTEGER,
+            drill_replay_line TEXT,
             recorded_blunder_id INTEGER,
             blunder_idempotency_key VARCHAR(64),
             opening_score_baseline TEXT,
@@ -197,6 +201,10 @@ def _create_test_schema(conn) -> None:
             CHECK (rated_start_ply IS NULL OR rated_start_ply >= 0),
             CONSTRAINT ck_game_sessions_drill_root_reached_ply CHECK (drill_root_reached_ply IS NULL OR drill_root_reached_ply >= 0),
             CONSTRAINT ck_game_sessions_root_ply_requires_drill CHECK (drill_root_reached_ply IS NULL OR session_mode = 'drill'),
+            CONSTRAINT ck_game_sessions_drill_cleared_requires_root CHECK (drill_cleared_at IS NULL OR (session_mode = 'drill' AND drill_root_reached_ply IS NOT NULL)),
+            CONSTRAINT ck_game_sessions_accepted_ply_requires_drill CHECK (drill_accepted_ply IS NULL OR session_mode = 'drill'),
+            CONSTRAINT ck_game_sessions_drill_miss_loss_cp CHECK (drill_miss_loss_cp IS NULL OR (session_mode = 'drill' AND drill_miss_loss_cp >= 0)),
+            CONSTRAINT ck_game_sessions_replay_line_requires_drill CHECK (drill_replay_line IS NULL OR session_mode = 'drill'),
             CHECK (
                 session_mode = 'normal'
                 OR (
@@ -212,6 +220,21 @@ def _create_test_schema(conn) -> None:
                     AND rated_start_ply IS NULL
                 )
             )
+        )
+    """))
+    conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS drill_variation_clears (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            user_id INTEGER NOT NULL,
+            player_color VARCHAR(5) NOT NULL,
+            position_fen TEXT NOT NULL,
+            cleared_ply INTEGER NOT NULL,
+            cleared_at TIMESTAMP,
+            CONSTRAINT ck_drill_variation_clears_player_color CHECK (player_color IN ('white','black')),
+            CONSTRAINT ck_drill_variation_clears_cleared_ply CHECK (cleared_ply > 0),
+            CONSTRAINT uq_drill_variation_clears_session_position UNIQUE (session_id, position_fen),
+            FOREIGN KEY (session_id) REFERENCES game_sessions(id) ON DELETE CASCADE
         )
     """))
     conn.execute(text("""

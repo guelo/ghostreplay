@@ -38,6 +38,8 @@ import {
 } from "../components/chess-game/domain/sessionUpload";
 import { STARTING_FEN } from "../components/chess-game/config";
 import { validateDrillLine } from "../openings/drillSelection";
+import { settleDrillClear } from "../services/drillClear";
+import { acceptedPlyAfterTakeback } from "../components/chess-game/domain/drillProgress";
 import type { RatingScores } from "../utils/api";
 
 // Upper bound on the final pre-terminal move upload (g-xanz). Keeps a hung or
@@ -611,16 +613,17 @@ export const useChessGameLifecycle = ({
           // so the opening-score delta reflects this drill (g-xanz). This also
           // stops the incremental uploader (folded into the helper, g-y90g),
           // discarding the unresolved tail and flagging the opportunity recompute.
-          const lineRevision = await uploadFullMoveHistoryBeforeEnd(
-            store.sessionId,
-            "drill_natural_end",
-          );
+          const [lineRevision] = await Promise.all([
+            uploadFullMoveHistoryBeforeEnd(store.sessionId, "drill_natural_end"),
+            settleDrillClear(store.sessionId),
+          ]);
           if (lineRevision === undefined) return;
           const contract = await naturalEndDrill(
             store.sessionId,
             result.type,
             chess.pgn(),
             lineRevision,
+            store.drillAcceptedPly,
           );
           if (useGameStore.getState().sessionId !== finalizingSessionId) {
             return;
@@ -709,6 +712,67 @@ export const useChessGameLifecycle = ({
     setEngineMessage,
   ]);
 
+  /**
+   * Abandon a drill without losing what it achieved. Returns false when this
+   * invocation no longer owns the session and the caller must stop.
+   *
+   * Leaving is the normal way to finish a cleared drill, so a drill that reached its
+   * target uploads its complete line first. A stopped drill already did that when it
+   * failed, and one that never reached its target has no run to save.
+   *
+   * A Reset during that wait takes the session away from this client but does not end
+   * it on the server, and nothing else would, so the drill is still abandoned there.
+   */
+  const leaveDrill = useCallback(
+    async (sessionId: string): Promise<boolean> => {
+      const store = useGameStore.getState();
+      // Reset clears both, so read them before waiting.
+      const departingRevision = coordinator.getLineRevision(sessionId);
+      const departingAcceptedPly = store.drillAcceptedPly;
+      store.setIsLeavingDrill(true);
+      try {
+        const [lineRevision] = await Promise.all([
+          store.drillState === "root_reached"
+            ? uploadFullMoveHistoryBeforeEnd(sessionId, "drill_leave")
+            : departingRevision,
+          settleDrillClear(sessionId),
+        ]);
+        if (useGameStore.getState().sessionId !== sessionId) {
+          // Not awaited: the screen has moved on, so the caller has nothing to wait
+          // for and a failure has nowhere to be shown.
+          abandonDrill(sessionId, departingRevision, departingAcceptedPly).catch(
+            (error: unknown) =>
+              console.error("[Drill] Could not end the drill after a reset:", error),
+          );
+          return false;
+        }
+        if (lineRevision === undefined) return false;
+        await abandonDrill(
+          sessionId,
+          lineRevision,
+          useGameStore.getState().drillAcceptedPly,
+        );
+        return useGameStore.getState().sessionId === sessionId;
+      } catch (error) {
+        // The drill is still live, and the final upload stopped its uploads. Without
+        // them later moves are not saved and a takeback is refused.
+        const current = useGameStore.getState();
+        if (
+          current.sessionId === sessionId &&
+          current.isGameActive &&
+          current.drillState === "root_reached"
+        ) {
+          coordinator.resumeSessionUploads(sessionId);
+        }
+        throw error;
+      } finally {
+        const current = useGameStore.getState();
+        if (current.sessionId === sessionId) current.setIsLeavingDrill(false);
+      }
+    },
+    [coordinator, uploadFullMoveHistoryBeforeEnd],
+  );
+
   const rewindBoardLocally = useCallback((
     storeMoveHistory: MoveRecord[],
     coordinatorAlreadyPruned = false,
@@ -723,6 +787,14 @@ export const useChessGameLifecycle = ({
 
     const newHistory = storeMoveHistory.slice(0, newHistoryLength);
     store.setMoveHistory(newHistory);
+    store.setDrillAcceptedPly(
+      acceptedPlyAfterTakeback(
+        store.drillRootReachedPly,
+        store.drillAcceptedPly,
+        newHistory.length,
+        store.playerColor,
+      ),
+    );
     store.setLiveFen(chess.fen());
     store.setViewIndex(null);
     resetOpponentPresentation();
@@ -754,6 +826,8 @@ export const useChessGameLifecycle = ({
   const executeRevert = useCallback(async () => {
     const store = useGameStore.getState();
     if (!store.isGameActive || store.moveHistory.length === 0 || chess.isGameOver()) return;
+    // The line is being uploaded for the last time; it may not change underneath.
+    if (store.isLeavingDrill) return;
 
     const snapshotMoveHistory = [...store.moveHistory];
     const afterPly = getRewindHistoryLength(snapshotMoveHistory);
@@ -910,10 +984,10 @@ export const useChessGameLifecycle = ({
           coordinator.decisionOwner.cancelPendingSrsReviews();
           setResolvedReview(null);
           if (store.drillOpeningKey && store.drillState !== "converted") {
-            await abandonDrill(
-              store.sessionId,
-              coordinator.getLineRevision(store.sessionId),
-            );
+            if (!(await leaveDrill(store.sessionId))) {
+              setIsStartingGame(false);
+              return;
+            }
             coordinator.stopSessionUploads();
           } else {
             coordinator.flushPendingUploads().catch((err) =>
@@ -1014,6 +1088,7 @@ export const useChessGameLifecycle = ({
       setPendingPromotion,
       clearBlunderBoardOverride,
       clearReviewedDrillReturn,
+      leaveDrill,
       setEngineMessage,
       setIsRevertPending,
       setIsStartingGame,
@@ -1038,7 +1113,11 @@ export const useChessGameLifecycle = ({
       strictnessCp: number;
       line?: string[];
       routeMode?: DrillRouteMode;
+      /** "Retry this line": replay the opponent moves of this earlier drill. */
+      retryOfSessionId?: string;
     }) => {
+      // Another exit already owns the current drill.
+      if (useGameStore.getState().isLeavingDrill) return null;
       // Validate a supplied route before touching any live session: a line the
       // server would reject (preferred, or strict off-book auto) must never
       // abandon the drill or game in progress.
@@ -1066,11 +1145,7 @@ export const useChessGameLifecycle = ({
           setResolvedReview(null);
           if (store.drillOpeningKey && store.drillState !== "converted") {
             const abandonedSessionId = store.sessionId;
-            await abandonDrill(
-              abandonedSessionId,
-              coordinator.getLineRevision(abandonedSessionId),
-            );
-            if (useGameStore.getState().sessionId !== abandonedSessionId) {
+            if (!(await leaveDrill(abandonedSessionId))) {
               setIsStartingGame(false);
               return null;
             }
@@ -1113,6 +1188,7 @@ export const useChessGameLifecycle = ({
           strictness_cp: options.strictnessCp,
           line: options.line?.length ? options.line : undefined,
           route_mode: options.routeMode ?? "auto",
+          retry_of_session_id: options.retryOfSessionId,
         });
 
         const acceptedMode = response.route_mode === undefined ? "auto" : response.route_mode;
@@ -1155,6 +1231,14 @@ export const useChessGameLifecycle = ({
         s.setDrillStrictness(options.strictness);
         s.setDrillStrictnessCp(response.strictness_cp ?? options.strictnessCp);
         s.setDrillTerminalReason(null);
+        s.setDrillRecord(
+          response.best_run === undefined
+            ? null
+            : {
+                bestRun: response.best_run,
+                previouslyCleared: response.previously_cleared ?? false,
+              },
+        );
         s.setLiveFen(tempChess.fen());
         s.setMoveHistory(records);
 
@@ -1234,6 +1318,7 @@ export const useChessGameLifecycle = ({
       coordinator,
       clearMoveHighlights,
       finishLocalGame,
+      leaveDrill,
       resetEngine,
       resetOpponentPresentation,
       setBlunderAlert,
@@ -1274,17 +1359,11 @@ export const useChessGameLifecycle = ({
     }
     const finalizingSessionId = store.sessionId;
 
-    // Let abandonDrill rejections propagate to the caller — finalizing locally
+    // Let leaveDrill rejections propagate to the caller — finalizing locally
     // on a backend failure would leave an active failed drill with no cleanup
     // opportunity. The caller keeps the drill active and surfaces an error.
     if (store.drillOpeningKey && store.drillState !== "converted") {
-      await abandonDrill(
-        store.sessionId,
-        coordinator.getLineRevision(store.sessionId),
-      );
-      if (useGameStore.getState().sessionId !== finalizingSessionId) {
-        return;
-      }
+      if (!(await leaveDrill(finalizingSessionId))) return;
       coordinator.stopSessionUploads();
       const s = useGameStore.getState();
       // The server now PRESERVES a terminal drill_state ('failed') across abandon
@@ -1304,11 +1383,11 @@ export const useChessGameLifecycle = ({
       { type: "resign", message: "Drill abandoned." },
       { playEndGameAudio: false, finalizingSessionId },
     );
-  }, [coordinator, finishLocalGame]);
+  }, [coordinator, finishLocalGame, leaveDrill]);
 
   const handleResign = useCallback(async () => {
     const store = useGameStore.getState();
-    if (!store.sessionId || !store.isGameActive) {
+    if (!store.sessionId || !store.isGameActive || store.isLeavingDrill) {
       return;
     }
     const finalizingSessionId = store.sessionId;
@@ -1323,13 +1402,7 @@ export const useChessGameLifecycle = ({
 
     try {
       if (store.drillOpeningKey && store.drillState !== "converted") {
-        await abandonDrill(
-          store.sessionId,
-          coordinator.getLineRevision(store.sessionId),
-        );
-        if (useGameStore.getState().sessionId !== finalizingSessionId) {
-          return;
-        }
+        if (!(await leaveDrill(finalizingSessionId))) return;
         coordinator.stopSessionUploads();
         const s = useGameStore.getState();
         // Client lifecycle sentinel, not a mirror of the persisted outcome — see
@@ -1397,6 +1470,7 @@ export const useChessGameLifecycle = ({
     chess,
     coordinator,
     finishLocalGame,
+    leaveDrill,
     uploadFullMoveHistoryBeforeEnd,
     setEngineMessage,
   ]);
@@ -1461,6 +1535,8 @@ export const useChessGameLifecycle = ({
     store.setDrillState(null);
     store.setDrillStrictness(null);
     store.setDrillStrictnessCp(null);
+    // An exit still in flight sees a different session and will not do this itself.
+    store.clearDrillProgress();
     setShowRevertWarning(false);
     setShowResignWarning(false);
     clearMoveHighlights();

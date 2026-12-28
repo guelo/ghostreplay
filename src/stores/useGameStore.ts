@@ -3,7 +3,7 @@ import { create } from "zustand";
 import type { DrillSelection } from "../openings/drillSelection";
 import type { DrillRouteMode, OpeningRootItem, DrillSessionState, DrillStrictness, OpeningScoreDeltaItem, RatingChange, RatingScoreKey, RatingScores } from "../utils/api";
 import type { MoveRecord } from "../components/chess-game/domain/movePresentation";
-import type { GameResult } from "../components/chess-game/domain/status";
+import type { DrillClearStatus, GameResult } from "../components/chess-game/domain/status";
 import {
   getSoundMuted,
   getSoundVolume,
@@ -120,6 +120,19 @@ export type GameState = {
    *  a proof for a move no longer on the board. Single source of truth: the
    *  `player-route` recovery carries no payload of its own. */
   drillPendingRouteMove: AppliedPlayerMove | null;
+  /** The ply at which the server confirmed the target. Null until then, and for good
+   *  when the arrival could not be proven, in which case no clear is offered. */
+  drillRootReachedPly: number | null;
+  /** The last player ply graded pass after the target. The pips and the run are
+   *  derived from this and `drillRootReachedPly`, never stored. */
+  drillAcceptedPly: number | null;
+  /** What earlier drills of this target achieved. Null when the server predates it. */
+  drillRecord: { bestRun: number | null; previouslyCleared: boolean } | null;
+  /** Whether this drill's finish was earned, and whether the server has it. */
+  drillClearStatus: DrillClearStatus;
+  /** A departing drill is saving its moves. No move may be applied or graded until it
+   *  has gone, because it would be missing from the line that was just uploaded. */
+  isLeavingDrill: boolean;
   /** Terminal replay expiry, retained with the board across remounts. */
   drillOpponentExpired: boolean;
   playerRating: number;
@@ -170,6 +183,13 @@ export type GameActions = {
   setDrillPendingRouteMove: (
     update: SetStateAction<AppliedPlayerMove | null>,
   ) => void;
+  setDrillRootReachedPly: (ply: number | null) => void;
+  setDrillAcceptedPly: (ply: number | null) => void;
+  setDrillRecord: (record: GameState["drillRecord"]) => void;
+  setDrillClearStatus: (status: DrillClearStatus) => void;
+  setIsLeavingDrill: (isLeaving: boolean) => void;
+  /** Forget the drill's run, record and pending exit when its session is dropped. */
+  clearDrillProgress: () => void;
   setPlayerRating: (update: SetStateAction<number>) => void;
   setIsProvisional: (update: SetStateAction<boolean>) => void;
   setRatingScores: (update: SetStateAction<RatingScores>) => void;
@@ -220,6 +240,14 @@ export type GameActions = {
 const STARTING_FEN =
   "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
+const NO_DRILL_PROGRESS = {
+  drillRootReachedPly: null,
+  drillAcceptedPly: null,
+  drillRecord: null,
+  drillClearStatus: "none",
+  isLeavingDrill: false,
+} satisfies Partial<GameState>;
+
 export const useGameStore = create<GameState & GameActions>((set) => ({
   // --- State ---
   liveFen: STARTING_FEN,
@@ -246,6 +274,7 @@ export const useGameStore = create<GameState & GameActions>((set) => ({
   drillTerminalReason: null,
   drillRootConfirm: null,
   drillPendingRouteMove: null,
+  ...NO_DRILL_PROGRESS,
   drillOpponentExpired: false,
   playerRating: 1200,
   isProvisional: true,
@@ -321,6 +350,11 @@ export const useGameStore = create<GameState & GameActions>((set) => ({
     set((s) => ({ drillRootConfirm: resolve(u, s.drillRootConfirm) })),
   setDrillPendingRouteMove: (u) =>
     set((s) => ({ drillPendingRouteMove: resolve(u, s.drillPendingRouteMove) })),
+  setDrillRootReachedPly: (drillRootReachedPly) => set({ drillRootReachedPly }),
+  setDrillAcceptedPly: (drillAcceptedPly) => set({ drillAcceptedPly }),
+  setDrillRecord: (drillRecord) => set({ drillRecord }),
+  setDrillClearStatus: (drillClearStatus) => set({ drillClearStatus }),
+  setIsLeavingDrill: (isLeavingDrill) => set({ isLeavingDrill }),
   setPlayerRating: (u) =>
     set((s) => ({ playerRating: resolve(u, s.playerRating) })),
   setIsProvisional: (u) =>
@@ -448,10 +482,13 @@ export const useGameStore = create<GameState & GameActions>((set) => ({
   beginSession: (sessionId, moveLineRevision = 0) =>
     set(() => ({
       sessionId,
+      ...NO_DRILL_PROGRESS,
       drillOpponentExpired: false,
       moveLineRevision,
       openingScoreDelta: null,
     })),
+
+  clearDrillProgress: () => set(() => NO_DRILL_PROGRESS),
 
   clearOpeningDelta: () => set(() => ({ openingScoreDelta: null })),
 

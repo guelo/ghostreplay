@@ -5,18 +5,29 @@ import logging
 import uuid
 from datetime import datetime
 from enum import Enum
+from typing import Annotated, Any
 
 import chess
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.drill_progress import (
+    CLEAR_PLIES_AFTER_REPLY,
+    DrillHistory,
+    earliest_clear_ply,
+    is_player_ply,
+    load_drill_history,
+    replay_line_from_session,
+    saved_accepted_ply,
+)
 from app.drill_steering import (
     DrillRouteMap,
     DrillRouteMove,
     apply_uci_normalized,
+    reference_opening_reply,
     replay_history_fen,
     route_map_for_target,
     route_move_for_uci,
@@ -25,7 +36,13 @@ from app.drill_steering import (
     validate_drill_line,
 )
 from app.fen import active_color, fen_hash, normalize_fen
-from app.models import GameSession, OpponentDecision, decode_uci_line, encode_uci_line
+from app.models import (
+    DrillVariationClear,
+    GameSession,
+    OpponentDecision,
+    decode_uci_line,
+    encode_uci_line,
+)
 from app.opponent_retention import check_deadline, initialize_deadline
 from app.opening_baseline_scheduler import (
     TerminalKind,
@@ -53,6 +70,7 @@ from app.security import TokenPayload, get_current_user
 from app.session_activity import records_session_activity
 from app.session_contracts import (
     DRILL_SESSION_MODE,
+    resolve_drill_threshold,
     utcnow,
 )
 from app.terminal_row_reconcile import (
@@ -87,6 +105,32 @@ class DrillRouteMode(str, Enum):
     PREFER_LINE = "prefer_line"
 
 
+# Matches the frontend's EVAL_LOSS_CAP_CP and the backend centipawn_loss normalizer.
+MAX_MISS_LOSS_CP = 1000
+
+
+def _int_or_none(value: Any) -> int | None:
+    """A whole, non-negative number, else None.
+
+    These fields describe a drill that is ending. A bad value is dropped instead of
+    rejected, because a 422 would leave the player unable to end it.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value != value or value < 0 or value != int(min(value, 2**31)):
+        return None
+    return int(value)
+
+
+def _miss_loss_or_none(value: Any) -> int | None:
+    loss = _int_or_none(value)
+    return loss if loss is not None and loss <= MAX_MISS_LOSS_CP else None
+
+
+AcceptedPly = Annotated[int | None, BeforeValidator(_int_or_none)]
+MissLossCp = Annotated[int | None, BeforeValidator(_miss_loss_or_none)]
+
+
 class DrillStartRequest(BaseModel):
     # Registered root or ad-hoc target FEN. prefer_line always validates and
     # persists the supplied route; auto keeps graph-first/strict off-book routing.
@@ -97,17 +141,51 @@ class DrillStartRequest(BaseModel):
     strictness_cp: int | None = Field(None, ge=0, le=50)
     line: list[str] | None = None
     route_mode: DrillRouteMode = DrillRouteMode.AUTO
+    # "Retry this line": replay the opponent moves of this earlier drill, which must be
+    # the same player's, with the same colour and target.
+    retry_of_session_id: uuid.UUID | None = None
 
 
 class DrillFailRequest(BaseModel):
     terminal_reason: str
     line_revision: int | None = Field(None, ge=0)
     discard_move_evidence: bool = False
+    # The last player ply graded pass, and the loss the grader measured on the failed
+    # one. Both optional, and stored as NULL when they cannot be true.
+    accepted_ply: AcceptedPly = None
+    drill_miss_loss_cp: MissLossCp = None
 
 
 class DrillTerminalLineRequest(BaseModel):
     line_revision: int | None = Field(None, ge=0)
     discard_move_evidence: bool = False
+    accepted_ply: AcceptedPly = None
+
+
+class DrillClearReply(BaseModel):
+    parent_fen: str
+    uci: str
+
+
+def _reply_or_none(value: Any) -> DrillClearReply | None:
+    """A malformed reply costs the variation record, never the finish."""
+    try:
+        return DrillClearReply.model_validate(value)
+    except ValidationError:
+        return None
+
+
+class DrillClearRequest(BaseModel):
+    # The player ply that was just graded pass.
+    cleared_ply: int = Field(..., ge=1, le=10_000)
+    # The opponent move CLEAR_PLIES_AFTER_REPLY plies earlier. Names the variation that
+    # was cleared; omitted or not a book reply, the finish is still saved.
+    reply: Annotated[DrillClearReply | None, BeforeValidator(_reply_or_none)] = None
+
+
+class DrillClearResponse(BaseModel):
+    session_id: uuid.UUID
+    drill_cleared_at: datetime
 
 
 class DrillRouteCheckRequest(BaseModel):
@@ -173,6 +251,11 @@ class DrillSessionContract(BaseModel):
     # only by the terminal drill endpoints (natural-end, accuracy fail). None for
     # start/get/abandon, which don't recompute.
     opening_score_changes: list[OpeningScoreDeltaItem] | None = None
+    # Set only by /start. best_run is the longest run in the player's earlier drills of
+    # this target and colour at the same or a tighter limit (NULL when there are none);
+    # previously_cleared covers every limit.
+    best_run: int | None = None
+    previously_cleared: bool = False
 
 
 def _get_drill_or_404(db: Session, session_id: uuid.UUID) -> GameSession:
@@ -475,6 +558,7 @@ def _confirmed_player_root_ply(
 def _contract(
     session: GameSession,
     opening_score_changes: list[OpeningScoreDeltaItem] | None = None,
+    history: DrillHistory | None = None,
 ) -> DrillSessionContract:
     if session.session_mode != DRILL_SESSION_MODE or not session.drill_opening_key:
         raise HTTPException(status_code=400, detail="Session is not a drill")
@@ -535,7 +619,34 @@ def _contract(
         move_line_revision=session.move_line_revision,
         terminal_reason=session.drill_terminal_reason,
         opening_score_changes=opening_score_changes,
+        best_run=history.best_run if history is not None else None,
+        previously_cleared=history.previously_cleared if history is not None else False,
     )
+
+
+def _retry_replay_line(
+    db: Session,
+    user: TokenPayload,
+    request: DrillStartRequest,
+    drill_opening_key: str,
+) -> str | None:
+    """The moves to replay for a retry, or None when this start is not one."""
+    if request.retry_of_session_id is None:
+        return None
+    source = db.get(GameSession, request.retry_of_session_id)
+    if (
+        source is None
+        or source.user_id != user.user_id
+        or source.session_mode != DRILL_SESSION_MODE
+        or source.player_color != request.player_color.value
+        or source.drill_opening_key != drill_opening_key
+    ):
+        # One answer for unknown, foreign and different: a distinguishing one would
+        # confirm that another player's session exists.
+        raise HTTPException(
+            status_code=422, detail="Retry does not match an earlier drill of this opening"
+        )
+    return replay_line_from_session(db, source)
 
 
 @router.post("/start", response_model=DrillSessionContract, status_code=201)
@@ -560,6 +671,7 @@ def start_drill(
         drill_opening_key = validated.target_fen
         drill_line = encode_uci_line(request.line)
 
+    drill_replay_line = _retry_replay_line(db, user, request, drill_opening_key)
     baseline_watermark = capture_baseline_watermark(
         db, user.user_id, request.player_color.value
     )
@@ -580,10 +692,19 @@ def start_drill(
         drill_route_mode=request.route_mode.value,
         drill_strictness=request.strictness.value,
         drill_strictness_cp=request.strictness_cp,
+        drill_replay_line=drill_replay_line,
         opening_score_baseline=None,
         baseline_watermark_seq=watermark_values[0],
         baseline_watermark_epoch=watermark_values[1],
         baseline_watermark_fingerprint=watermark_values[2],
+    )
+    # Read before this drill exists, so it can only describe earlier ones.
+    history = load_drill_history(
+        db,
+        user_id=user.user_id,
+        player_color=request.player_color.value,
+        opening_key=drill_opening_key,
+        limit_cp=resolve_drill_threshold(session),
     )
     db.add(session)
     initialize_deadline(db, session)
@@ -596,7 +717,7 @@ def start_drill(
     # Load this colour's opening history now, if this process has not yet, so the score
     # at the end does not wait for it (g-6qwoj). Best-effort, off the request thread.
     enqueue_history_warm(user.user_id, request.player_color.value)
-    contract = _contract(session)
+    contract = _contract(session, history=history)
     capture(
         str(user.user_id),
         "drill_started",
@@ -621,6 +742,95 @@ def get_drill(
     session = _get_drill_or_404(db, session_id)
     _ensure_owner(session, user)
     return _contract(session)
+
+
+@router.post("/{session_id}/clear", response_model=DrillClearResponse)
+@records_session_activity
+def clear_drill(
+    session_id: uuid.UUID,
+    request: DrillClearRequest,
+    db: Session = Depends(get_db),
+    user: TokenPayload = Depends(get_current_user),
+) -> DrillClearResponse:
+    """Save a clear: three accepted player moves in a row after the target.
+
+    A milestone, not an ending. It never touches drill_state, status or evidence
+    eligibility, so there is no evidence bump and no recompute. The grade is the
+    client's word, exactly as it is on /fail.
+    """
+    session = _get_drill_for_update(db, session_id)
+    _ensure_owner(session, user)
+    if session.session_mode != DRILL_SESSION_MODE:
+        raise HTTPException(status_code=400, detail="Session is not a drill")
+    # An accuracy failure is accepted too: the clear was earned before the miss, and a
+    # slow request must not lose it.
+    if session.status != "active" or not (
+        session.drill_state == "root_reached"
+        or (
+            session.drill_state == "failed"
+            and session.drill_terminal_reason == "accuracy"
+        )
+    ):
+        raise HTTPException(
+            status_code=400, detail="Drill cannot be cleared from its current state"
+        )
+    root_ply = session.drill_root_reached_ply
+    if root_ply is None:
+        raise HTTPException(status_code=400, detail="Drill target was never confirmed")
+    if not is_player_ply(
+        request.cleared_ply, session.player_color
+    ) or request.cleared_ply < earliest_clear_ply(root_ply, session.player_color):
+        raise HTTPException(
+            status_code=422, detail="cleared_ply is not a third move after the target"
+        )
+
+    now = utcnow()
+    if session.drill_cleared_at is None:
+        session.drill_cleared_at = now
+    position_fen = _cleared_variation(session, request)
+    if position_fen is not None:
+        # The session lock serializes writers, so the unique key is only a backstop.
+        already_saved = db.execute(
+            select(DrillVariationClear.id).where(
+                DrillVariationClear.session_id == session.id,
+                DrillVariationClear.position_fen == position_fen,
+            )
+        ).first()
+        if already_saved is None:
+            db.add(
+                DrillVariationClear(
+                    session_id=session.id,
+                    user_id=session.user_id,
+                    player_color=session.player_color,
+                    position_fen=position_fen,
+                    cleared_ply=request.cleared_ply,
+                    cleared_at=now,
+                )
+            )
+    cleared_at = session.drill_cleared_at
+    db.commit()
+    return DrillClearResponse(session_id=session_id, drill_cleared_at=cleared_at)
+
+
+def _cleared_variation(session: GameSession, request: DrillClearRequest) -> str | None:
+    """The book position this clear is a record of, or None when there is not one.
+
+    The earliest clear with the player to move at the target starts from the reply that
+    REACHED the target, so its position must be the target itself.
+    """
+    if request.reply is None:
+        return None
+    routing = routing_view(get_opening_graph())
+    reply = reference_opening_reply(routing, request.reply.parent_fen, request.reply.uci)
+    if reply is None or active_color(reply.resulting_fen) != session.player_color:
+        return None
+    reply_ply = request.cleared_ply - CLEAR_PLIES_AFTER_REPLY
+    if (
+        reply_ply == session.drill_root_reached_ply
+        and reply.resulting_fen != normalize_fen(session.drill_opening_key)
+    ):
+        return None
+    return reply.resulting_fen
 
 
 @router.post("/{session_id}/fail", response_model=DrillSessionContract)
@@ -654,6 +864,8 @@ def fail_drill(
     )
     session.drill_state = "failed"
     session.drill_terminal_reason = "accuracy"
+    session.drill_accepted_ply = saved_accepted_ply(db, session, request.accepted_ply)
+    session.drill_miss_loss_cp = request.drill_miss_loss_cp
     shadow_terminal_at = utcnow()
     shadow_terminal_claimed = claim_opening_boundary_shadow_terminal(
         session,
@@ -666,7 +878,10 @@ def fail_drill(
         bump_evidence_seq(db, user.user_id, session.player_color)
     db.commit()
     db.refresh(session)
-    fail_properties = {"reason": session.drill_terminal_reason}
+    fail_properties = {
+        "reason": session.drill_terminal_reason,
+        "cleared": session.drill_cleared_at is not None,
+    }
     fail_properties.update(baseline_observation)
     capture(str(user.user_id), "drill_failed", fail_properties)
     if shadow_terminal_claimed:
@@ -815,7 +1030,8 @@ def check_drill_route(
     # A route-check off-route transition is a drill failure too (the spec defines
     # failed = off_route | accuracy); emit it here so analytics don't undercount
     # by only seeing the /fail accuracy path.
-    capture(str(user.user_id), "drill_failed", {"reason": "off_route"})
+    # It never reached the target, so it cannot have been cleared.
+    capture(str(user.user_id), "drill_failed", {"reason": "off_route", "cleared": False})
     # reason="off_route" even if the move also exceeds the centipawn threshold —
     # leaving the route is the primary signal; staying on route is the first correction.
     #
@@ -846,6 +1062,7 @@ class DrillNaturalEndRequest(BaseModel):
     pgn: str | None = None
     line_revision: int | None = Field(None, ge=0)
     discard_move_evidence: bool = False
+    accepted_ply: AcceptedPly = None
 
 
 @router.post("/{session_id}/natural-end", response_model=DrillSessionContract)
@@ -896,6 +1113,9 @@ def natural_end_drill(
             derived_rows=0,
         )
     )
+    # After reconciliation, so a row restored from the PGN counts as saved.
+    db.flush()
+    session.drill_accepted_ply = saved_accepted_ply(db, session, request.accepted_ply)
     session.terminal_line_reconciled = line_fence.acknowledged
     if reconcile_result.derived_rows:
         # Match /api/game/end's durable audit marker. Once the missing rows are
@@ -976,6 +1196,9 @@ def abandon_drill(
         )
         if session.drill_state != "failed":
             session.drill_state = "abandoned"
+            session.drill_accepted_ply = saved_accepted_ply(
+                db, session, request.accepted_ply if request is not None else None
+            )
         session.status = "ended"
         session.result = "drill_abandon"
         session.ended_at = utcnow()
@@ -992,6 +1215,11 @@ def abandon_drill(
         capture(
             str(user.user_id),
             "drill_abandoned",
-            {"terminal_reason": session.drill_terminal_reason},
+            {
+                "terminal_reason": session.drill_terminal_reason,
+                # A finished drill also ends here, because pressing Again is how the
+                # player leaves it. Without this it would read as a quit.
+                "cleared": session.drill_cleared_at is not None,
+            },
         )
     return _contract(session)

@@ -24,6 +24,7 @@ const failDrillMock = vi.fn();
 const checkDrillRouteMock = vi.fn();
 const naturalEndDrillMock = vi.fn();
 const abandonDrillMock = vi.fn();
+const clearDrillMock = vi.fn();
 const startDrillMock = vi.fn();
 const getOpeningRootsMock = vi.fn();
 const recordBlunderMock = vi.fn();
@@ -59,6 +60,7 @@ vi.mock("../utils/api", async (importOriginal) => {
     checkDrillRoute: (...args: unknown[]) => checkDrillRouteMock(...args),
     naturalEndDrill: (...args: unknown[]) => naturalEndDrillMock(...args),
     abandonDrill: (...args: unknown[]) => abandonDrillMock(...args),
+    clearDrill: (...args: unknown[]) => clearDrillMock(...args),
     startDrill: (...args: unknown[]) => startDrillMock(...args),
     getOpeningRoots: (...args: unknown[]) => getOpeningRootsMock(...args),
     fetchCurrentRating: (...args: unknown[]) => fetchCurrentRatingMock(...args),
@@ -260,6 +262,10 @@ const mockCoordinator = {
     mockCanTransitionMoveLine = false;
     for (const listener of mockLineSyncDiagnosticListeners) listener();
   }),
+  resumeSessionUploads: vi.fn(() => {
+    mockCanTransitionMoveLine = true;
+    for (const listener of mockLineSyncDiagnosticListeners) listener();
+  }),
   settleWithin: vi.fn().mockResolvedValue(undefined),
   ensurePendingAnalysis: vi.fn().mockReturnValue(false),
   getLineRevision: vi.fn(() => useGameStore.getState().moveLineRevision),
@@ -322,6 +328,7 @@ const defaultWaitForDrillGrade = async (
     grade: gradeDrillMove(analysis.delta, strictnessCp, analysis.bestMove === playedMoveUci),
     bestMove: analysis.bestMove,
     source: "worker" as const,
+    lossCp: analysis.delta,
   };
 };
 
@@ -1649,6 +1656,7 @@ describe("ChessGame characterization safeguards", () => {
         "session-characterization",
         "accuracy",
         0,
+        { acceptedPly: null, missLossCp: 30 },
       );
       expect(useGameStore.getState().drillState).toBe("failed");
       expect(useGameStore.getState().drillTerminalReason).toBe("accuracy");
@@ -1950,7 +1958,7 @@ describe("ChessGame characterization safeguards", () => {
     expect(screen.getByTitle("Revert last move")).toBeDisabled();
   });
 
-  it("shows the opening-score badge in the lineage (not DrillStopActions) when a drill fails on accuracy (g-3gmc)", async () => {
+  it("updates the opening score in the lineage without a change badge when a drill fails on accuracy", async () => {
     // The played opening lineage (separate from the drill target) hosts the badge.
     fetchSessionOpeningsMock.mockResolvedValue({
       player_color: "white",
@@ -2035,22 +2043,18 @@ describe("ChessGame characterization safeguards", () => {
       expect(useGameStore.getState().drillState).toBe("failed");
     });
 
-    // The resolved opening outcome is available from the played-opening lineage...
+    // The card carries the new score, and nothing announces the change: playing past a
+    // prepared line can lower a row even when every move was good.
     const region = await screen.findByRole("region", {
       name: "Openings played",
     });
-    await within(region).findByRole("img", {
-      name: "Score increased by 3, now 44",
+    const card = await within(region).findByRole("button", {
+      name: /King's Pawn Game/,
     });
-
-    // ...and NOT inside the (now delta-less) drill-stopped actions.
-    const drillRegion = screen.getByRole("region", {
-      name: /Drill stopped/i,
-    });
+    expect(within(card).getByText("44")).toBeInTheDocument();
+    expect(card).not.toHaveAccessibleName(/score increased/i);
     expect(
-      within(drillRegion).queryByRole("img", {
-        name: "Score increased by 3, now 44",
-      }),
+      screen.queryByRole("img", { name: /score (in|de)creased/i }),
     ).not.toBeInTheDocument();
   });
 
@@ -2188,6 +2192,7 @@ describe("ChessGame characterization safeguards", () => {
         "session-position-fail",
         "accuracy",
         0,
+        expect.objectContaining({ acceptedPly: null }),
       );
       expect(useGameStore.getState().drillState).toBe("failed");
     });
@@ -2557,6 +2562,7 @@ describe("ChessGame characterization safeguards", () => {
     expect(abandonDrillMock).toHaveBeenCalledWith(
       "session-characterization",
       0,
+      null,
     );
     expect(mockCoordinator.clearSession).toHaveBeenCalled();
     expect(useGameStore.getState().isGameActive).toBe(false);
@@ -3480,6 +3486,7 @@ describe("ChessGame characterization safeguards", () => {
         "drill-restart",
         "accuracy",
         0,
+        { acceptedPly: null, missLossCp: 30 },
       );
       expect(useGameStore.getState().drillState).toBe("failed");
       expect(useGameStore.getState().drillTerminalReason).toBe("accuracy");
@@ -6458,6 +6465,7 @@ describe("ChessGame opening lineage", () => {
       expect(abandonDrillMock).toHaveBeenCalledWith(
         "session-active-drill",
         0,
+        null,
       ),
     );
     expect(startDrillMock).toHaveBeenCalledWith(
@@ -6620,6 +6628,7 @@ describe("ChessGame opening lineage", () => {
     expect(abandonDrillMock).toHaveBeenCalledWith(
       "session-mounted-drill",
       0,
+      null,
     );
     expect(startDrillMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -8432,6 +8441,7 @@ describe("ChessGame post-root drill outcome stability (AC4)", () => {
             "drill-matrix",
             "accuracy",
             0,
+            { acceptedPly: null, missLossCp: delta },
           );
         });
         expect(useGameStore.getState().drillState).toBe("failed");
@@ -8872,4 +8882,305 @@ describe("ChessGame return to drill after analyze (g-65ve)", () => {
       });
     },
   );
+});
+
+describe("ChessGame drill finish", () => {
+  // Black to move at 1.e4, which the opponent played into: the target is ply 1, so
+  // the third good move is ply 6.
+  const REPLIES = [
+    { uci: "g1f3", san: "Nf3" },
+    { uci: "f1c4", san: "Bc4" },
+    { uci: "e1g1", san: "O-O" },
+    { uci: "f1e1", san: "Re1" },
+  ];
+  const MOVES: Array<[string, string]> = [
+    ["e7", "e5"],
+    ["b8", "c6"],
+    ["g8", "f6"],
+    ["f8", "e7"],
+  ];
+  const pass = { grade: "pass", bestMove: null, source: "position", lossCp: 0 };
+
+  beforeEach(() => {
+    window.HTMLElement.prototype.scrollIntoView = vi.fn();
+    for (const mock of [
+      failDrillMock,
+      clearDrillMock,
+      abandonDrillMock,
+      startDrillMock,
+      uploadSessionMovesMock,
+      getNextOpponentMoveMock,
+      evaluatePositionMock,
+      mockAnalyzeMove,
+      lookupOpeningByFenMock,
+    ]) {
+      mock.mockReset();
+    }
+    getOpeningRootsMock.mockResolvedValue({ families: [] });
+    lookupOpeningByFenMock.mockResolvedValue(null);
+    uploadSessionMovesMock.mockResolvedValue({ moves_inserted: 0 });
+    abandonDrillMock.mockResolvedValue({ drill_state: "abandoned" });
+    failDrillMock.mockResolvedValue({
+      drill_state: "failed",
+      terminal_reason: "accuracy",
+      opening_score_changes: null,
+    });
+    clearDrillMock.mockResolvedValue({
+      session_id: "drill-finish",
+      drill_cleared_at: "2026-12-27T00:00:00Z",
+    });
+    gameAnalysisStore.getState().clearAll();
+    mockCoordinator.waitForDrillGrade.mockReset();
+    mockCoordinator.waitForDrillGrade.mockResolvedValue(pass);
+    let reply = 0;
+    getNextOpponentMoveMock.mockImplementation(async () => ({
+      mode: "engine",
+      move: REPLIES[reply++],
+      target_blunder_id: null,
+      decision_source: "backend_engine",
+    }));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    mockCoordinator.waitForDrillGrade.mockReset();
+    mockCoordinator.waitForDrillGrade.mockImplementation(defaultWaitForDrillGrade);
+    vi.restoreAllMocks();
+  });
+
+  const startAtTarget = (overrides: Record<string, unknown> = {}) => {
+    useGameStore.setState({
+      sessionId: "drill-finish",
+      isGameActive: true,
+      isRated: false,
+      playerColor: "black",
+      boardOrientation: "black",
+      engineElo: 1500,
+      liveFen: E4_FEN,
+      moveHistory: [{ san: "e4", uci: "e2e4", fen: E4_FEN }],
+      drillOpeningKey: E4_FEN,
+      drillOpeningName: "King's Pawn Game",
+      drillState: "root_reached",
+      drillStrictness: "standard",
+      drillStrictnessCp: 25,
+      drillRootReachedPly: 1,
+      drillRecord: { bestRun: 2, previouslyCleared: false },
+      ...overrides,
+    });
+    render(<ChessGame />);
+  };
+
+  const drop = async ([sourceSquare, targetSquare]: [string, string]) => {
+    await act(async () => {
+      capturedPieceDrop?.({ sourceSquare, targetSquare });
+    });
+  };
+  const play = async (from: number, to: number) => {
+    for (let index = from; index < to; index += 1) {
+      await drop(MOVES[index]);
+      await waitFor(() =>
+        expect(useGameStore.getState().moveHistory).toHaveLength(2 * index + 3),
+      );
+    }
+  };
+  const missNext = async () => {
+    mockCoordinator.waitForDrillGrade.mockResolvedValueOnce({
+      grade: "fail",
+      bestMove: "d7d6",
+      source: "position",
+      lossCp: 61,
+    });
+    await drop(MOVES[3]);
+    await waitFor(() =>
+      expect(useGameStore.getState().drillState).toBe("failed"),
+    );
+  };
+  const clearCard = () => document.querySelector(".end-game-fanfare--drill-clear");
+
+  it("clears on the third accepted move without interrupting play", async () => {
+    startAtTarget();
+    expect(screen.getByText("0 of 3 good moves")).toBeInTheDocument();
+    await play(0, 2);
+    expect(screen.getByText("2 of 3 good moves")).toBeInTheDocument();
+    expect(clearDrillMock).not.toHaveBeenCalled();
+
+    await play(2, 3);
+    expect(clearDrillMock).toHaveBeenCalledExactlyOnceWith("drill-finish", {
+      cleared_ply: 6,
+      reply: { parent_fen: STARTING_FEN, uci: "e2e4" },
+    });
+    expect(useGameStore.getState().drillState).toBe("root_reached");
+    expect(
+      await screen.findByText("Cleared · 3 good moves · best 2"),
+    ).toBeInTheDocument();
+
+    // The first clear gets a card, and the board stays playable underneath it.
+    await waitFor(() => expect(clearCard()).not.toBeNull());
+    expect(clearCard()!.querySelector("button")).toBeNull();
+    await play(3, 4);
+    expect(
+      screen.getByText("Cleared · 4 good moves · best 2"),
+    ).toBeInTheDocument();
+    expect(clearDrillMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears quietly when the target was cleared before", async () => {
+    startAtTarget({ drillRecord: { bestRun: 3, previouslyCleared: true } });
+    await play(0, 3);
+    await screen.findByText("Cleared · 3 good moves · best 3");
+    expect(clearCard()).toBeNull();
+  });
+
+  it("offers no clear when the target's ply is unknown", async () => {
+    startAtTarget({ drillRootReachedPly: null });
+    await play(0, 3);
+    expect(clearDrillMock).not.toHaveBeenCalled();
+    expect(screen.queryByText(/good moves/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the clear after a miss and makes Again the main action", async () => {
+    startAtTarget();
+    await play(0, 3);
+    await missNext();
+    expect(failDrillMock).toHaveBeenCalledWith("drill-finish", "accuracy", 0, {
+      acceptedPly: 6,
+      missLossCp: 61,
+    });
+    const panel = screen.getByRole("region", { name: /drill stopped/i });
+    expect(within(panel).getByText("Line cleared")).toBeInTheDocument();
+    expect(
+      within(panel).getByText(/exceeded this drill's centipawn limit/),
+    ).toBeInTheDocument();
+    expect(useGameStore.getState().drillClearStatus).toBe("saved");
+  });
+
+  it("never presents an unsaved clear as saved, and retries it before the drill ends", async () => {
+    startAtTarget();
+    clearDrillMock.mockReset();
+    clearDrillMock.mockRejectedValue(new TypeError("network down"));
+    await play(0, 3);
+    expect(await screen.findByText(/could not be saved/)).toBeInTheDocument();
+    expect(screen.queryByText(/cleared/i)).not.toBeInTheDocument();
+    expect(clearCard()).toBeNull();
+
+    await missNext();
+    // One retry, and the drill still ended.
+    expect(clearDrillMock).toHaveBeenCalledTimes(2);
+    expect(clearDrillMock.mock.invocationCallOrder[1]).toBeLessThan(
+      failDrillMock.mock.invocationCallOrder[0],
+    );
+    const panel = screen.getByRole("region", { name: /drill stopped/i });
+    expect(within(panel).queryByText("Line cleared")).not.toBeInTheDocument();
+  });
+
+  it("retries the line while the score is still updating", async () => {
+    startAtTarget();
+    await play(0, 3);
+    await missNext();
+    // The stop leaves reconciliation pending, so Again waits.
+    fireEvent.click(
+      screen.getByRole("button", { name: /updating score before/i }),
+    );
+    expect(startDrillMock).not.toHaveBeenCalled();
+
+    startDrillMock.mockReturnValueOnce(new Promise(() => undefined));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Retry this line" }));
+    });
+    await waitFor(() => expect(startDrillMock).toHaveBeenCalledTimes(1));
+    expect(startDrillMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        retry_of_session_id: "drill-finish",
+        opening_key: E4_FEN,
+        player_color: "black",
+        engine_elo: 1500,
+        strictness_cp: 25,
+      }),
+    );
+  });
+
+  it("offers no Retry against a server that cannot replay a line", async () => {
+    startAtTarget({ drillRecord: null });
+    await play(0, 3);
+    expect(
+      await screen.findByText("Cleared · 3 good moves"),
+    ).toBeInTheDocument();
+    await missNext();
+    expect(
+      screen.queryByRole("button", { name: "Retry this line" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("accepts no move once the player is leaving a cleared drill", async () => {
+    startAtTarget();
+    await play(0, 3);
+    let finishUpload!: () => void;
+    uploadSessionMovesMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishUpload = () => resolve({ moves_inserted: 0 });
+      }),
+    );
+    startDrillMock.mockReturnValueOnce(new Promise(() => undefined));
+    const strip = await screen.findByRole("region", { name: "Drill progress" });
+    await act(async () => {
+      fireEvent.click(within(strip).getByRole("button", { name: "Again" }));
+    });
+    await waitFor(() => expect(uploadSessionMovesMock).toHaveBeenCalled());
+    await drop(MOVES[3]);
+    expect(useGameStore.getState().moveHistory).toHaveLength(7);
+
+    await act(async () => finishUpload());
+    await waitFor(() =>
+      expect(abandonDrillMock).toHaveBeenCalledWith("drill-finish", 0, 6),
+    );
+  });
+
+  it("does not open the setup screen for Again while a resign is finishing", async () => {
+    startAtTarget();
+    await play(0, 3);
+    const strip = await screen.findByRole("region", { name: "Drill progress" });
+    act(() => useGameStore.setState({ isLeavingDrill: true }));
+    const again = within(strip).getByRole("button", { name: "Again" });
+    expect(again).toBeDisabled();
+    fireEvent.click(again);
+    expect(startDrillMock).not.toHaveBeenCalled();
+    act(() => useGameStore.setState({ isLeavingDrill: false }));
+    expect(again).toBeEnabled();
+  });
+
+  it.each([true, false])("counts perfect moves in games only (drill: %s)", async (isDrill) => {
+    startAtTarget(
+      isDrill ? {} : { drillOpeningKey: null, drillState: null, isRated: true },
+    );
+    act(() => {
+      useGameStore.setState({
+        moveHistory: [
+          { san: "e4", uci: "e2e4", fen: E4_FEN },
+          { san: "e5", uci: "e7e5", fen: E4_FEN },
+        ],
+      });
+      gameAnalysisStore.getState().resolveAnalysis(1, {
+        id: "best",
+        move: "e7e5",
+        bestMove: "e7e5",
+        bestEval: 0,
+        playedEval: 0,
+        currentPositionEval: 0,
+        playedEvalMate: null,
+        currentPositionEvalMate: null,
+        moveIndex: 1,
+        delta: 0,
+        classification: "best",
+        blunder: false,
+        recordable: false,
+      });
+    });
+    const badge = () => screen.queryByLabelText(/^perfect streak/i);
+    if (isDrill) {
+      await act(async () => {});
+      expect(badge()).not.toBeInTheDocument();
+    } else {
+      await waitFor(() => expect(badge()).toBeInTheDocument());
+    }
+  });
 });

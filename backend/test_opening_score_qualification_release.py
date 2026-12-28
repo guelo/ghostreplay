@@ -4421,6 +4421,11 @@ def _seed_closure(engine):
             [{"blunder_id": 11}],
         )
         conn.execute(
+            insert(tables["drill_variation_clears"]),
+            [{"session_id": ids["drill"], "user_id": 7, "player_color": "white",
+              "position_fen": "f", "cleared_ply": 6, "cleared_at": now}],
+        )
+        conn.execute(
             insert(tables["session_moves"]),
             [
                 # The cross-session case: a DRILL session's move pointing at a
@@ -4456,6 +4461,7 @@ def test_hiding_and_revealing_restores_every_row(sqlite_engine):
     ids = _seed_closure(sqlite_engine)
     before = _counts(sqlite_engine)
     assert before["blunder_opportunity_summaries"] == 1
+    assert before["drill_variation_clears"] == 1
 
     capture.hide_sessions(sqlite_engine, list(ids.values()))
     hidden = _counts(sqlite_engine)

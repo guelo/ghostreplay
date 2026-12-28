@@ -114,6 +114,63 @@
     color: var(--text-tertiary);
 }
 
+/* The opening name gives way first; the pips never shrink. Both rows keep their height
+   from the start of the drill, so progress never moves what is below them. */
+
+.chess-status--drill {
+    min-width: 0;
+}
+
+.chess-status--drill-stopped {
+    display: none;
+}
+
+.chess-status__drill-name {
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.chess-status__drill-progress {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    height: 1.25rem;
+    margin-top: 0.2rem;
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+
+.drill-pips {
+    display: inline-flex;
+    flex: none;
+    gap: 4px;
+}
+
+.drill-pips__pip {
+    width: 10px;
+    height: 10px;
+    box-sizing: border-box;
+    border: 2px solid var(--text-tertiary);
+    border-radius: 50%;
+}
+
+.drill-pips__pip--filled {
+    border-color: var(--success);
+    background: var(--success);
+}
+
+.drill-pips__count {
+    display: none;
+}
+
+.drill-pips__text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .chess-meta {
     margin: 0;
     color: var(--text-tertiary);
@@ -1037,6 +1094,42 @@
     background: var(--bg-secondary);
 }
 
+.drill-stop-banner--cleared {
+    border-color: var(--border-color);
+    border-left-color: var(--success);
+    background: var(--bg-secondary);
+}
+
+/* Cleared, and still playing. */
+
+.drill-clear-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem 0.5rem;
+    padding: 0.4rem 0.6rem;
+    border: 1px solid var(--border-color);
+    border-left: 4px solid var(--text-tertiary);
+    border-radius: 0.5rem;
+    background: var(--bg-secondary);
+}
+
+.drill-clear-strip--saved {
+    border-left-color: var(--success);
+}
+
+.drill-clear-strip--failed {
+    border-left-color: var(--status-other);
+}
+
+.drill-clear-strip__text {
+    margin: 0;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
 .drill-stop-banner__header {
     display: flex;
     align-items: center;
@@ -1918,6 +2011,38 @@
 
     .game-page .chess-status {
         display: none;
+    }
+
+    /* The one status line that stays, reduced to its pips. It takes the streak slot,
+       which drills leave empty, so the panel keeps its height and the board its place. */
+    .game-page .chess-status--drill {
+        display: block;
+        order: 4;
+        flex: 0 0 2.65rem;
+    }
+
+    .game-page .chess-status__drill-name {
+        display: none;
+    }
+
+    .game-page .chess-status__drill-progress {
+        justify-content: center;
+        margin-top: 0;
+    }
+
+    .game-page .drill-pips__count {
+        display: inline;
+        font-size: 0.95rem;
+        font-weight: 700;
+        color: var(--success);
+    }
+
+    /* Out of sight, still read out. */
+    .game-page .drill-pips__text {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        clip-path: inset(50%);
     }
 
     .game-page .panel-header {
@@ -2876,6 +3001,23 @@
 
 .end-game-fanfare--drill-stop .end-game-fanfare__headline {
     color: var(--status-other);
+}
+
+/* First clear. The drill is still live, so the card must not take a click or a drag
+   meant for the board. */
+
+.end-game-fanfare--drill-clear {
+    pointer-events: none;
+    cursor: default;
+}
+
+.end-game-fanfare--drill-clear .end-game-fanfare__inner {
+    cursor: default;
+    border-top-color: var(--success);
+}
+
+.end-game-fanfare--drill-clear .end-game-fanfare__headline {
+    color: var(--success);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -44,7 +44,8 @@ const defaultReasonFor = (type: GameResult["type"]): GameEndReason => {
 
 // Card tone for the over-the-board fanfare. "drill-stop" joins the three
 // genuine-game outcomes so a stopped drill can reuse the same card (g-kfc6w).
-export type FanfareTone = "win" | "loss" | "draw" | "drill-stop";
+// "drill-clear" appears during live play, so unlike the others it never takes clicks.
+export type FanfareTone = "win" | "loss" | "draw" | "drill-stop" | "drill-clear";
 
 export type EndGameAnnouncement = {
   // Drives the `end-game-fanfare--${outcome}` variant class.
@@ -102,6 +103,31 @@ const DRILL_STOP_COPY = {
   },
 } as const;
 
+/** Shown the first time a player ever clears a target. Later clears stay quiet. */
+export const DRILL_CLEAR_ANNOUNCEMENT: EndGameAnnouncement = {
+  outcome: "drill-clear",
+  headline: "Line cleared",
+  reason: "Play on or go again",
+};
+
+export type DrillClearStatus = "none" | "saving" | "saved" | "failed";
+
+/** What the client may claim about a finish. Only a saved one is simply "cleared". */
+export const drillClearText = (
+  status: Exclude<DrillClearStatus, "none">,
+): string =>
+  status === "saved"
+    ? "Line cleared"
+    : status === "saving"
+      ? "Saving your clear…"
+      : "Three good moves, but the clear could not be saved";
+
+/** "5 good moves · best 3". The best is left out when there is none to compare. */
+export const drillRunText = (run: number, bestRun: number | null): string => {
+  const moves = `${run} good move${run === 1 ? "" : "s"}`;
+  return bestRun ? `${moves} · best ${bestRun}` : moves;
+};
+
 /** Neutral banner headline for a drill that stopped without failing. */
 const DRILL_STOP_NEUTRAL_HEADLINE = "Drill stopped.";
 
@@ -134,11 +160,24 @@ export const deriveDrillStopAnnouncement = (
 
 /**
  * Persistent stop-panel banner copy. Always returns something — the panel is
- * the durable record of the stop.
+ * the durable record of the stop. A miss after a clear leads with the clear and
+ * still names the miss.
  */
 export const deriveDrillStopBanner = (
   reason: DrillTerminalReason,
-): { variant: "fail" | "neutral"; headline: string; detail: string | null } => {
+  isCleared = false,
+): {
+  variant: "fail" | "neutral" | "cleared";
+  headline: string;
+  detail: string | null;
+} => {
+  if (isCleared && reason === "accuracy") {
+    return {
+      variant: "cleared",
+      headline: drillClearText("saved"),
+      detail: DRILL_STOP_COPY.accuracy.detail,
+    };
+  }
   if (reason !== "accuracy" && reason !== "off_route") {
     return {
       variant: "neutral",

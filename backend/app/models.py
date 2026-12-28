@@ -531,6 +531,24 @@ class GameSession(Base):
             name="ck_game_sessions_root_ply_requires_drill",
         ),
         CheckConstraint(
+            "drill_cleared_at is null or "
+            "(session_mode = 'drill' and drill_root_reached_ply is not null)",
+            name="ck_game_sessions_drill_cleared_requires_root",
+        ),
+        CheckConstraint(
+            "drill_accepted_ply is null or session_mode = 'drill'",
+            name="ck_game_sessions_accepted_ply_requires_drill",
+        ),
+        CheckConstraint(
+            "drill_miss_loss_cp is null or "
+            "(session_mode = 'drill' and drill_miss_loss_cp >= 0)",
+            name="ck_game_sessions_drill_miss_loss_cp",
+        ),
+        CheckConstraint(
+            "drill_replay_line is null or session_mode = 'drill'",
+            name="ck_game_sessions_replay_line_requires_drill",
+        ),
+        CheckConstraint(
             "player_accuracy is null or (player_accuracy >= 0 and player_accuracy <= 100)",
             name="ck_game_sessions_player_accuracy",
         ),
@@ -657,6 +675,20 @@ class GameSession(Base):
     # NOT the same as rated_start_ply (the CONVERSION boundary) and NOT SessionMove.
     # segment — a drill can reach root, play on, and convert much later.
     drill_root_reached_ply: Mapped[int | None] = mapped_column(Integer)
+    # The finish (g-drill-line-clear): when the player's third accepted move after the
+    # target was saved. Write-once, and a milestone rather than an outcome: drill_state,
+    # status and evidence eligibility never depend on it, and a later miss keeps it.
+    drill_cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The last player ply graded pass on the line as it stood when the drill ended.
+    # NULL when unknown (older drills, a closed tab, or a line that was not saved).
+    drill_accepted_ply: Mapped[int | None] = mapped_column(Integer)
+    # The loss the drill grader measured on the move that failed the drill, for retry
+    # feedback and scheduling only. NULL when the grade needed no loss (exact-best) or
+    # none was available. Never a substitute for session_moves.eval_delta.
+    drill_miss_loss_cp: Mapped[int | None] = mapped_column(Integer)
+    # "Retry this line": the earlier drill's moves up to its last opponent reply, in the
+    # drill_line encoding. Copied so it survives pruning of that drill's decisions.
+    drill_replay_line: Mapped[str | None] = mapped_column(Text)
     # Idempotency bookkeeping for the first-blunder recording decision. Plain
     # (non-FK) columns: recorded_blunder_id mirrors Blunder.id so retries can
     # echo back the recorded id; blunder_idempotency_key is the decision key.
@@ -742,6 +774,47 @@ class GameSession(Base):
     terminal_line_reconciled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
     )
+
+
+class DrillVariationClear(Base):
+    """Permanent record that one drill cleared one book variation.
+
+    A variation is the position after an opponent book reply. A takeback deletes
+    session_moves rows, so a clear cannot be derived from them later; this row is the
+    record. Strictness is read from the session. ``cleared_at`` is NULL only for rows
+    reconstructed from history whose time is unknown, and must never be filled from the
+    session end, last activity or the backfill time.
+    """
+
+    __tablename__ = "drill_variation_clears"
+    __table_args__ = (
+        CheckConstraint(
+            "player_color in ('white','black')",
+            name="ck_drill_variation_clears_player_color",
+        ),
+        CheckConstraint("cleared_ply > 0", name="ck_drill_variation_clears_cleared_ply"),
+        UniqueConstraint(
+            "session_id", "position_fen", name="uq_drill_variation_clears_session_position"
+        ),
+        Index(
+            "idx_drill_variation_clears_user_position",
+            "user_id",
+            "player_color",
+            "position_fen",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BIGINT_SQLITE, primary_key=True, autoincrement=True)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("game_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[int] = mapped_column(BIGINT_SQLITE, nullable=False)
+    player_color: Mapped[str] = mapped_column(String(5), nullable=False)
+    position_fen: Mapped[str] = mapped_column(Text, nullable=False)
+    cleared_ply: Mapped[int] = mapped_column(Integer, nullable=False)
+    cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Move(Base):

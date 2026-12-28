@@ -207,6 +207,7 @@ REQUIRED_PG_GATE_TESTS = frozenset({
     "test_opening_score_reader_pg.py::test_pg_the_tree_read_takes_no_advisory_locks_and_waits_on_none",
     "test_opening_score_reader_pg.py::test_pg_the_session_start_proof_never_scans_global_shared_evidence",
     "test_drill_route_mode_migration.py::test_pg_route_mode_migration_constraints",
+    "test_drill_line_clear_migration.py::test_pg_line_clear_migration_constraints",
     # Compact decision targeting: migration, counter parity and snapshot/upsert races.
     "test_opponent_decision_retention_migration.py::test_pg_backfill_command_refuses_initialized_deadlines",
     "test_opponent_decision_record.py::test_pg_conflicting_decisions_publish_only_winning_fact",

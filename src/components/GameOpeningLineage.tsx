@@ -53,6 +53,10 @@ interface GameOpeningLineageProps {
   /** Stable session/reveal identity. Numeric reconciliation updates keep this
    *  value and therefore never replay the first-value reveal. */
   revealIdentity?: string;
+  /** Leave out the score-change badge and its reveal, but still resolve each card's
+   *  score from `scoreChanges`. Drills set this: playing on past a prepared line can
+   *  lower a row, which would read as a penalty for good moves. */
+  hideScoreChangeBadges?: boolean;
 }
 
 /**
@@ -160,6 +164,7 @@ function GameOpeningLineage({
   pendingScoreIndices,
   activeMoveIndex,
   revealIdentity = "static",
+  hideScoreChangeBadges = false,
 }: GameOpeningLineageProps) {
   const reasonId = useId();
   const drillingAvailable = onStartDrill !== undefined;
@@ -190,13 +195,13 @@ function GameOpeningLineage({
   >({});
   const activeScoreChangeKeys = useMemo(
     () =>
-      lineage.flatMap((item, index) => {
+      hideScoreChangeBadges ? [] : lineage.flatMap((item, index) => {
         const badge = badgeFor(changeByKey.get(item.opening_key));
         return badge
           ? [scoreChangeKey(revealIdentity, `${item.opening_key}:${index}`)]
           : [];
       }),
-    [lineage, changeByKey, revealIdentity],
+    [lineage, changeByKey, revealIdentity, hideScoreChangeBadges],
   );
 
   useEffect(() => {
@@ -282,7 +287,8 @@ function GameOpeningLineage({
             opening: item.opening_key,
           })}`;
           const change = changeByKey.get(item.opening_key);
-          const badge = badgeFor(change);
+          const resolvedBadge = badgeFor(change);
+          const badge = hideScoreChangeBadges ? null : resolvedBadge;
           const changeKey = badge
             ? scoreChangeKey(revealIdentity, cardKey)
             : null;
@@ -297,8 +303,8 @@ function GameOpeningLineage({
           // unrenderable deltas retain the most reliable wire value, then fall
           // back to the lineage score.
           const cardScore =
-            badge?.after ??
-            (change?.is_new && !badge
+            resolvedBadge?.after ??
+            (change?.is_new && !resolvedBadge
               ? null
               : change?.after ?? change?.before ?? item.score);
           // A settled delta display wins over the pending spinner: once `change`

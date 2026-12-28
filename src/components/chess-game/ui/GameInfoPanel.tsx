@@ -4,6 +4,7 @@ import SoundToggleButton from "./SoundToggleButton";
 import type { RatingScores } from "../../../utils/api";
 import { deriveOpponentAvatarMood, type GameResult } from "../domain/status";
 import type { OpponentPresentation } from "../domain/opponentPresentation";
+import DrillProgress, { type DrillProgressProps } from "./DrillProgress";
 import OpponentAvatar from "./OpponentAvatar";
 import MaterialDisplay from "../../MaterialDisplay";
 
@@ -18,6 +19,7 @@ type GameInfoPanelProps = {
   isGameActive: boolean;
   isActiveDrill?: boolean;
   drillOpeningName?: string | null;
+  drillProgress?: DrillProgressProps | null;
   playerColorChoice: BoardOrientation | "random";
   playerColor: BoardOrientation;
   playerRating: number;
@@ -36,10 +38,11 @@ type GameInfoPanelProps = {
    *  the old single-line "Opening: …". Owned by ChessGame; null/undefined when
    *  there is nothing to show (e.g. before the first boundary, or inactive). */
   openingLineageSlot?: ReactNode;
+  /** Null in drills, which count good moves instead of perfect ones. */
   perfectStreak: {
     current: number;
     personalBest: number;
-  };
+  } | null;
   /** Mobile-portrait only: opponent-capture material relocated into the panel.
    *  Hidden by default CSS; shown inside the 659px block. */
   materialFen?: string;
@@ -127,6 +130,7 @@ const GameInfoPanel = ({
   isGameActive,
   isActiveDrill = false,
   drillOpeningName,
+  drillProgress = null,
   playerColorChoice: _playerColorChoice,
   playerColor: _playerColor,
   playerRating,
@@ -158,12 +162,31 @@ const GameInfoPanel = ({
     <div className="chess-panel" aria-live="polite">
       <div className="panel-header">
         {isActiveDrill ? (
-          <p className="chess-status chess-status--drill">
-            <span className="chess-status__drill-label">Drilling:</span>{" "}
-            {drillOpeningName ?? "Opening"}
-          </p>
+          <div className="chess-status chess-status--drill">
+            <p
+              className="chess-status__drill-name"
+              title={drillOpeningName ?? undefined}
+            >
+              <span className="chess-status__drill-label">Drilling:</span>{" "}
+              {drillOpeningName ?? "Opening"}
+            </p>
+            {/* Its space is held from the start, so reaching the target or
+                clearing the line never moves the panel. */}
+            <div className="chess-status__drill-progress">
+              {drillProgress && <DrillProgress {...drillProgress} />}
+            </div>
+          </div>
         ) : (
           <p className="chess-status">{statusText}</p>
+        )}
+        {/* Phones keep the slot after a stop, or the board would jump up as the row
+            closes. Elsewhere the stop panel has the run and this stays hidden. */}
+        {isStoppedDrill && (
+          <div className="chess-status chess-status--drill chess-status--drill-stopped">
+            <div className="chess-status__drill-progress">
+              {drillProgress && <DrillProgress {...drillProgress} />}
+            </div>
+          </div>
         )}
         {showSoundToggle && (
           <span className="panel-settings">
@@ -308,11 +331,13 @@ const GameInfoPanel = ({
             )}
           </div>
         )}
-        <PerfectStreakBadge
-          current={perfectStreak.current}
-          personalBest={perfectStreak.personalBest}
-          isGameActive={isGameActive}
-        />
+        {perfectStreak && (
+          <PerfectStreakBadge
+            current={perfectStreak.current}
+            personalBest={perfectStreak.personalBest}
+            isGameActive={isGameActive}
+          />
+        )}
       </div>
       {openingLineageSlot}
       {materialFen && materialPerspective && (

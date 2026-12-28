@@ -65,7 +65,7 @@ not debounced.
 
 | Property | Meaning |
 |---|---|
-| `surface` | `drill_stop` or `post_game` |
+| `surface` | `drill_stop`, `drill_cleared` (Again while a cleared drill is still being played) or `post_game` |
 | `trigger` | Trigger from the active poll, or `unknown` during the narrow terminal-finalization race |
 | `wait_elapsed_ms` | Elapsed poll time at activation, or `null` in that same race |
 | `input_method` | `pointer`, `keyboard`, or `programmatic` |
@@ -74,6 +74,10 @@ not debounced.
 The existing `drill_again_clicked` event describes successful activation. It
 now also carries `surface` and `opening_delta_state_at_click` (`fresh`,
 `unavailable`, or `not_applicable`).
+
+**Retry this line** does not wait and never emits these events. It has its own
+`drill_retry_line_clicked`, whose `cleared` property says whether the drill being
+retried had cleared its line.
 
 None of the completion or blocked-attempt properties contains a session/user
 identifier, opening key/name, score, delta, error message, or other

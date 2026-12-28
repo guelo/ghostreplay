@@ -13,6 +13,7 @@ import {
   isRecordableFailure,
   isWithinRecordingMoveCap,
   classifyMove,
+  evalLoss,
   gradeDrillMove,
   canResolveReusableAnalysis,
   reconcileTrustedBest,
@@ -155,6 +156,11 @@ export type DrillGrade = {
   grade: MoveGrade
   bestMove: string | null
   source: 'position' | 'worker'
+  /**
+   * Normalized centipawn loss from the source that graded the move, or null when that
+   * source had none. An exact-best (0cp) grade needs no loss and never waits for one.
+   */
+  lossCp: number | null
 }
 
 /**
@@ -1298,6 +1304,7 @@ export class GameAnalysisCoordinator {
           grade: gradeDrillMove(null, 0, playedMoveUci === truth.best_move_uci),
           bestMove: truth.best_move_uci,
           source: 'position',
+          lossCp: evalLoss(truth.positionEvalLossCp),
         }
       }
       return this.workerDrillFallback(moveIndex, playedMoveUci, strictnessCp)
@@ -1312,6 +1319,7 @@ export class GameAnalysisCoordinator {
         ),
         bestMove: truth.best_move_uci,
         source: 'position',
+        lossCp: evalLoss(truth.positionEvalLossCp),
       }
     }
     return this.workerDrillFallback(moveIndex, playedMoveUci, strictnessCp)
@@ -1327,6 +1335,7 @@ export class GameAnalysisCoordinator {
       grade: gradeDrillMove(analysis.delta, strictnessCp, analysis.bestMove === playedMoveUci),
       bestMove: analysis.bestMove,
       source: 'worker',
+      lossCp: evalLoss(analysis.delta),
     }
   }
 
@@ -2942,6 +2951,42 @@ export class GameAnalysisCoordinator {
     this.uploadState.dirtyIndices.clear()
     this.cancelUploadState(this.uploadState)
     if (transitionWasAvailable) this.emitLineSyncChange()
+  }
+
+  /**
+   * Undo stopSessionUploads for a session that turned out not to have ended.
+   *
+   * A fresh state object takes over, so callbacks of the uploads that were aborted
+   * still see a stopped one. Every resolved row is sent again unless an incremental
+   * upload is known to have saved it, because the final upload may have failed; that
+   * also replaces its late repairs. A permanent move-line conflict stays stopped.
+   */
+  resumeSessionUploads(sessionId: string): void {
+    const stopped = this.uploadState
+    if (
+      !stopped ||
+      stopped.uploadsEnabled ||
+      stopped.sessionId !== sessionId ||
+      stopped.sessionId !== this.activeSessionId ||
+      stopped.generation !== this.sessionGeneration ||
+      (stopped.lineSyncPaused && this.lineTransition === null)
+    ) {
+      return
+    }
+    this.cancelAllLateEvalRepairs()
+    const dirtyIndices = new Set<number>()
+    for (const index of this.store.getState().analysisMap.keys()) {
+      if (!stopped.uploadedIndices.has(index)) dirtyIndices.add(index)
+    }
+    this.uploadState = {
+      ...stopped,
+      uploadedIndices: new Set(stopped.uploadedIndices),
+      dirtyIndices,
+      retryCount: 0,
+      uploadsEnabled: true,
+    }
+    this.startIncrementalUploadTimer()
+    this.emitLineSyncChange()
   }
 
   // --- Teardown ---

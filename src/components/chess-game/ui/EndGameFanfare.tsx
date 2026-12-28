@@ -5,6 +5,8 @@ import type { EndGameAnnouncement } from "../domain/status";
 // with the actual animation timeline. Total lifecycle ≈ HOLD + SHRINK.
 export const END_GAME_FANFARE_HOLD_MS = 2400;
 export const END_GAME_FANFARE_SHRINK_MS = 450;
+// The clear card interrupts live play, so it leaves sooner.
+export const DRILL_CLEAR_FANFARE_HOLD_MS = 1200;
 
 export type EndGameFanfareTrigger = {
   id: number;
@@ -27,7 +29,8 @@ type Phase = "hidden" | "show" | "shrink";
 
 /**
  * Brief, dramatic card shown centered over the board when a game genuinely ends
- * (g-8079) or a drill stops on a bad/off-route move (g-kfc6w). Models
+ * (g-8079), a drill stops on a bad/off-route move (g-kfc6w), or a player clears a
+ * drill target for the first time. Models
  * SrsFailSpotlight's phase machine — scale-in → hold → shrink-out,
  * click-to-skip — but as a plain board-area overlay (no portal / no clip-path
  * measurement). The caller decides what the card says; see
@@ -36,6 +39,10 @@ type Phase = "hidden" | "show" | "shrink";
 const EndGameFanfare = ({ trigger, onDone }: EndGameFanfareProps) => {
   const [phase, setPhase] = useState<Phase>("hidden");
   const triggerId = trigger?.id ?? null;
+  const isDrillClear = trigger?.announcement.outcome === "drill-clear";
+  const holdMs = isDrillClear
+    ? DRILL_CLEAR_FANFARE_HOLD_MS
+    : END_GAME_FANFARE_HOLD_MS;
   const onDoneRef = useRef(onDone);
   useEffect(() => {
     onDoneRef.current = onDone;
@@ -59,10 +66,10 @@ const EndGameFanfare = ({ trigger, onDone }: EndGameFanfareProps) => {
       // (e.g. BoardStage's default no-op onDone, which never clears the trigger)
       // would see the overlay flash back and onDone fire a second time.
       () => setPhase((p) => (p === "show" ? "shrink" : p)),
-      END_GAME_FANFARE_HOLD_MS,
+      holdMs,
     );
     return () => window.clearTimeout(holdTimer);
-  }, [triggerId]);
+  }, [triggerId, holdMs]);
 
   // Once shrinking, unmount after the shrink animation and notify the parent.
   useEffect(() => {
@@ -84,6 +91,27 @@ const EndGameFanfare = ({ trigger, onDone }: EndGameFanfareProps) => {
   const { outcome, headline, reason } = trigger.announcement;
   const shrinking = phase === "shrink";
   const skip = () => setPhase("shrink");
+  const innerClass = `end-game-fanfare__inner${shrinking ? " end-game-fanfare__inner--shrink" : ""}`;
+  const copy = (
+    <>
+      <span className="end-game-fanfare__headline">{headline}</span>
+      <span className="end-game-fanfare__reason">{reason}</span>
+    </>
+  );
+
+  // The drill is still being played: no button to focus and nothing to click. The
+  // stylesheet takes the whole card out of hit-testing so moves go to the board.
+  if (isDrillClear) {
+    return (
+      <div
+        className={`end-game-fanfare end-game-fanfare--drill-clear${shrinking ? " end-game-fanfare--shrink" : ""}`}
+        role="status"
+        aria-live="polite"
+      >
+        <div className={innerClass}>{copy}</div>
+      </div>
+    );
+  }
 
   return (
     // The outer div is the live region (announces the result once on appear) and
@@ -99,11 +127,10 @@ const EndGameFanfare = ({ trigger, onDone }: EndGameFanfareProps) => {
     >
       <button
         type="button"
-        className={`end-game-fanfare__inner${shrinking ? " end-game-fanfare__inner--shrink" : ""}`}
+        className={innerClass}
         onClick={skip}
       >
-        <span className="end-game-fanfare__headline">{headline}</span>
-        <span className="end-game-fanfare__reason">{reason}</span>
+        {copy}
       </button>
     </div>
   );

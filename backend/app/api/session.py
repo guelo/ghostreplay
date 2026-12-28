@@ -208,10 +208,11 @@ class SessionMovesRequest(BaseModel):
     # the mid-game incremental uploader and the revert upload never send it. Its
     # PRESENCE is how the server identifies a final_full upload and gates the
     # durable receipt write — recompute_opportunity can't (the revert path also
-    # sends true). Pydantic allowlists the four terminal actions; anything else is
+    # sends true). Pydantic allowlists the terminal actions; anything else is
     # rejected 422 before the endpoint runs.
     terminal_action: (
-        Literal["game_end", "resign", "drill_natural_end", "accuracy_fail"] | None
+        Literal["game_end", "resign", "drill_natural_end", "accuracy_fail", "drill_leave"]
+        | None
     ) = None
     # Sent ONLY by the post-finalization sparse evaluation repair. The endpoint
     # requires a committed final_full receipt before applying it, so a client

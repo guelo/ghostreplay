@@ -239,7 +239,8 @@ export const useChessGameController = ({
       // Gameplay barrier. Until the applied root-reaching move is confirmed the
       // drill is not root-reached, so no further move may be played onto it. One
       // guard covers drag and click alike — both funnel through here.
-      if (isDrillRootConfirmPending() || useGameStore.getState().drillOpponentExpired) {
+      const { drillOpponentExpired, isLeavingDrill } = useGameStore.getState();
+      if (isDrillRootConfirmPending() || drillOpponentExpired || isLeavingDrill) {
         return { applied: false };
       }
 

@@ -409,6 +409,7 @@ describe('GameAnalysisCoordinator', () => {
       uploadInFlight: boolean
       inFlightIndices: Set<number> | null
       abortController: AbortController | null
+      uploadsEnabled: boolean
       lineSyncPaused: boolean
       lineRevision: number
       commitRevision: number
@@ -455,6 +456,49 @@ describe('GameAnalysisCoordinator', () => {
 
       expect(coordinator.canTransitionMoveLine('session-line')).toBe(false)
       expect(listener).toHaveBeenCalledOnce()
+    })
+
+    it('saves moves and allows a takeback again once stopped uploads resume', async () => {
+      coordinator.startSession('session-line', 5)
+      const history = makeLegalMoveHistory(['e4', 'e5', 'Nf3'])
+      useGameStore.setState({ moveHistory: history })
+      resolve(0, history[0].uci)
+      resolve(1, history[1].uci)
+      uploadState().uploadedIndices.add(0)
+      const stopped = uploadState()
+      coordinator.stopSessionUploads()
+      const listener = vi.fn()
+      coordinator.addLineSyncDiagnosticListener(listener)
+      uploadSessionMovesMock.mockResolvedValue({ moves_inserted: 1, line_revision: 5 })
+
+      coordinator.resumeSessionUploads('session-line')
+
+      expect(coordinator.canTransitionMoveLine('session-line')).toBe(true)
+      expect(listener).toHaveBeenCalledOnce()
+      // Callbacks of the aborted uploads hold the old state, which stays stopped.
+      expect(stopped.uploadsEnabled).toBe(false)
+      expect(uploadState()).not.toBe(stopped)
+
+      // Only the row that is not known to be saved goes out again.
+      await coordinator.flushPendingUploads()
+      expect(uploadSessionMovesMock).toHaveBeenCalledTimes(1)
+      const [sessionId, moves, options] = uploadSessionMovesMock.mock.calls[0]
+      expect(sessionId).toBe('session-line')
+      expect(moves).toEqual([
+        expect.objectContaining({ move_number: 1, color: 'black' }),
+      ])
+      expect(options).toMatchObject({ uploadKind: 'incremental', lineRevision: 5 })
+    })
+
+    it('does not resume another session or one stopped by a move-line conflict', () => {
+      coordinator.startSession('session-line', 5)
+      coordinator.stopSessionUploads()
+      coordinator.resumeSessionUploads('someone-else')
+      expect(coordinator.canTransitionMoveLine('session-line')).toBe(false)
+
+      uploadState().lineSyncPaused = true
+      coordinator.resumeSessionUploads('session-line')
+      expect(uploadState().uploadsEnabled).toBe(false)
     })
 
     it('aborts the old epoch, restores an analyzed in-flight survivor, then uploads it on the acknowledged revision', async () => {
@@ -1631,7 +1675,7 @@ describe('GameAnalysisCoordinator', () => {
       await vi.advanceTimersByTimeAsync(0)
 
       await expect(grade).resolves.toEqual({
-        grade: 'pass', bestMove: 'c2c4', source: 'position',
+        grade: 'pass', bestMove: 'c2c4', source: 'position', lossCp: null,
       })
       // Pure side channel: no published result, no resolved outcome, worker not
       // cancelled, uploads never dirtied (analysisMap stays empty).
@@ -1657,7 +1701,7 @@ describe('GameAnalysisCoordinator', () => {
       await vi.advanceTimersByTimeAsync(0)
 
       await expect(grade).resolves.toEqual({
-        grade: 'fail', bestMove: 'c2c4', source: 'position',
+        grade: 'fail', bestMove: 'c2c4', source: 'position', lossCp: null,
       })
     })
 
@@ -1672,7 +1716,7 @@ describe('GameAnalysisCoordinator', () => {
       await vi.advanceTimersByTimeAsync(0)
 
       await expect(grade).resolves.toEqual({
-        grade: 'pass', bestMove: 'g1f3', source: 'worker',
+        grade: 'pass', bestMove: 'g1f3', source: 'worker', lossCp: 0,
       })
     })
 
@@ -1696,7 +1740,7 @@ describe('GameAnalysisCoordinator', () => {
 
       // loss 30 > strictness 20 -> fail, from the position channel, no worker msg.
       await expect(grade).resolves.toEqual({
-        grade: 'fail', bestMove: 'd2d4', source: 'position',
+        grade: 'fail', bestMove: 'd2d4', source: 'position', lossCp: 30,
       })
       expect(coordinator.store.getState().analysisMap.size).toBe(0)
     })
@@ -1719,7 +1763,7 @@ describe('GameAnalysisCoordinator', () => {
 
       // Worker delta 10 <= strictness 20 -> pass, from the worker channel.
       await expect(grade).resolves.toEqual({
-        grade: 'pass', bestMove: 'e2e4', source: 'worker',
+        grade: 'pass', bestMove: 'e2e4', source: 'worker', lossCp: 10,
       })
     })
 
@@ -1743,7 +1787,7 @@ describe('GameAnalysisCoordinator', () => {
       expect(coordinator.store.getState().analysisMap.get(0)?.delta).toBe(200)
 
       const grade = await coordinator.waitForDrillGrade(0, 'e2e4', 20)
-      expect(grade).toEqual({ grade: 'fail', bestMove: 'd2d4', source: 'position' })
+      expect(grade).toEqual({ grade: 'fail', bestMove: 'd2d4', source: 'position', lossCp: 30 })
     })
 
     it('fast settlement worker source: grades from analysisMap when truth settled null', async () => {
@@ -1758,7 +1802,7 @@ describe('GameAnalysisCoordinator', () => {
       // Called AFTER settlement; truth record is null -> worker fallback reads the
       // settled analysisMap result, never rejecting "not pending".
       const grade = await coordinator.waitForDrillGrade(0, 'e2e4', 20)
-      expect(grade).toEqual({ grade: 'fail', bestMove: 'd2d4', source: 'worker' })
+      expect(grade).toEqual({ grade: 'fail', bestMove: 'd2d4', source: 'worker', lossCp: 80 })
     })
 
     it('full-trust hit publishes the snapshot delta while drill grades from the backend loss', async () => {
@@ -1784,7 +1828,7 @@ describe('GameAnalysisCoordinator', () => {
       expect(published?.classification).toBe('blunder')
       expect(published?.bestMove).toBe('d2d4')      // honest position best, never `?? move`
       await expect(grade).resolves.toEqual({
-        grade: 'fail', bestMove: 'd2d4', source: 'position', // graded from 30, not 200
+        grade: 'fail', bestMove: 'd2d4', source: 'position', lossCp: 30, // graded from 30, not 200
       })
     })
 
@@ -3501,7 +3545,7 @@ describe('GameAnalysisCoordinator', () => {
       vi.advanceTimersByTime(200)
       await vi.advanceTimersByTimeAsync(0)
       await expect(grade).resolves.toEqual({
-        grade: 'pass', bestMove: 'c2c4', source: 'position',
+        grade: 'pass', bestMove: 'c2c4', source: 'position', lossCp: null,
       })
     })
 

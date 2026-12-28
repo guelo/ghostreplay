@@ -237,6 +237,20 @@ describe('drill terminal line fence', () => {
     })
   })
 
+  it('sends the last accepted ply with every terminal request that has one', async () => {
+    mockResponse({ session_id: 'sess-1' })
+    await failDrill('sess-1', 'accuracy', 2, { acceptedPly: 9, missLossCp: 0 })
+    mockResponse({ session_id: 'sess-1' })
+    await naturalEndDrill('sess-1', 'draw', '1. e4 e5', 2, 11)
+    mockResponse({ session_id: 'sess-1' })
+    await abandonDrill('sess-1', 2, 13)
+
+    const bodies = fetchMock.mock.calls.map(([, options]) => JSON.parse(options.body))
+    expect(bodies[0]).toMatchObject({ accepted_ply: 9, drill_miss_loss_cp: 0 })
+    expect(bodies[1]).toMatchObject({ accepted_ply: 11 })
+    expect(bodies[2]).toMatchObject({ accepted_ply: 13 })
+  })
+
   it('marks drill evidence for discard when the revision is unknown', async () => {
     mockResponse({ session_id: 'sess-1' })
 

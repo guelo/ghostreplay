@@ -75,6 +75,7 @@ HELD_TABLES = (
     ("game_sessions", ()),
     ("rating_history", (("game_session_id", "game_sessions", "id", False),)),
     ("opening_session_replay_cache", (("session_id", "game_sessions", "id", False),)),
+    ("drill_variation_clears", (("session_id", "game_sessions", "id", False),)),
     ("blunders", (("source_session_id", "game_sessions", "id", True),)),
     (
         "session_moves",

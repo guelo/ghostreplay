@@ -164,6 +164,18 @@ def build_line_route_map(line_ucis: list[str]) -> DrillRouteMap:
     )
 
 
+def replay_line_move(line: list[str] | None, fen: str) -> DrillRouteMove | None:
+    """The move a saved line played from ``fen``, or None when it never stood there."""
+    if not line:
+        return None
+    try:
+        forward_moves = build_line_route_map(line).forward_moves or {}
+        moves = forward_moves.get(normalize_fen(fen), [])
+    except ValueError:
+        return None
+    return moves[0] if moves else None
+
+
 def validate_drill_line(line: list[str] | None, target_fen: str) -> DrillRouteMap:
     """Validate a saved preference or strict line before using its position keys."""
     if not line:
@@ -293,6 +305,38 @@ def opponent_route_move(
     return next((move for move in moves if move.uci == preferred), moves[0] if moves else None)
 
 
+def reference_opening_reply(
+    routing: RoutingView,
+    fen: str,
+    uci: str,
+) -> DrillStructuralMove | None:
+    """``uci`` as a book reply that keeps the game in the opening, else None.
+
+    The one definition of the reference tier: a legal reference-book edge from ``fen``
+    whose recorded child is what the move really produces and is not yet a middlegame
+    position. Steering offers these replies and drill clears are recorded against them,
+    so the two cannot disagree about which variations exist. Never raises: an illegal,
+    malformed or unknown reply is simply not one.
+    """
+    try:
+        normalized_fen = normalize_fen(fen)
+        node = routing.get_node(normalized_fen)
+        if node is None or uci not in node.children:
+            return None
+        resulting_fen = _resulting_fen(normalized_fen, uci)
+        if resulting_fen != normalize_fen(node.children[uci]):
+            return None
+        if is_middlegame_position(resulting_fen):
+            return None
+        return DrillStructuralMove(
+            uci=uci,
+            san=_san_for_uci(normalized_fen, uci),
+            resulting_fen=resulting_fen,
+        )
+    except (IndexError, ValueError):
+        return None
+
+
 def post_root_structural_moves(
     routing: RoutingView,
     fen: str,
@@ -313,6 +357,11 @@ def post_root_structural_moves(
     reference_moves: list[DrillStructuralMove] = []
     overlay_moves: list[DrillStructuralMove] = []
     for uci, child_fen in sorted(routing.routing_children(normalized_fen).items()):
+        if uci in node.children:
+            reference_move = reference_opening_reply(routing, normalized_fen, uci)
+            if reference_move is not None:
+                reference_moves.append(reference_move)
+            continue
         try:
             resulting_fen = _resulting_fen(normalized_fen, uci)
             if resulting_fen != normalize_fen(child_fen):
@@ -323,10 +372,7 @@ def post_root_structural_moves(
                 san=san,
                 resulting_fen=resulting_fen,
             )
-            if uci in node.children:
-                if not is_middlegame_position(resulting_fen):
-                    reference_moves.append(move)
-            elif coverage_structural_edge_is_eligible(
+            if coverage_structural_edge_is_eligible(
                 normalized_fen,
                 resulting_fen,
                 is_middlegame=is_middlegame_position,

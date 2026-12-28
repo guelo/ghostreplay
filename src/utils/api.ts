@@ -75,6 +75,7 @@ const NUMERIC_SEGMENT = /^\d+$/
  * mislabeled `/api/drills/{session_id}`.
  */
 const API_ROUTE_TEMPLATES: ReadonlyArray<readonly [RegExp, string]> = [
+  [new RegExp(`^/api/drills/${UUID_SOURCE}/clear$`, 'i'), '/api/drills/{session_id}/clear'],
   [new RegExp(`^/api/drills/${UUID_SOURCE}/fail$`, 'i'), '/api/drills/{session_id}/fail'],
   [new RegExp(`^/api/drills/${UUID_SOURCE}/route-check$`, 'i'), '/api/drills/{session_id}/route-check'],
   [new RegExp(`^/api/drills/${UUID_SOURCE}/natural-end$`, 'i'), '/api/drills/{session_id}/natural-end'],
@@ -172,17 +173,20 @@ export const classifyBodyReadError = (
 }
 
 /**
- * The four end-of-session terminal actions that trigger a `final_full` upload.
+ * The end-of-session terminal actions that trigger a `final_full` upload.
  * Carried on the CLIENT `api_request_client` event (available even when no
  * receipt exists), so it — not the server-only `session_mode` — classifies the
  * drill-vs-game path for the unmatched (noncommit) cohort:
- * `drill_natural_end`/`accuracy_fail` ⇒ drill, `game_end`/`resign` ⇒ normal game.
+ * `drill_natural_end`/`accuracy_fail`/`drill_leave` ⇒ drill, `game_end`/`resign` ⇒
+ * normal game. `drill_leave` is the player walking away from a drill that reached its
+ * target, which is how a cleared drill normally finishes.
  */
 export type TerminalAction =
   | 'game_end'
   | 'resign'
   | 'drill_natural_end'
   | 'accuracy_fail'
+  | 'drill_leave'
 
 /** Which `/moves` path emitted an upload (g-upload-observe). */
 export type UploadKind =
@@ -592,6 +596,20 @@ export interface DrillStartRequest {
   // Saved route from the standard start; required for prefer_line.
   line?: string[]
   route_mode?: DrillRouteMode
+  /** "Retry this line": replay the opponent moves of this earlier drill. */
+  retry_of_session_id?: string
+}
+
+export interface DrillClearRequest {
+  /** The player ply that was just graded pass. */
+  cleared_ply: number
+  /** The opponent move that started the three accepted moves. */
+  reply?: { parent_fen: string; uci: string }
+}
+
+export interface DrillClearResponse {
+  session_id: string
+  drill_cleared_at: string
 }
 
 export interface DrillSessionContract {
@@ -616,6 +634,11 @@ export interface DrillSessionContract {
   move_line_revision: number
   terminal_reason?: 'off_route' | 'accuracy' | 'natural_end' | null
   opening_score_changes?: OpeningScoreDeltaItem[] | null
+  /** From /start only. Longest earlier run at the same or a tighter limit. Older
+   *  servers omit it, and then neither the best nor Retry can be offered. */
+  best_run?: number | null
+  /** From /start only. Whether any earlier drill cleared this target. */
+  previously_cleared?: boolean
 }
 
 export type DrillRouteStatus = 'on_route' | 'root_reached' | 'failed'
@@ -1006,6 +1029,10 @@ export const getDrill = async (sessionId: string): Promise<DrillSessionContract>
   )
 }
 
+/** The last accepted ply travels with every terminal drill request that has one. */
+const acceptedPlyField = (acceptedPly: number | null | undefined) =>
+  acceptedPly == null ? {} : { accepted_ply: acceptedPly }
+
 /**
  * Mark a post-root drill as failed after an accuracy mistake.
  */
@@ -1013,6 +1040,7 @@ export const failDrill = async (
   sessionId: string,
   terminalReason: 'accuracy' = 'accuracy',
   lineRevision?: number | null,
+  outcome?: { acceptedPly: number | null; missLossCp: number | null },
 ): Promise<DrillSessionContract> => {
   return requestJson<DrillSessionContract>(
     `${API_BASE_URL}/api/drills/${sessionId}/fail`,
@@ -1027,9 +1055,31 @@ export const failDrill = async (
               line_revision: lineRevision,
               discard_move_evidence: lineRevision === null,
             }),
+        ...acceptedPlyField(outcome?.acceptedPly),
+        ...(outcome?.missLossCp == null
+          ? {}
+          : { drill_miss_loss_cp: outcome.missLossCp }),
       }),
     },
     { fallbackMessage: 'Failed to record drill failure' },
+  )
+}
+
+/**
+ * Save a clear. The drill goes on: this changes neither its state nor its outcome.
+ */
+export const clearDrill = async (
+  sessionId: string,
+  request: DrillClearRequest,
+): Promise<DrillClearResponse> => {
+  return requestJson<DrillClearResponse>(
+    `${API_BASE_URL}/api/drills/${sessionId}/clear`,
+    {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(request),
+    },
+    { fallbackMessage: 'Failed to save the clear' },
   )
 }
 
@@ -1066,6 +1116,7 @@ export const naturalEndDrill = async (
   result: 'checkmate_win' | 'checkmate_loss' | 'draw',
   pgn: string,
   lineRevision?: number | null,
+  acceptedPly?: number | null,
 ): Promise<DrillSessionContract> => {
   return requestJson<DrillSessionContract>(
     `${API_BASE_URL}/api/drills/${sessionId}/natural-end`,
@@ -1081,6 +1132,7 @@ export const naturalEndDrill = async (
               line_revision: lineRevision,
               discard_move_evidence: lineRevision === null,
             }),
+        ...acceptedPlyField(acceptedPly),
       }),
     },
     { fallbackMessage: 'Failed to end drill' },
@@ -1093,6 +1145,7 @@ export const naturalEndDrill = async (
 export const abandonDrill = async (
   sessionId: string,
   lineRevision?: number | null,
+  acceptedPly?: number | null,
 ): Promise<DrillSessionContract> => {
   return requestJson<DrillSessionContract>(
     `${API_BASE_URL}/api/drills/${sessionId}/abandon`,
@@ -1105,6 +1158,7 @@ export const abandonDrill = async (
             body: JSON.stringify({
               line_revision: lineRevision,
               discard_move_evidence: lineRevision === null,
+              ...acceptedPlyField(acceptedPly),
             }),
           }),
     },

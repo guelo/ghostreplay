@@ -286,7 +286,7 @@ def test_abandon_drill_emits_once_and_is_idempotent(client, auth_headers, captur
     did, _event, props = _one(captured, "drill_abandoned")
     assert did == "55"
     # NULL terminal_reason == quit mid-drill, the genuine abandon (g-drill-failed-overwrite).
-    assert props == {"terminal_reason": None}
+    assert props == {"terminal_reason": None, "cleared": False}
 
 
 def test_abandon_after_failure_emits_both_events_once(client, auth_headers, captured, db_session):
@@ -307,7 +307,10 @@ def test_abandon_after_failure_emits_both_events_once(client, auth_headers, capt
     failed_props = _one(captured, "drill_failed")[2]
     assert failed_props["reason"] == "accuracy"
     _assert_terminal_baseline_properties(failed_props, "drill_accuracy_fail")
-    assert _one(captured, "drill_abandoned")[2] == {"terminal_reason": "accuracy"}
+    assert _one(captured, "drill_abandoned")[2] == {
+        "terminal_reason": "accuracy",
+        "cleared": False,
+    }
 
 
 def _start_kp_drill(client, auth_headers, *, user_id: int) -> str:
@@ -380,7 +383,7 @@ def test_route_check_off_route_emits_drill_failed(client, auth_headers, captured
     assert r.json()["status"] == "failed"
     did, _event, props = _one(captured, "drill_failed")
     assert did == "77"
-    assert props == {"reason": "off_route"}
+    assert props == {"reason": "off_route", "cleared": False}
 
 
 def test_natural_end_emits_drill_natural_end(client, auth_headers, captured):

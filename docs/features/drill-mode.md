@@ -117,6 +117,64 @@ pipeline. Structural guidance uses the existing Ghost response mode, so the boar
 transposition back into structural topology can therefore produce the existing “The haunting
 resumes” presentation.
 
+A retried drill replaces that choice after the target: see
+[Clearing a line](#clearing-a-line).
+
+## Clearing a line
+
+An **accepted move** is a player move after the target that passes the drill's strictness.
+The third one **clears the line**. A clear is a saved milestone, not an ending: the drill
+state, session status and evidence eligibility do not change, nothing is recomputed, and
+play goes on until the player misses, the game ends or they start another drill. A later
+miss or takeback does not undo it. A game that ends before three accepted moves is not a
+clear.
+
+The browser sends the clear without waiting for it, so the opponent replies as usual.
+Ending the drill gives an unsaved clear a bounded wait and one retry, but never depends on
+it. The grade is client-asserted, as it is for an accuracy failure. The server checks that
+the ply is a player turn no earlier than the third after the confirmed boundary: root+5
+when the player moves first at the target, root+6 when the opponent does. A drill whose
+boundary ply is unknown shows no pips and cannot be cleared.
+
+Four facts are stored:
+
+- `drill_cleared_at`, written once, when the line was cleared.
+- One permanent `drill_variation_clears` row for the book reply that started the three
+  moves. It survives a takeback that deletes the moves themselves. A reply that is missing,
+  illegal or outside the book saves the clear without a row. `cleared_at` is null when the
+  time is unknown; no other time may stand in for it.
+- `drill_accepted_ply`, the last accepted ply when the drill ended. Without it a final good
+  move that the opponent never answered would not count.
+- `drill_miss_loss_cp`, the loss reported by whatever graded the missed move. It is null
+  when that source had none, as an exact-best miss may. It is a drill outcome only and never
+  affects scores, published analysis or reviews.
+
+An impossible accepted ply or loss is stored as null. It never stops a drill from ending.
+
+The **run** is the number of accepted moves in one drill. When a drill starts, the server
+returns the **best run** from earlier drills with the same color and target at the same or
+a tighter limit, and separately whether the target was ever cleared at any limit. Older
+drills without a saved ply count the player moves that the opponent answered. Three pips
+fill during the drill and then give way to the run and the best. Only the first clear of a
+target gets a card over the board; it takes no clicks, because the drill is still live.
+
+**Retry this line** starts a drill that replays the opponent's moves from the one just
+played, at the same strength, limit and route. The server copies that line to the new
+session, so later pruning cannot change it. A retry that stops partway through its line
+passes the whole line on to the next retry. Replayed moves carry no Ghost target: an
+immediate repeat is not a spaced review. Leaving the saved line with another accepted move
+returns the opponent to normal selection, and routing before the target is unchanged. Retry
+leads after a miss before the clear, **Again** after one. Neither off-route stops nor
+servers that predate this feature offer Retry.
+
+Leaving is the normal way to finish a cleared drill, so a drill that reached its target
+uploads its complete line before it is abandoned. Its stored outcome is still *abandoned*;
+the `cleared` property on the outcome events tells a finished drill from a quit.
+
+Drills show no perfect-move streak and no opening-score change badges. Playing on past a
+prepared line can lower a score even when every move was good. Cards still show the
+updated score, and rated games are unchanged.
+
 ## Strictness and terminal outcomes
 
 Before the root, leaving the accepted route fails the drill. After the root, strictness
@@ -159,11 +217,14 @@ capacity eviction fails open rather than stranding the end screen; a pre-root
 off-route failure starts no reconciliation and remains immediately repeatable.
 Settings, analysis, ordinary new-game actions, and other departures are not gated.
 
+The gate applies to Again and its natural-end equivalent. Retry this line bypasses it,
+because it is about the moves just missed rather than the score.
+
 The accepted repeat gate uses the full reconciliation lifetime.
 The exact attempt, timeout, failure, accessibility, and telemetry mechanics live in
 [opening-score drill-repeat wait telemetry](../opening-delta-drill-wait.md) and the
-browser implementation. Score changes appear only for the current session, in
-the opening cards and post-game banner. Results arriving after a successful
+browser implementation. Updated scores appear only for the current session, in
+the opening cards. Results arriving after a successful
 replacement are suppressed; there is no previous-drill notification. Old terminal
 polls still finish or are evicted and report their actual completion outcome.
 
@@ -182,6 +243,10 @@ and best-effort cleanup of the returned session, without making it playable. No 
 rebuild, artifact regeneration, score recomputation, or production repair is required.
 The model edit changes scorer source provenance, not the scoring formula.
 
+The `20261227_01` migration for clearing a line is additive and also goes out with the
+backend first. Against an older server the browser shows the pips and the run, hides the
+best and Retry, and says that the clear was not saved.
+
 ## Authorities
 
 - Lifecycle and route validation:
@@ -189,6 +254,9 @@ The model edit changes scorer source provenance, not the scoring formula.
   [backend/app/api/game.py](../../backend/app/api/game.py).
 - Route selection and steering:
   [backend/app/drill_steering.py](../../backend/app/drill_steering.py).
+- Clears, runs and the retried line:
+  [backend/app/drill_progress.py](../../backend/app/drill_progress.py) and
+  [src/services/drillClear.ts](../../src/services/drillClear.ts).
 - Evidence boundary and opportunity accounting:
   [backend/app/evidence_boundary.py](../../backend/app/evidence_boundary.py).
 - Visible-session policy:

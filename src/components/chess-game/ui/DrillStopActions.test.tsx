@@ -176,6 +176,22 @@ describe("DrillStopActions", () => {
     expect(moveLines(container)).toEqual(["You played a3"]);
   });
 
+  it("still names the miss beside the moves when the line was already cleared", () => {
+    const { container } = render(
+      <DrillStopActions
+        {...baseProps}
+        clearStatus="saved"
+        correction={correction}
+      />,
+    );
+
+    expect(screen.getByText("Line cleared")).toBeInTheDocument();
+    expect(
+      screen.getByText("That move exceeded this drill's centipawn limit"),
+    ).toBeInTheDocument();
+    expect(moveLines(container)).toEqual(["You played a3", "Better move Nf3"]);
+  });
+
   it("keeps the region accessible name the e2e locator depends on", () => {
     render(<DrillStopActions {...baseProps} />);
     expect(
@@ -183,5 +199,33 @@ describe("DrillStopActions", () => {
         name: "Drill stopped — choose next action",
       }),
     ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["none", "Retry this line"],
+    ["saved", "Again"],
+    ["failed", "Again"],
+  ] as const)("with a clear that is %s, leads with %s", (clearStatus, primary) => {
+    const onRetryLine = vi.fn();
+    render(
+      <DrillStopActions
+        {...baseProps}
+        clearStatus={clearStatus}
+        onRetryLine={onRetryLine}
+      />,
+    );
+    const names = screen
+      .getAllByRole("button")
+      .filter((button) => button.classList.contains("primary"))
+      .map((button) => button.textContent);
+    expect(names).toEqual([primary]);
+    fireEvent.click(screen.getByRole("button", { name: "Retry this line" }));
+    expect(onRetryLine).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no Retry without a line to replay", () => {
+    render(<DrillStopActions {...baseProps} terminalReason="off_route" />);
+    expect(screen.queryByRole("button", { name: "Retry this line" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Again" })).toHaveClass("primary");
   });
 });

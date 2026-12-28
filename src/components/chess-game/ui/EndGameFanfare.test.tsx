@@ -2,12 +2,14 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, act } from "../../../test/utils";
 import { fireEvent } from "@testing-library/react";
 import EndGameFanfare, {
+  DRILL_CLEAR_FANFARE_HOLD_MS,
   END_GAME_FANFARE_HOLD_MS,
   END_GAME_FANFARE_SHRINK_MS,
   type EndGameFanfareTrigger,
 } from "./EndGameFanfare";
 import type { GameResult } from "../domain/status";
 import {
+  DRILL_CLEAR_ANNOUNCEMENT,
   deriveDrillStopAnnouncement,
   deriveEndGameAnnouncement,
 } from "../domain/status";
@@ -315,5 +317,25 @@ describe("EndGameFanfare", () => {
       vi.advanceTimersByTime(END_GAME_FANFARE_SHRINK_MS + 20);
     });
     expect(onDone).toHaveBeenCalledWith(3);
+  });
+
+  it("shows the clear card with nothing to click and lets it go early", () => {
+    const onDone = vi.fn();
+    const { container } = render(
+      <EndGameFanfare
+        trigger={{ id: 7, announcement: DRILL_CLEAR_ANNOUNCEMENT }}
+        onDone={onDone}
+      />,
+    );
+    const card = container.querySelector(".end-game-fanfare--drill-clear")!;
+    expect(card.querySelector("button")).toBeNull();
+    expect(card).toHaveAttribute("role", "status");
+    act(() => {
+      vi.advanceTimersByTime(DRILL_CLEAR_FANFARE_HOLD_MS);
+    });
+    act(() => {
+      vi.advanceTimersByTime(END_GAME_FANFARE_SHRINK_MS);
+    });
+    expect(onDone).toHaveBeenCalledExactlyOnceWith(7);
   });
 });

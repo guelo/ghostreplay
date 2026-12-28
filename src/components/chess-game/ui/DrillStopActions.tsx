@@ -1,13 +1,16 @@
 import { memo } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import type {
+  DrillClearStatus,
   DrillStopCorrection,
   DrillTerminalReason,
 } from "../domain/status";
 import {
   deriveDrillCorrectionLines,
   deriveDrillStopBanner,
+  drillClearText,
 } from "../domain/status";
+import DrillAgainButton from "./DrillAgainButton";
 import SettingsGearIcon from "./SettingsGearIcon";
 import WarningTriangleIcon from "./WarningTriangleIcon";
 
@@ -15,6 +18,12 @@ type DrillStopActionsProps = {
   terminalReason: DrillTerminalReason;
   /** The moves behind the board's correction arrows; null when there are none. */
   correction?: DrillStopCorrection | null;
+  /** This drill's finish, which a later miss does not undo. */
+  clearStatus?: DrillClearStatus;
+  /** The run against the previous best. Null when the target was never reached. */
+  runText?: string | null;
+  /** Replay the same opponent moves. Omit where there is no line to replay. */
+  onRetryLine?: () => void;
   onAnotherDrill: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   /** Open the setup overlay to change drill settings (gear button). */
   onAnotherDrillSettings: () => void;
@@ -39,6 +48,9 @@ type DrillStopActionsProps = {
 const DrillStopActions = ({
   terminalReason,
   correction = null,
+  clearStatus = "none",
+  runText = null,
+  onRetryLine,
   onAnotherDrill,
   onAnotherDrillSettings,
   onAnalyze,
@@ -54,11 +66,27 @@ const DrillStopActions = ({
   // (g-pas3x). No live region here — ChessGame's status element announces a
   // correction and the fanfare announces a stop on a final position, so another
   // one would read the stop twice.
-  const { variant, headline, detail } = deriveDrillStopBanner(terminalReason);
+  const { variant, headline, detail } = deriveDrillStopBanner(
+    terminalReason,
+    clearStatus === "saved",
+  );
   const lines = correction ? deriveDrillCorrectionLines(correction) : null;
   // A fail headline already names the stop, so the moves replace the longer
-  // explanation instead of adding to it.
+  // explanation instead of adding to it. After a clear the headline is the clear,
+  // so the explanation stays.
   const showDetail = detail !== null && !(lines && variant === "fail");
+  // A miss before the clear leaves something to fix; after it, the line is done.
+  const isRetryPrimary = onRetryLine !== undefined && clearStatus === "none";
+  const retryButton = onRetryLine && (
+    <button
+      className={`chess-button${isRetryPrimary ? " primary" : ""}`}
+      type="button"
+      onClick={onRetryLine}
+      disabled={isPreparing || disabled}
+    >
+      Retry this line
+    </button>
+  );
 
   return (
     <div
@@ -71,6 +99,7 @@ const DrillStopActions = ({
           {variant === "fail" && <WarningTriangleIcon />}
           <span className="drill-stop-banner__headline">{headline}</span>
         </div>
+        {runText && <p className="drill-stop-banner__detail">{runText}</p>}
         {showDetail && <p className="drill-stop-banner__detail">{detail}</p>}
         {lines && (
           <p className="drill-stop-banner__move drill-stop-banner__move--played">
@@ -82,6 +111,9 @@ const DrillStopActions = ({
             {lines.suggestion.label} <strong>{lines.suggestion.moves}</strong>
           </p>
         )}
+        {clearStatus === "failed" && (
+          <p className="drill-stop-banner__detail">{drillClearText("failed")}</p>
+        )}
       </div>
       {errorMessage && (
         <p role="alert" className="drill-stop-error">
@@ -89,22 +121,14 @@ const DrillStopActions = ({
         </p>
       )}
       <div className="chess-post-game-actions">
+        {isRetryPrimary && retryButton}
         <span className="drill-again-group">
-          <button
-            className={`chess-button primary${drillAgainPending ? " drill-again-waiting" : ""}`}
-            type="button"
+          <DrillAgainButton
             onClick={onAnotherDrill}
+            pending={drillAgainPending}
+            primary={!isRetryPrimary}
             disabled={isPreparing || disabled}
-            aria-disabled={drillAgainPending || undefined}
-            aria-busy={drillAgainPending || undefined}
-            aria-label={
-              drillAgainPending
-                ? "Updating score before another drill"
-                : undefined
-            }
-          >
-            {drillAgainPending ? "Updating score…" : "Again"}
-          </button>
+          />
           <button
             className="drill-settings-gear"
             type="button"
@@ -116,6 +140,7 @@ const DrillStopActions = ({
             <SettingsGearIcon />
           </button>
         </span>
+        {!isRetryPrimary && retryButton}
         {showAnalyze && analyzeEnabled && (
           <button
             className="chess-button"

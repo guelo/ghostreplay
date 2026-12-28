@@ -23,6 +23,7 @@ from app.db import get_db
 from app.drill_steering import (
     post_root_structural_moves,
     replay_history_fen,
+    replay_line_move,
     route_map_for_target,
     opponent_route_move,
 )
@@ -1372,11 +1373,12 @@ def get_next_opponent_move(
 
     Flow:
     1. Validate session ownership and FEN input
-    2. For a registered root-reached drill, identify the preferred score-relevant
+    2. For a retried root-reached drill, replay the retried drill's own reply
+    3. For a registered root-reached drill, identify the preferred score-relevant
        opening tier at the live position
-    3. Attempt ghost-path traversal, constrained to that tier when it exists
-    4. Return a compatible Ghost, otherwise a stable structural drill move
-    5. Outside structural drill topology, fall back to backend engine inference
+    4. Attempt ghost-path traversal, constrained to that tier when it exists
+    5. Return a compatible Ghost, otherwise a stable structural drill move
+    6. Outside structural drill topology, fall back to backend engine inference
     """
     request_started = time.perf_counter()
     ghost_search_ms = 0.0
@@ -1470,6 +1472,7 @@ def get_next_opponent_move(
     drill_opening_key = session.drill_opening_key
     drill_line = session.drill_line
     drill_route_mode = session.drill_route_mode
+    drill_replay_line = session.drill_replay_line
     if (
         session.session_mode == DRILL_SESSION_MODE
         and session.drill_state != VISIBLE_DRILL_STATE
@@ -1630,6 +1633,34 @@ def get_next_opponent_move(
                 ply_before=len(request.moves),
                 response=route_response,
                 resulting_fen=move.resulting_fen,
+            )
+            return _serve(served, was_replayed)
+
+    # "Retry this line": after the target, answer from the retried drill's own moves.
+    # Before Ghost search on purpose. An immediate repeat is not a spaced review, so a
+    # replayed move never carries a target. A position the saved line does not contain
+    # (the player chose another accepted move, or the line ran out) falls through to
+    # normal selection, and a transposition back into it resumes the replay.
+    if should_steer_post_root and drill_replay_line:
+        replayed_move = replay_line_move(decode_uci_line(drill_replay_line), request.fen)
+        if replayed_move is not None:
+            served, was_replayed = _record_decision(
+                db,
+                session_id=request.session_id,
+                request_fingerprint=request_fingerprint,
+                request_fen_hash=fen_hash(request.fen),
+                uci_history=_encode_uci_history(request.moves),
+                ply_before=len(request.moves),
+                response=NextOpponentMoveResponse(
+                    mode=OpponentMoveMode.GHOST,
+                    move=MoveDetails(uci=replayed_move.uci, san=replayed_move.san),
+                    target_blunder_id=None,
+                    target_blunder_srs=None,
+                    target_fen=None,
+                    decision_source=DecisionSource.GHOST_PATH,
+                    drill_route=None,
+                ),
+                resulting_fen=replayed_move.resulting_fen,
             )
             return _serve(served, was_replayed)
 
