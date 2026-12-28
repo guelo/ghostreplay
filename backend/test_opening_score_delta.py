@@ -10,6 +10,7 @@ import json
 import threading
 import uuid
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 
@@ -81,6 +82,7 @@ from app.opening_score_delta import (
 from app.opening_score_delta_lane import (
     DeltaLaneEnqueueOutcome,
     OpeningScoreDeltaLane,
+    enqueue_scoped_delta,
 )
 from app.opening_transposition_artifact import EMPTY_DENSIFIED_EDGES
 
@@ -144,6 +146,24 @@ def _stub_scheduler():
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------
+
+
+@contextmanager
+def _as_process_lane(lane: OpeningScoreDeltaLane):
+    """Install ``lane`` as the process lane and yield a spy on its ``enqueue``.
+
+    Replacing the singleton keeps the reader's "already scheduled" probe and its
+    enqueue looking at the same queue, as in production. The real enqueue facade is
+    restored too, because conftest stubs it for every test.
+    """
+    with (
+        patch("app.opening_score_delta_lane._lane", lane),
+        patch(
+            "app.opening_score_delta_lane.enqueue_scoped_delta", enqueue_scoped_delta
+        ),
+        patch.object(lane, "enqueue", wraps=lane.enqueue) as enqueue,
+    ):
+        yield enqueue
 
 
 def _baseline_envelope(
@@ -1455,6 +1475,110 @@ def test_boundary_recovery_reenqueue_is_token_throttled(db_session):
         assert enqueue.call_count == 2
 
 
+def test_boundary_counter_drift_recovers_through_the_lane_inside_the_cooldown(
+    db_session,
+):
+    """A write landing mid-run must not cost the boundary its recovery cooldown.
+
+    That cooldown starts at the original enqueue, so after a ``counter_drift`` every
+    poll is refused a rerun for the rest of it (g-delta-lane-requeue). The counter
+    really moves here, through the real publisher and lane.
+    """
+    graph = _ruy_graph()
+    roots = _ruy_roots()
+    session = _make_session(
+        db_session,
+        baseline=_baseline_json({}),
+        status="active",
+    )
+    _insert_scoped_evidence(db_session, session.id)
+    session = db_session.get(GameSession, session.id, populate_existing=True)
+    session.opening_phase_protocol_version = 1
+    session.opening_middle_candidate_ply = 7
+    session.opening_middle_ready_at = datetime.now(timezone.utc)
+    session.opening_middle_ply = 7
+    db_session.commit()
+
+    lane_now = [1000.0]
+    lane = OpeningScoreDeltaLane(
+        session_factory=TestingSessionLocal,
+        clock=lambda: lane_now[0],
+        auto_start=False,
+    )
+    snapshots = 0
+
+    def write_during_first_run(db, *args, **kwargs):
+        nonlocal snapshots
+        snapshots += 1
+        snapshot = shared_scope_snapshot(db, *args, **kwargs)
+        if snapshots == 1:
+            bump_evidence_seq(db, 123, "white")
+            db.commit()
+        return snapshot
+
+    with (
+        _patched_delta_registry(graph, roots),
+        patch(
+            "app.opening_score_delta.divide",
+            return_value=Division(middle=7, end=None, plies=8),
+        ),
+        patch(
+            "app.opening_score_delta.shared_scope_snapshot",
+            side_effect=write_during_first_run,
+        ),
+        _as_process_lane(lane) as enqueue,
+    ):
+        token = enqueue_opening_boundary_delta(db_session, session)
+        assert token is not None
+        lane.run_due()
+        assert read_opening_score_delta(
+            db_session, session, reconciliation_token=token
+        ) == ([], False)
+
+        lane_now[0] += 0.25
+        lane.run_due()
+        items, is_fresh = read_opening_score_delta(
+            db_session, session, reconciliation_token=token
+        )
+
+    assert is_fresh is True
+    assert items
+    # The lane did this alone: the poll never got a second enqueue.
+    assert enqueue.call_count == 1
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_scope_identity_drift_reports_whether_the_inputs_moved(db_session, moved):
+    """Only movement makes a rerun worthwhile; settled disagreement would repeat."""
+    session = _make_session(db_session, baseline=_baseline_json({}))
+    _insert_scoped_evidence(db_session, session.id)
+    reports: list[dict[str, object]] = []
+
+    def mismatched(db, *args, **kwargs):
+        snapshot = shared_scope_snapshot(db, *args, **kwargs)
+        if moved:
+            bump_evidence_seq(db, 123, "white")
+            db.commit()
+        return replace(
+            snapshot, move_row_ids=(*snapshot.move_row_ids, 999_999)
+        )
+
+    with (
+        _patched_delta_registry(_ruy_graph(), _ruy_roots()),
+        patch(
+            "app.opening_score_delta.shared_scope_snapshot",
+            side_effect=mismatched,
+        ),
+    ):
+        request = reserve_scoped_delta_generation(session.id)
+        assert publish_scoped_opening_score_deltas(
+            db_session, 123, "white", (request,), on_complete=reports.append
+        ) == 0
+
+    assert reports[0]["outcome"] == "scope_identity_drift"
+    assert reports[0]["inputs_moved"] is moved
+
+
 def test_active_boundary_publication_fails_closed_without_player_evaluation(
     db_session,
 ):
@@ -1497,10 +1621,14 @@ def test_active_boundary_publication_fails_closed_without_player_evaluation(
             source=SCOPED_DELTA_SOURCE_OPENING_BOUNDARY,
             reconciliation_token=snapshot.reconciliation_token,
         )
+        reports: list[dict[str, object]] = []
         assert publish_scoped_opening_score_deltas(
-            db_session, 123, "white", (request,)
+            db_session, 123, "white", (request,), on_complete=reports.append
         ) == 0
         assert _current_scoped_delta(session.id) is None
+    # Nothing the lane may requeue: a rerun would find the same missing evaluation.
+    assert reports[0]["outcome"] == "no_publishable_overlays"
+    assert reports[0]["inputs_moved"] is False
 
 
 def test_active_boundary_takeback_invalidates_old_token_and_publication(db_session):
@@ -2163,6 +2291,7 @@ def test_scoped_build_discards_counter_drift_and_avoids_full_snapshot(db_session
     assert db_session.in_transaction() is False
     assert _current_scoped_delta(session_id) is None
     assert reports[0]["outcome"] == "counter_drift"
+    assert reports[0]["inputs_moved"] is True
     assert _replay_cache_report(reports[0]) == {
         "replay_cache_builds": 1,
         "replay_cache_probed_sessions": 1,

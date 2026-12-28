@@ -14,8 +14,9 @@ pending or in-flight state.
 The queue is keyed by ``(user_id, player_color)``. Terminal sessions for one
 opening overlay share a Phase-2 publication call; active sessions each receive
 a private exact-prefix overlay. A duplicate session keeps only its current
-ownership generation. New work is due immediately; only a failed attempt is
-delayed by bounded retry backoff.
+ownership generation. New work is due immediately; only a retry is delayed, by
+one bounded backoff shared by failed attempts and by discards the publisher
+attributes to inputs that moved while it was reading them.
 
 IMPORTANT — single-process assumption:
     The queue, request generations, and scoped publications all live in process
@@ -368,9 +369,10 @@ class OpeningScoreDeltaLane:
     def shutdown(self, drain: bool = True, timeout: float = 30.0) -> None:
         """Stop accepting work and boundedly drain or cancel pending attempts.
 
-        Drain forces untouched attempts due immediately. A failed attempt keeps
-        its configured retry backoff so transient teardown-time failures retain
-        their normal recovery opportunity within the caller's timeout.
+        Drain forces untouched attempts due immediately. A retry, whether of a
+        failed attempt or of a discard whose inputs moved, keeps its configured
+        backoff so it retains its normal recovery opportunity within the caller's
+        timeout.
         """
         if drain:
             # Start before taking the shutdown latch even when the queue is empty.
@@ -414,7 +416,7 @@ class OpeningScoreDeltaLane:
                     return
                 # A shutdown notification can land while run_due executes outside
                 # this lock. Once the latch is visible, drain untouched attempts
-                # immediately while keeping failed attempts on bounded backoff.
+                # immediately while keeping retries on bounded backoff.
                 shutting_down = self._shutdown
                 dispatchable = [
                     entry
@@ -480,6 +482,8 @@ class OpeningScoreDeltaLane:
                 on_complete=phase.update,
             )
             published_count = int(published or 0)
+            # A discard keeps its own name here even when it is requeued below;
+            # ``retry_scheduled`` carries the requeue.
             outcome = str(phase.get("outcome", "completed"))
         except Exception:
             if db is not None:
@@ -497,7 +501,7 @@ class OpeningScoreDeltaLane:
                     retry_exhausted,
                     retry_overflow,
                     retry_cancelled,
-                ) = self._requeue_failed_locked(key, entry)
+                ) = self._requeue_locked(key, entry)
             if retry_scheduled:
                 outcome = "retry_scheduled"
             elif retry_exhausted:
@@ -508,6 +512,20 @@ class OpeningScoreDeltaLane:
                 outcome = "retry_cancelled"
             else:
                 outcome = "superseded"
+        else:
+            # A safe discard whose inputs moved mid-read: a rerun reads the later
+            # state, so it can publish. Every other zero-publication outcome lacks that
+            # proof and is likely to repeat itself. Without this an active
+            # boundary waits out the reader's whole recovery cooldown, because that
+            # cooldown starts at the original enqueue (g-delta-lane-requeue).
+            if phase.get("inputs_moved") is True:
+                with self._cond:
+                    (
+                        retry_scheduled,
+                        retry_exhausted,
+                        retry_overflow,
+                        retry_cancelled,
+                    ) = self._requeue_locked(key, entry)
         finally:
             if db is not None:
                 try:
@@ -586,10 +604,10 @@ class OpeningScoreDeltaLane:
             phase.get("score_gc_ms"),
         )
 
-    def _requeue_failed_locked(
+    def _requeue_locked(
         self,
         key: Key,
-        failed: _Entry,
+        finished: _Entry,
     ) -> tuple[int, int, int, int]:
         """Requeue only current requests. Caller must hold ``_cond``."""
         scheduled = 0
@@ -597,12 +615,12 @@ class OpeningScoreDeltaLane:
         overflow = 0
         cancelled = 0
         if self._cancel_pending:
-            cancelled = len(failed.requests)
+            cancelled = len(finished.requests)
             return scheduled, exhausted, overflow, cancelled
 
         now = self.clock()
         pending = self._pending.get(key)
-        for session_key, queued in failed.requests.items():
+        for session_key, queued in finished.requests.items():
             try:
                 current = self.request_is_current(queued.request)
             except Exception:

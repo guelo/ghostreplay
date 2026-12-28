@@ -17,9 +17,10 @@ lane:
   played, and bump the global cache epoch. The row is inside the publication's own
   shared scope, so the epoch re-arm in ``_validated_scoped_score_map`` fails its digest
   guard and the publication is rejected for good.
-* **Safe-discard with no retry** — ``publish_scoped_opening_score_deltas`` finishes
-  ``counter_drift`` (a correct discard), returns normally with zero publications, and
-  ``OpeningScoreDeltaLane._run_one`` requeues only on *exceptions*, so nothing reruns.
+* **Safe discard** — ``publish_scoped_opening_score_deltas`` finishes ``counter_drift``
+  (a correct discard) and returns normally with zero publications. The lane now requeues
+  that itself (g-delta-lane-requeue); when this was captured it requeued only on
+  *exceptions*, so nothing reran.
 
 Both landed on the same gap: the terminal branch of ``read_opening_score_delta``
 returned the stale fallback without the recovery re-enqueue its active-boundary sibling
@@ -60,6 +61,7 @@ from app.opening_score_delta import (
 from conftest import TestingSessionLocal
 
 from app.opening_score_delta_lane import (
+    DELTA_LANE_RETRY_BACKOFF_SECONDS,
     DeltaLaneEnqueueOutcome,
     OpeningScoreDeltaLane,
 )
@@ -70,6 +72,7 @@ from test_opening_score_delta import (  # noqa: F401 — _stub_scheduler is auto
     KP_KEY,
     RUY_SANS,
     _add_score_row,
+    _as_process_lane,
     _baseline_json,
     _insert_scoped_evidence,
     _make_batch,
@@ -338,20 +341,16 @@ def test_terminal_scoped_miss_reenqueues_like_active_boundary(db_session):
 
 
 # ---------------------------------------------------------------------------
-# Safe discard with no retry (the counter_drift capture)
+# Safe discard (the counter_drift capture)
 # ---------------------------------------------------------------------------
 
 
-def test_counter_drift_discard_schedules_no_lane_retry_but_the_poll_recovers(
-    db_session,
-):
-    """The second captured shape, and why the reader-side fix is enough for it.
+def test_counter_drift_discard_is_rerun_by_the_lane_not_the_poll(db_session):
+    """The second captured shape, recovered without the poll asking for anything.
 
     ``counter_drift`` means the publisher's reads may span incompatible snapshots, so
-    discarding is right. It returns normally though, and the lane's requeue lives in an
-    ``except`` block, so ``retry_scheduled`` stays 0 and the lane itself never reruns.
-    Nothing here changes that — the poll finds no publication, which is the same scoped
-    miss as above, and recovers through the reader instead.
+    discarding is right. The lane reruns it after a short backoff, and a poll arriving
+    meanwhile sees that rerun scheduled and must not supersede it.
     """
     graph = _ruy_graph()
     roots = _ruy_roots()
@@ -370,13 +369,17 @@ def test_counter_drift_discard_schedules_no_lane_retry_but_the_poll_recovers(
 
     # The lane owns and CLOSES its session, exactly as in production, so it gets
     # its own rather than the test's.
+    lane_now = [1000.0]
     lane = OpeningScoreDeltaLane(
         session_factory=TestingSessionLocal,
         publish=_publish,
+        clock=lambda: lane_now[0],
         auto_start=False,
     )
 
-    with _patched_delta_registry(graph, roots):
+    with _patched_delta_registry(graph, roots), _as_process_lane(lane) as enqueue:
+        lane.enqueue(123, "white", session.id)
+        enqueue.reset_mock()
         with patch(
             # The publisher samples the counter before its evidence reads and again
             # after the digest stage; a write landing in between is the captured race.
@@ -384,30 +387,57 @@ def test_counter_drift_discard_schedules_no_lane_retry_but_the_poll_recovers(
             "app.opening_score_delta.current_evidence_seq",
             side_effect=[4, 5],
         ):
-            lane.enqueue(123, "white", session.id)
             lane.run_due()
 
-        with (
-            patch(
-                "app.opening_score_delta_lane.is_scoped_delta_scheduled",
-                return_value=False,
-            ),
-            patch(
-                "app.opening_score_delta_lane.enqueue_scoped_delta",
-                return_value=DeltaLaneEnqueueOutcome.ENQUEUED,
-            ) as reenqueue,
-        ):
-            items, is_fresh = read_opening_score_delta(db_session, session)
+        assert [report["outcome"] for report in reports] == ["counter_drift"]
+        assert reports[0]["published_count"] == 0
+        assert _current_scoped_delta(session.id) is None
 
-    assert reports[0]["outcome"] == "counter_drift"
-    assert reports[0]["published_count"] == 0
-    assert _current_scoped_delta(session.id) is None
-    # Nothing is pending and nothing is scheduled: the discard is terminal.
+        items, is_fresh = read_opening_score_delta(db_session, session)
+        assert is_fresh is False
+        assert items  # stale fallback served while the rerun is in backoff
+
+        lane_now[0] += DELTA_LANE_RETRY_BACKOFF_SECONDS[0]
+        lane.run_due()
+        assert read_opening_score_delta(db_session, session)[1] is True
+
+    enqueue.assert_not_called()
+    assert len(reports) == 2
     assert lane.is_scheduled(123, "white") is False
 
-    assert is_fresh is False
-    assert items  # stale fallback again, but a replacement is now on the lane
-    assert reenqueue.call_count == 1
+
+def test_the_poll_recovers_once_the_lane_has_spent_its_reruns(db_session):
+    """Writes that outlast the lane's budget leave nothing scheduled, and only then
+    does the poll ask for a run of its own."""
+    graph = _ruy_graph()
+    roots = _ruy_roots()
+    session = _published_terminal_session(db_session)
+    lane_now = [1000.0]
+    lane = OpeningScoreDeltaLane(
+        session_factory=TestingSessionLocal,
+        clock=lambda: lane_now[0],
+        auto_start=False,
+    )
+    runs = 1 + len(DELTA_LANE_RETRY_BACKOFF_SECONDS)
+
+    with _patched_delta_registry(graph, roots), _as_process_lane(lane) as enqueue:
+        lane.enqueue(123, "white", session.id)
+        enqueue.reset_mock()
+        with patch(
+            "app.opening_score_delta.current_evidence_seq",
+            side_effect=[4, 5] * runs,
+        ) as counter:
+            lane.run_due()
+            for backoff in DELTA_LANE_RETRY_BACKOFF_SECONDS:
+                lane_now[0] += backoff
+                lane.run_due()
+        assert counter.call_count == 2 * runs
+        assert lane.is_scheduled(123, "white") is False
+
+        assert read_opening_score_delta(db_session, session)[1] is False
+        assert enqueue.call_count == 1
+        lane.run_due()
+        assert read_opening_score_delta(db_session, session)[1] is True
 
 
 # ---------------------------------------------------------------------------
@@ -763,65 +793,61 @@ def test_either_counter_moving_buys_another_attempt(db_session, mover):
 def test_counter_drift_recovery_converges_after_the_deferred_write(db_session):
     """Shape 2, end to end over the real lane and the real deferred worker.
 
-    This is the case the first cut of the fix got wrong. The lane discards
-    ``counter_drift`` and publishes nothing, so the first poll's recovery attempt is
-    spent before the deferred write has landed and its replacement is invalidated in
-    turn. With one attempt per stall that stranded the poll until the whole-graph
-    worker; with movement buying another, the poll converges on its own.
+    The lane's rerun of a ``counter_drift`` discard proves nothing about the deferred
+    write having landed: here it publishes first and the write then invalidates it. The
+    lane has no reason to run again, so the poll has to notice and ask, and it must
+    still have an attempt to ask with.
     """
     graph = _ruy_graph()
     roots = _ruy_roots()
     session = _published_terminal_session(db_session)
+    lane_now = [1000.0]
     lane = OpeningScoreDeltaLane(
         session_factory=TestingSessionLocal,
+        clock=lambda: lane_now[0],
         auto_start=False,
     )
-    recovery_enqueues: list[tuple] = []
     now = [100.0]
 
-    with _patched_delta_registry(graph, roots):
+    with (
+        _patched_delta_registry(graph, roots),
+        _as_process_lane(lane) as enqueue,
+        patch("app.opening_score_delta.time.monotonic", side_effect=lambda: now[0]),
+    ):
+        lane.enqueue(123, "white", session.id)
+        enqueue.reset_mock()
         with patch(
             # Scoped to the lane run so the reader's own counter reads stay real.
             "app.opening_score_delta.current_evidence_seq",
             side_effect=[4, 5],
         ):
-            lane.enqueue(123, "white", session.id)
             lane.run_due()
-        # The captured discard: a correct, silent, un-retried zero-publication run.
+        # The captured discard: a correct, silent zero-publication run.
         assert _current_scoped_delta(session.id) is None
 
-        with (
-            patch(
-                "app.opening_score_delta_lane.enqueue_scoped_delta",
-                side_effect=lambda *args, **kwargs: (
-                    recovery_enqueues.append(args) or lane.enqueue(*args, **kwargs)
-                ),
-            ),
-            patch(
-                "app.opening_score_delta.time.monotonic", side_effect=lambda: now[0]
-            ),
-        ):
-            # First poll recovers, and its replacement publishes against inputs that
-            # have not settled yet — nothing here proves the write has landed.
-            assert read_opening_score_delta(db_session, session)[1] is False
-            assert len(recovery_enqueues) == 1
+        # The poll leaves the scheduled rerun alone, and that rerun publishes against
+        # inputs that have not settled yet.
+        assert read_opening_score_delta(db_session, session)[1] is False
+        enqueue.assert_not_called()
+        lane_now[0] += DELTA_LANE_RETRY_BACKOFF_SECONDS[0]
+        lane.run_due()
+        assert _current_scoped_delta(session.id) is not None
+
+        # The deferred final upload lands AFTER that rerun, killing its publication.
+        _run_deferred_final_upload(db_session, session.id, with_provenance=True)
+        db_session.commit()
+        assert lane.is_scheduled(123, "white") is False
+
+        fresh: list[bool] = []
+        for tick in (101.5, 103.0, 104.5):
+            now[0] = tick
+            fresh.append(read_opening_score_delta(db_session, session)[1])
             lane.run_due()
-            assert _current_scoped_delta(session.id) is not None
 
-            # The deferred final upload lands AFTER that replacement, killing it.
-            _run_deferred_final_upload(db_session, session.id, with_provenance=True)
-            db_session.commit()
-
-            fresh: list[bool] = []
-            for tick in (101.5, 103.0, 104.5):
-                now[0] = tick
-                fresh.append(read_opening_score_delta(db_session, session)[1])
-                lane.run_due()
-
-    # One more attempt, bought by the movement the write caused, and the poll is fresh
-    # on the next cycle instead of waiting out the whole-graph worker.
+    # One poll request, and the next cycle is fresh instead of waiting out the
+    # whole-graph worker.
     assert fresh == [False, True, True]
-    assert len(recovery_enqueues) == 2
+    assert enqueue.call_count == 1
 
 
 def test_a_request_arriving_during_the_read_also_suppresses_recovery(db_session):

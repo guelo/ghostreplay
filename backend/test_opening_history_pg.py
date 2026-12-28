@@ -437,9 +437,9 @@ def test_pg_an_upload_landing_mid_run_discards_it_and_the_next_run_is_exact(play
         player.lane.run_due()
     assert player.last_run() == ("counter_drift", "warm", 1)
 
-    # The poll finds no scores and asks the lane for another run, as in production.
+    # The poll finds no scores, and leaves the rerun the lane scheduled for itself alone.
     assert player.poll(sid)["is_fresh"] is False
-    player.lane.run_due()
+    player.lane.run_due(player.lane.clock() + lane_module.DELTA_LANE_RETRY_BACKOFF_SECONDS[0])
     assert player.last_run() == ("published", "warm", 1)
     body = player.poll(sid)
     assert body["is_fresh"] is True and body["opening_score_changes"]

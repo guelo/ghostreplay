@@ -776,11 +776,12 @@ def enqueue_terminal_delta_recovery(
     position this session scored: the global cache epoch advances, the publication's
     own scoped shared digest changes, and ``_validated_scoped_score_map`` rejects it —
     correctly, because that row is shared evidence the score depends on. When the lane
-    loses the same race it finishes ``counter_drift`` and publishes nothing at all, and
-    ``ScopedDeltaLane._run_one`` requeues only from its ``except`` block, so a normal
-    return is terminal. Both shapes leave the poll with no scoped result and no way to
-    ask for another, stranding it on the stale batch until the whole-graph worker lands
-    — the ~12 s waits captured for g-6qwoj behind sub-second lane publications.
+    loses the same race it finishes ``counter_drift`` and publishes nothing at all; the
+    lane requeues that discard itself, but only within its own retry budget, so a
+    longer run of writes still ends with nothing published. Without this helper both
+    shapes leave the poll with no scoped result and no way to ask for another, stranding
+    it on the stale batch until the whole-graph worker lands — the ~12 s waits captured
+    for g-6qwoj behind sub-second lane publications.
 
     ONE ATTEMPT IS NOT ENOUGH, and the two shapes are why. An invalidated publication
     proves the write that killed it has already landed, so its replacement sees the
@@ -1889,6 +1890,10 @@ def publish_scoped_opening_score_deltas(
 
     Returns the number of publications committed to the process-local cache.
     Unexpected failures propagate to the lane's best-effort retry boundary.
+
+    The report's ``inputs_moved`` is True only for a discard whose freshness
+    counters advanced after they were stamped, which is the proof that a rerun can
+    reach a different verdict. The lane requeues on it and on nothing else.
     """
     started = time.perf_counter()
     gc_at_start = gc_pauses()
@@ -1908,7 +1913,9 @@ def publish_scoped_opening_score_deltas(
                 else history_report.merged(overlay.history_report)
             )
 
-    def finish(outcome: str, published: int = 0) -> int:
+    def finish(
+        outcome: str, published: int = 0, *, inputs_moved: bool = False
+    ) -> int:
         # Every exit leaves the lane-owned Session in the same clean state.
         # The success path already rolls back before CPU scoring to release its
         # connection; a second rollback here is intentionally harmless.  Early
@@ -1923,6 +1930,7 @@ def publish_scoped_opening_score_deltas(
             "request_count": len(requests),
             "candidate_count": len(sessions),
             "published_count": published,
+            "inputs_moved": inputs_moved,
             "stage_ms": dict(stage_ms),
             "total_ms": total_ms,
             "gc_ms": collected.total_ms,
@@ -2126,16 +2134,18 @@ def publish_scoped_opening_score_deltas(
     stage_ms["digest"] = round(
         (time.perf_counter() - digest_started) * 1000.0, 3
     )
-    if not prepared:
-        return finish("scope_identity_drift")
-
     # A changed counter means the reads above may span incompatible snapshots.
     # Discard; never stamp the result with the later values.
-    if (
+    inputs_moved = (
         current_evidence_seq(db, user_id, player_color) != evidence_seq
         or current_cache_epoch(db) != cache_epoch
-    ):
-        return finish("counter_drift")
+    )
+    if not prepared:
+        # Unmoved counters mean the two reads disagree about settled rows, which a
+        # rerun would only repeat.
+        return finish("scope_identity_drift", inputs_moved=inputs_moved)
+    if inputs_moved:
+        return finish("counter_drift", inputs_moved=True)
 
     # Release the checked-out connection before CPU scoring.  Everything needed
     # below is immutable process memory, and the stamp remains the pre-read one.

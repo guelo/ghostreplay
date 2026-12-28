@@ -434,6 +434,130 @@ def test_production_backoff_makes_exactly_four_fail_closed_attempts(caplog):
     assert lane._pending == {}
 
 
+def _discarding_publish(outcome, *, inputs_moved, discards=None):
+    """Discard the first ``discards`` runs (every run when None), then publish."""
+    calls: list[tuple[ScopedDeltaRequest, ...]] = []
+
+    def publish(db, user_id, player_color, requests, *, on_complete):
+        calls.append(requests)
+        if discards is None or len(calls) <= discards:
+            on_complete(
+                {
+                    "outcome": outcome,
+                    "published_count": 0,
+                    "inputs_moved": inputs_moved,
+                }
+            )
+            return 0
+        on_complete({"outcome": "published", "inputs_moved": False})
+        return len(requests)
+
+    return publish, calls
+
+
+def test_moved_input_discard_reruns_the_same_request_after_backoff():
+    clock = _FakeClock()
+    publish, calls = _discarding_publish(
+        "counter_drift", inputs_moved=True, discards=1
+    )
+    lane, sessions = _make_lane(clock, publish)
+    session_id = uuid.uuid4()
+    token = "a" * 64
+    lane.enqueue(
+        1,
+        "white",
+        session_id,
+        source="opening_boundary",
+        reconciliation_token=token,
+    )
+
+    lane.run_due()
+    # Delayed, not immediate: the write that moved the inputs gets time to land.
+    assert len(calls) == 1
+    # A poll probing now must see the rerun, or it would ask for another.
+    assert lane.is_request_scheduled(
+        1,
+        "white",
+        session_id,
+        source="opening_boundary",
+        reconciliation_token=token,
+    )
+
+    clock.advance(DELTA_LANE_RETRY_BACKOFF_SECONDS[0])
+    lane.run_due()
+
+    assert len(calls) == 2
+    assert calls[0] == calls[1]
+    assert lane._pending == {}
+    assert all(session.closed for session in sessions)
+
+
+def test_moved_input_discards_stop_at_the_shared_retry_cap(caplog):
+    clock = _FakeClock()
+    publish, calls = _discarding_publish("counter_drift", inputs_moved=True)
+    lane, _ = _make_lane(clock, publish)
+    lane.enqueue(1, "white", uuid.uuid4())
+
+    with caplog.at_level(logging.INFO, logger="app.opening_score_delta_lane"):
+        lane.run_due()
+        for delay in (*DELTA_LANE_RETRY_BACKOFF_SECONDS, 60.0):
+            clock.advance(delay)
+            lane.run_due()
+
+    completions = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("opening_score_delta_lane_run ")
+    ]
+    assert len(calls) == 1 + len(DELTA_LANE_RETRY_BACKOFF_SECONDS)
+    # The discard keeps its own name, so the logs still say why the run was dropped.
+    assert all(" outcome=counter_drift " in message for message in completions)
+    assert sum("retry_scheduled=1" in message for message in completions) == 3
+    assert sum("retry_exhausted=1" in message for message in completions) == 1
+    assert lane._pending == {}
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    ["no_publishable_overlays", "scope_identity_drift", "no_candidates"],
+)
+def test_discard_without_moved_inputs_is_not_requeued(outcome):
+    clock = _FakeClock()
+    publish, calls = _discarding_publish(outcome, inputs_moved=False)
+    lane, _ = _make_lane(clock, publish)
+    lane.enqueue(1, "white", uuid.uuid4())
+
+    lane.run_due()
+    clock.advance(60.0)
+    lane.run_due()
+
+    assert len(calls) == 1
+    assert lane._pending == {}
+
+
+def test_moved_input_discard_is_dropped_once_superseded():
+    clock = _FakeClock()
+    session_id = uuid.uuid4()
+    calls = 0
+
+    def publish(db, user_id, player_color, requests, *, on_complete):
+        nonlocal calls
+        calls += 1
+        # A newer request takes ownership while this one is still running.
+        reserve_scoped_delta_generation(session_id)
+        on_complete({"outcome": "counter_drift", "inputs_moved": True})
+        return 0
+
+    lane, _ = _make_lane(clock, publish)
+    lane.enqueue(1, "white", session_id)
+    lane.run_due()
+    clock.advance(60.0)
+    lane.run_due()
+
+    assert calls == 1
+    assert lane._pending == {}
+
+
 def test_cancelled_inflight_failure_is_not_reported_as_overflow(caplog):
     entered = threading.Event()
     release = threading.Event()

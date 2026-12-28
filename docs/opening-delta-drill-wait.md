@@ -114,6 +114,23 @@ recovery line. The poll line carries no digest, token, FEN, opening key or
 score. Report any log-derived number through
 [`railway-log-query-completeness.md`](./railway-log-query-completeness.md).
 
+### When the lane reruns a discard
+
+A run whose freshness counters moved while it was reading publishes nothing and is
+rerun by the lane itself, after 0.25, 1 and 2 seconds at most. The run line keeps
+`outcome=counter_drift` (or `scope_identity_drift`) and shows `retry_scheduled=1`; the
+rerun is the next line for that user and colour, with a higher `retry_number`.
+`retry_exhausted=1` means all three reruns were used. Other outcomes that publish
+nothing, such as `no_publishable_overlays`, are not rerun by the lane. While a rerun is
+waiting, polls for that session leave it alone instead of requesting their own.
+
+The counters are checked before scoring. A write that lands later, during scoring or
+after publication, does not trigger a rerun: the reader refuses the publication if the
+write was to that player's evidence for that colour, or changed shared evidence it used.
+A finished game or drill then recovers through its next poll, but an opening boundary
+waits out the reader's 10-second cooldown. Those polls log `scoped=opening_boundary`
+with `reason=shared_digest` or `reason=evidence_seq`.
+
 ### What the lane loads
 
 The lane scores from a history held in memory (`backend/app/opening_history.py`), so
