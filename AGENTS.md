@@ -54,8 +54,7 @@ This repo may be edited by multiple agents/users at the same time.
 - Stage only files for your task (path-by-path `git add`)
 - If branch is ahead and push is requested, skip `git pull --rebase` unless explicitly told.
 - If unexpected files appear, ignore them unless user asks to include them.
-
-
+- NEVER create git worktrees. Work in the local master. Commit via hunks if unrelated edits to the same file make it necessary. It's ok to push other commits along with your own.
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:ca08a54f -->
 ## Beads Issue Tracker
