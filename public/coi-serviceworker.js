@@ -49,6 +49,14 @@
     return
   }
 
+  // Resolves once this page load is known to stay. It never resolves when the
+  // page is about to reload, so work that must not run twice can wait for it
+  // (src/utils/isolationReload.ts).
+  let keepPage
+  window.isolationReloadRuledOut = new Promise((resolve) => {
+    keepPage = resolve
+  })
+
   const register = async () => {
     try {
       const registration = await navigator.serviceWorker.register('/coi-serviceworker.js', {
@@ -61,6 +69,8 @@
       const activate = () => {
         if (needsReload) {
           window.location.reload()
+        } else {
+          keepPage()
         }
       }
 
@@ -68,13 +78,18 @@
         registration.installing.addEventListener('statechange', (event) => {
           if (event.target?.state === 'activated') {
             activate()
+          } else if (event.target?.state === 'redundant') {
+            keepPage()
           }
         })
       } else if (registration.active) {
         registration.active.postMessage({ type: 'claim-clients' })
         activate()
+      } else {
+        keepPage()
       }
     } catch (error) {
+      keepPage()
       console.warn('Unable to register COOP/COEP service worker', error)
     }
   }

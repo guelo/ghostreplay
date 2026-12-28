@@ -107,6 +107,74 @@ describe('AuthContext', () => {
       expect(mockLocalStorage['ghost_replay_credentials']).toBeDefined()
       expect(mockLocalStorage['ghost_replay_token_v2']).toBe('mock-jwt-token')
     })
+
+    describe('while the service worker may still reload the page', () => {
+      beforeEach(() => {
+        vi.useFakeTimers()
+        mockFetch.mockResolvedValue({
+          ok: true,
+          json: () => Promise.resolve(mockAuthResponse),
+        })
+      })
+
+      afterEach(() => {
+        vi.useRealTimers()
+        delete window.isolationReloadRuledOut
+      })
+
+      it('registers only once the reload is ruled out', async () => {
+        let ruleOut = () => {}
+        window.isolationReloadRuledOut = new Promise((resolve) => {
+          ruleOut = resolve
+        })
+        const { result } = renderHook(() => useAuth(), { wrapper: AuthProvider })
+
+        await act(() => vi.advanceTimersByTimeAsync(5_000))
+        expect(mockFetch).not.toHaveBeenCalled()
+
+        ruleOut()
+        await act(() => vi.advanceTimersByTimeAsync(0))
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+        expect(result.current.user?.id).toBe(123)
+      })
+
+      it('registers no account when the user logs in during the wait', async () => {
+        window.isolationReloadRuledOut = new Promise(() => {})
+        const token = makeJwt({
+          sub: '456',
+          username: 'player',
+          is_anonymous: false,
+          exp: Math.floor(Date.now() / 1000) + 3600,
+        })
+        mockFetch.mockResolvedValue({
+          ok: true,
+          json: () => Promise.resolve({ token, user_id: 456, username: 'player' }),
+        })
+        const { result } = renderHook(() => useAuth(), { wrapper: AuthProvider })
+
+        await act(() => result.current.login('player', 'secret-pass'))
+        await act(() => vi.advanceTimersByTimeAsync(10_000))
+
+        expect(mockFetch.mock.calls.map(([url]) => String(url))).toEqual([
+          expect.stringContaining('/api/auth/login'),
+        ])
+        expect(result.current.user).toEqual({
+          id: 456,
+          username: 'player',
+          isAnonymous: false,
+        })
+        expect(result.current.isLoading).toBe(false)
+      })
+
+      it('registers after 10 s if the service worker never decides', async () => {
+        window.isolationReloadRuledOut = new Promise(() => {})
+        const { result } = renderHook(() => useAuth(), { wrapper: AuthProvider })
+
+        await act(() => vi.advanceTimersByTimeAsync(10_000))
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+        expect(result.current.user?.id).toBe(123)
+      })
+    })
   })
 
   describe('first-touch source', () => {

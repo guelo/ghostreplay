@@ -4,7 +4,9 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/branding/ghost-logo-option-4-scholar.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <script async src="/coi-serviceworker.js"></script>
+    <!-- Not async: it has to run before the app (src/utils/isolationReload.ts).
+         Not defer: that waits for the stylesheet, which delays the reload. -->
+    <script src="/coi-serviceworker.js"></script>
     <title>Chess Ghosts</title>
   </head>
   <body>

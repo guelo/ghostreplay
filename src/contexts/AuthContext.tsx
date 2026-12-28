@@ -20,6 +20,7 @@ import {
 import { identifyUser, resetAnalytics } from '../analytics/posthog'
 import { useTabReturn } from '../hooks/useTabReturn'
 import { getFirstTouchSource, settleFirstTouchSource } from '../utils/firstTouchSource'
+import { waitForIsolationReload } from '../utils/isolationReload'
 import {
   AUTH_STORAGE_KEYS,
   decodeToken,
@@ -166,6 +167,9 @@ const readStoredUser = (): User | null => {
  * nothing, when a sign-in in any tab was stored meanwhile: that one counts.
  */
 const registerAnonymousUser = async (): Promise<User | null> => {
+  // A reload would discard the answer, and the next load would register again.
+  await waitForIsolationReload()
+  if (!hasNoStoredAuthIdentity()) return null
   const credentials = generateCredentials()
   let response: AuthResponse
   try {
