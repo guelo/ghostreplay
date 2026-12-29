@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 from unittest import mock
@@ -4419,6 +4420,89 @@ def test_the_control_runner_points_at_the_harness_for_its_database():
     assert hasattr(qual, "create_measurement_database")
 
 
+def _run_c4_by_path(tmp_path, *, cwd, pythonpath, label="A_new"):
+    """The documented launch: absolute script path, explicit environment."""
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        # Never connected to: every case here refuses or fails before that.
+        c4.QUAL_DATABASE_ENV: "postgresql://u:p@127.0.0.1:1/gr_score_qual_t_c4",
+    }
+    if pythonpath is not None:
+        env["PYTHONPATH"] = str(pythonpath)
+    driver = tmp_path / "scripts_elsewhere" / "driver.py"
+    driver.parent.mkdir(parents=True)
+    # The requirements checks need commit 6699678, which a shallow clone lacks,
+    # and an interpreter inside a checkout, which CI need not have. They are
+    # stubbed in a driver that keeps the real launch's property: its own
+    # directory, not cwd, is sys.path[0].
+    driver.write_text(
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('c4', {c4.__file__!r})\n"
+        "c4 = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(c4)\n"
+        "c4.assert_shared_venv_still_valid = lambda: {}\n"
+        "c4.assert_interpreter_requirements = lambda: ''\n"
+        "sys.exit(c4.main(sys.argv[1:]))\n"
+    )
+    return subprocess.run(
+        [sys.executable, str(driver), "--payloads", str(tmp_path / "absent.pickle"),
+         "--label", label, "--output", str(tmp_path / "out.json")],
+        cwd=cwd, env=env, capture_output=True, text=True,
+    )
+
+
+def test_the_control_runner_imports_from_pythonpath_not_cwd(tmp_path):
+    backend = pathlib.Path(c4.__file__).resolve().parents[1]
+    without = _run_c4_by_path(tmp_path / "a", cwd=backend, pythonpath=None)
+    assert "No module named 'scripts'" in without.stderr
+    # With it, the imports and the import-root check pass and the run gets as
+    # far as opening the capture.
+    documented = _run_c4_by_path(tmp_path / "b", cwd=backend, pythonpath=backend)
+    assert "FileNotFoundError" in documented.stderr
+    assert "absent.pickle" in documented.stderr
+    # Imports from one tree, revision from another: refused, not mislabelled.
+    mismatched = _run_c4_by_path(
+        tmp_path / "c", cwd=backend.parent, pythonpath=backend
+    )
+    assert "ControlRefusal" in mismatched.stderr
+    assert "same worktree's backend" in mismatched.stderr
+    # A failed `cd` leaves cwd AND PYTHONPATH="$PWD" on the starting tree, so
+    # the imports agree with cwd and only the label is wrong.
+    mislabelled = _run_c4_by_path(
+        tmp_path / "d", cwd=backend, pythonpath=backend, label="A_old"
+    )
+    assert "ControlRefusal" in mislabelled.stderr
+    assert "label A_old does not fit HEAD" in mislabelled.stderr
+
+
+def test_the_control_label_is_tied_to_the_writer_parent(monkeypatch):
+    head = c4.assert_label_commit("A_new")
+    monkeypatch.setattr(c4, "WRITER_PARENT", head[:7])
+    assert c4.assert_label_commit("A_old") == head
+    with pytest.raises(c4.ControlRefusal, match="label A_new does not fit"):
+        c4.assert_label_commit("A_new")
+
+
+def test_the_control_refuses_an_interpreter_from_a_drifted_checkout(
+    tmp_path, monkeypatch
+):
+    # The .venv's checkout is neither measured commit, so comparing those two
+    # with each other says nothing about what is installed.
+    monkeypatch.setattr(c4.sys, "prefix", str(tmp_path / ".venv"))
+    with pytest.raises(c4.ControlRefusal, match="could not compare"):
+        c4.assert_interpreter_requirements()
+    for name in c4.REQUIREMENTS:
+        blob = subprocess.run(
+            ["git", "show", f"HEAD:backend/{name}"], capture_output=True, check=True
+        ).stdout
+        (tmp_path / name).write_bytes(blob)
+    assert c4.assert_interpreter_requirements() == str(tmp_path.resolve())
+    (tmp_path / c4.REQUIREMENTS[0]).write_text("something-else==1\n")
+    with pytest.raises(c4.ControlRefusal, match="differs from HEAD"):
+        c4.assert_interpreter_requirements()
+
+
 def _c4_capture(**overrides):
     capture = {
         "version": c4.CAPTURE_VERSION,
@@ -4478,7 +4562,9 @@ def test_the_control_runner_help_puts_no_url_in_front_of_a_command():
     doc = c4.__doc__ or ""
     assert "GHOSTREPLAY_STORAGE_QUAL_DATABASE_URL=..." not in doc
     assert "export GHOSTREPLAY_STORAGE_QUAL_DATABASE_URL=" in doc
-    assert "set +o history" in doc
+    # The URLs are typed, so the password must come from the passfile.
+    assert "export PGPASSFILE=" in doc
+    assert not re.search(r"://[^@\s]*:[^@\s]*@", doc)
 
 
 # --------------------------------------------------------------------------

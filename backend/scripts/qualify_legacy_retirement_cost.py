@@ -16,27 +16,57 @@ referenced here. THE GUARDS ARE INLINED FOR THE SAME REASON: §2.1's guard
 functions cannot be imported at ``6699678``, and a control runner without them
 would be the one unguarded connection path in the bead.
 
-Run with cwd set to the target worktree's ``backend`` so ``app`` and ``scripts``
-resolve to THAT tree. The database URL travels by ENVIRONMENT, never as an
-argument (§2.1) — a connection string in argv puts the password in ``ps``. The
-target database is created by the HARNESS, under its admin guard, never by a
-hand-rolled ``createdb``::
+``PYTHONPATH`` selects the worktree; cwd does not. A script run by absolute path
+gets its OWN directory as ``sys.path[0]``, never cwd, so without ``PYTHONPATH``
+``scripts`` is not importable at all. The cwd still has to be the same
+``backend``, because the report's ``revision`` and ``worktree`` are read from it.
+The two are set separately, so they can disagree, and a run that imported one
+commit while reporting the other would compare a commit against itself. The
+runner therefore checks each imported module's ``__file__`` against cwd and
+refuses on a mismatch.
 
-    python -m scripts.qualify_opening_score_storage create-database \\
-        --name gr_score_qual_<run>_c4_new
+The label is checked too: ``A_old`` must run at ``6699678`` and ``A_new`` must
+not, because the evaluator exempts ``A_old`` from its revision comparison and so
+cannot catch a mislabelled run.
 
-    # The URL is never typed and never inlined in front of the command: it is
-    # read inside a subshell from the mode-600 file the operator keeps in the
-    # private store, exported there, and gone when the subshell exits.
+Three trees are involved. ``<A_old>`` and ``<A_new>`` are the two worktrees being
+measured. ``<main>`` is the checkout that owns the ``.venv``, because a git
+worktree has none of its own; the runner refuses unless both commits AND the
+checkout owning the interpreter have the same requirements files. (That compares
+the files, not the installed packages: reinstall after changing them.) Take this
+SCRIPT from ``<A_new>`` for both labels: the evaluator records its hash from git
+at A_new's revision, so any other copy would be recorded as something that did
+not run.
+
+The database URL travels by ENVIRONMENT, never as an argument (§2.1) — a
+connection string in argv puts the password in ``ps``. The target database is
+created by the HARNESS, under its admin guard, never by a hand-rolled
+``createdb``. Keep passwords out of these URLs: the password stays in the
+passfile that BENCH_OPENING_SCORE_STORAGE.md's QC-PROD recipe writes, which is
+what makes the URLs safe to export here. For A_new::
+
     (
-      set +o history
-      export GHOSTREPLAY_STORAGE_QUAL_DATABASE_URL="$(
-          cat ~/.ghostreplay-private/score-store-qualify/c4_new.url)"
-      cd <worktree>/backend
-      .venv/bin/python /abs/path/scripts/qualify_legacy_retirement_cost.py \\
-          --payloads ~/.ghostreplay-private/score-store-qualify/capture.pickle \\
+      STORE=~/.ghostreplay-private/score-store-qualify
+      export PGPASSFILE="$STORE/qc-prod.pgpass"
+      SERVER=postgresql://postgres@127.0.0.1:55440
+
+      cd <main>/backend || exit 1
+      export GHOSTREPLAY_STORAGE_QUAL_ADMIN_URL="$SERVER/postgres"
+      .venv/bin/python -m scripts.qualify_opening_score_storage create-database \\
+          --name gr_score_qual_<run>_c4_new || exit 1
+      unset GHOSTREPLAY_STORAGE_QUAL_ADMIN_URL
+
+      export GHOSTREPLAY_STORAGE_QUAL_DATABASE_URL="$SERVER/gr_score_qual_<run>_c4_new"
+      cd <A_new>/backend || exit 1
+      export PYTHONPATH="$PWD"
+      <main>/backend/.venv/bin/python \\
+          <A_new>/backend/scripts/qualify_legacy_retirement_cost.py \\
+          --payloads "$STORE/capture-s1-r1.pickle" \\
           --label A_new --output <report>.json
     )
+
+For A_old, change ``c4_new`` to ``c4_old``, ``cd <A_new>`` to ``cd <A_old>`` and
+the label. The script path stays in ``<A_new>``.
 
 ONE FRESH DATABASE PER LABEL. The schema comes from ``LegacyAdapter.create``,
 not from alembic — the two commits do not share a revision head — and
@@ -56,6 +86,7 @@ import platform
 import re
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 # NOTHING THAT IMPORTS ``app`` IS IMPORTED AT MODULE TOP. ``LegacyAdapter``
@@ -281,6 +312,23 @@ def assert_resolved_engine(url) -> None:
         )
 
 
+def assert_import_root(*modules) -> None:
+    """The imported code is the tree the report will name.
+
+    ``PYTHONPATH`` picks the imports and cwd picks ``revision``; nothing else
+    ties them together, so a mismatch would mislabel the run silently.
+    """
+    root = Path.cwd().resolve()
+    for module in modules:
+        expected = root.joinpath(*module.__name__.split(".")).with_suffix(".py")
+        actual = Path(module.__file__).resolve()
+        if actual != expected:
+            raise ControlRefusal(
+                f"{module.__name__} was imported from {actual}, not {expected}; "
+                "set PYTHONPATH and cwd to the same worktree's backend"
+            )
+
+
 def expected_cluster_name(environ=None) -> str:
     environ = os.environ if environ is None else environ
     name = environ.get(QUAL_CLUSTER_ENV) or CLUSTER_NAME
@@ -346,6 +394,50 @@ def assert_shared_venv_still_valid(base: str = WRITER_PARENT) -> dict:
             "no longer valid for both worktrees and C4 cannot compare them"
         )
     return {"base": base, "requirements_diff": "empty", "pathspecs": pathspecs}
+
+
+def assert_interpreter_requirements() -> str:
+    """The checkout that owns this interpreter asks for what HEAD asks for.
+
+    ``assert_shared_venv_still_valid`` compares the two MEASURED commits, and
+    the ``.venv`` belongs to neither. If its own checkout has moved on, both
+    labels would run on dependencies neither commit specifies.
+    """
+    owner = Path(sys.prefix).resolve().parent
+    for name in REQUIREMENTS:
+        try:
+            installed_from = (owner / name).read_bytes()
+            measured = subprocess.run(
+                ["git", "show", f"HEAD:backend/{name}"],
+                capture_output=True,
+                check=True,
+            ).stdout
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise ControlRefusal(
+                f"could not compare {owner / name} with HEAD's: {exc}"
+            ) from exc
+        if installed_from != measured:
+            raise ControlRefusal(
+                f"{owner / name} differs from HEAD's; this interpreter's "
+                "dependencies are not the ones the measured commit specifies"
+            )
+    return str(owner)
+
+
+def assert_label_commit(label: str) -> str:
+    """``A_old`` is ``WRITER_PARENT`` and ``A_new`` is not. Returns HEAD."""
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ControlRefusal(f"could not read the measured commit: {exc}") from exc
+    if head.startswith(WRITER_PARENT) != (label == "A_old"):
+        raise ControlRefusal(
+            f"label {label} does not fit HEAD {head} in {Path.cwd()}: A_old must "
+            f"be {WRITER_PARENT} and A_new must not"
+        )
+    return head
 
 
 def p95(values):
@@ -478,7 +570,10 @@ def run(adapter, candidates, *, repetitions: int, stages: PublicationStages) -> 
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    # Raw, because the usage block is run as written and wrapping joins its lines.
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--payloads", type=Path, required=True)
     parser.add_argument("--label", required=True, choices=("A_old", "A_new"))
     parser.add_argument("--profile", default="S1")
@@ -486,7 +581,9 @@ def main(argv=None) -> int:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
 
+    revision = assert_label_commit(args.label)
     provenance = assert_shared_venv_still_valid()
+    provenance["interpreter_checkout"] = assert_interpreter_requirements()
     url = guard_database_url()
     # Guarded first, THEN bound, THEN imported — the §2.1 order. ``app.db``
     # binds at import, so this is the only point at which the application's own
@@ -502,7 +599,13 @@ def main(argv=None) -> int:
     # module docstring gives: both names exist at BOTH commits.
     from scripts.opening_score_storage_adapters import LegacyAdapter
     from scripts.opening_score_storage_workload import replay_objects  # noqa: F401
+    from app import db as app_db
 
+    assert_import_root(
+        app_db,
+        sys.modules[LegacyAdapter.__module__],
+        sys.modules[replay_objects.__module__],
+    )
     assert_resolved_engine(url)
     # Payloads are loaded BY PATH from the private store; nothing production-
     # derived is ever copied into either worktree.
@@ -544,9 +647,7 @@ def main(argv=None) -> int:
         "capture_closure": admissibility["closure_check"],
         "capture_synthetic_only": admissibility["synthetic_only"],
         "cluster": identity,
-        "revision": subprocess.run(
-            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False
-        ).stdout.strip(),
+        "revision": revision,
         # The evaluator compares this against the run's host and cluster exactly
         # as it does for a cell report. Without it a C4 pair measured on another
         # machine joined the verdict unexamined; the REVISION is the one field
