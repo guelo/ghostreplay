@@ -862,6 +862,10 @@
     /* Clip the solid header to the container's rounded top corners */
     border-radius: calc(1rem - 1px) calc(1rem - 1px) 0 0;
 }
+/* Only a resting place for focus while no move button is selected */
+.move-list-scroll:focus {
+    outline: none;
+}
 .move-list-empty {
     margin: 0;
     color: var(--text-tertiary);

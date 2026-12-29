@@ -1,5 +1,6 @@
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render } from '../test/utils'
+import { fireEvent, render, screen, userEvent } from '../test/utils'
 import MoveList from './MoveList'
 import type { VariationTree, VarNode, VariationNodeId } from '../types/variationTree'
 import type { NavigateUpResult } from '../hooks/useVariationTree'
@@ -597,6 +598,145 @@ function variationActiveProps(
     navigateDown: overrides?.navigateDown ?? vi.fn(() => null),
   }
 }
+
+describe('MoveList focus during arrow navigation', () => {
+  const MOVES = [{ san: 'e4' }, { san: 'e5' }, { san: 'Nf3' }, { san: 'Nc6' }]
+
+  // Owns the selection, as the real parents do.
+  const NavigableMoveList = ({ moves = MOVES }: { moves?: typeof MOVES }) => {
+    const [index, setIndex] = useState<number | null>(null)
+    return (
+      <>
+        <button type="button">Outside</button>
+        <MoveList moves={moves} currentIndex={index} onNavigate={setIndex} />
+      </>
+    )
+  }
+
+  const move = (san: string) => screen.getByRole('button', { name: san })
+
+  // user-event moves focus the way real clicks and key presses do.
+  const setup = (ui = <NavigableMoveList />) => {
+    const user = userEvent.setup()
+    const frames = installAnimationFrameQueue()
+    const view = render(ui)
+    frames.flushAll()
+    return {
+      ...view,
+      flushFrames: frames.flushAll,
+      press: async (key: 'ArrowLeft' | 'ArrowRight') => {
+        await user.keyboard(`{${key}}`)
+        frames.flushAll()
+      },
+      click: async (element: Element) => {
+        await user.click(element)
+        frames.flushAll()
+      },
+    }
+  }
+
+  it('moves focus from the clicked move along with the selection, without scrolling', async () => {
+    const { click, press } = setup()
+    await click(move('e5'))
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+
+    await press('ArrowRight')
+    expect(move('Nf3')).toHaveClass('selected')
+    expect(move('Nf3')).toHaveFocus()
+    await press('ArrowRight')
+    expect(move('Nc6')).toHaveFocus()
+    await press('ArrowLeft')
+    expect(move('Nf3')).toHaveFocus()
+
+    expect(focus).toHaveBeenCalledTimes(3)
+    for (const [options] of focus.mock.calls) {
+      expect(options).toEqual({ preventScroll: true })
+    }
+  })
+
+  it('leaves no move focused at the starting position and picks focus up again after it', async () => {
+    const { click, press } = setup()
+    await click(move('e4'))
+
+    await press('ArrowLeft')
+    expect(move('e4')).not.toHaveClass('selected')
+    expect(move('e4')).not.toHaveFocus()
+
+    await press('ArrowRight')
+    expect(move('e4')).toHaveClass('selected')
+    expect(move('e4')).toHaveFocus()
+  })
+
+  // Focus on the list itself would make Tab restart from the first move.
+  describe('clicking a variation move', () => {
+    const NavigableWithVariation = () => {
+      const [index, setIndex] = useState<number | null>(0)
+      const tree = makeTree([makeNode({ id: 'v1', san: 'd5', parentGameIndex: 0 })], new Map([[0, ['v1']]]))
+      return (
+        <MoveList
+          moves={MOVES}
+          currentIndex={index}
+          onNavigate={setIndex}
+          variationTree={tree}
+          getAbsolutePly={makeGetAbsolutePly(tree)}
+          onVarSelect={noop}
+        />
+      )
+    }
+
+    it('does not focus the list', async () => {
+      const { click } = setup(<NavigableWithVariation />)
+
+      await click(screen.getByText('d5'))
+
+      expect(document.body).toHaveFocus()
+    })
+
+    it('releases focus resting on the list at the starting position', async () => {
+      const { click, press } = setup(<NavigableWithVariation />)
+      await click(move('e4'))
+      await press('ArrowLeft')
+      expect(document.body).not.toHaveFocus()
+
+      await click(screen.getByText('d5'))
+
+      expect(document.body).toHaveFocus()
+    })
+  })
+
+  it('does not focus the list on click after focus has rested there', async () => {
+    const { click, press } = setup()
+    await click(move('e4'))
+    await press('ArrowLeft')
+    await press('ArrowRight')
+
+    await click(screen.getByText('Engine'))
+
+    expect(document.body).toHaveFocus()
+  })
+
+  it('does not take focus from outside the list', async () => {
+    const { click, press } = setup()
+    const outside = screen.getByRole('button', { name: 'Outside' })
+    await click(outside)
+
+    await press('ArrowLeft')
+
+    expect(move('Nf3')).toHaveClass('selected')
+    expect(outside).toHaveFocus()
+  })
+
+  it('does not move focus when a new move arrives', () => {
+    const { flushFrames, rerender } = setup()
+    move('e5').focus()
+
+    rerender(<NavigableMoveList moves={[...MOVES, { san: 'Bb5' }]} />)
+    flushFrames()
+
+    expect(move('Bb5')).toHaveClass('selected')
+    expect(move('e5')).toHaveFocus()
+  })
+})
 
 // ---------------------------------------------------------------------------
 // Variation integration tests

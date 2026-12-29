@@ -262,6 +262,24 @@ const MoveList = ({
 
   // Keyboard navigation
   useEffect(() => {
+    // Focus already in the list follows the arrow keys, so the focus ring never
+    // stays on a move that is no longer selected. Only the arrow keys do this: a
+    // live move must not pull focus from someone tabbing through the list.
+    // Positions without a move button (start, variations) park focus on the list.
+    const moveFocusToSelection = () => {
+      requestAnimationFrame(() => {
+        const container = moveListRef.current;
+        if (!container?.contains(document.activeElement)) return;
+        const target = selectedMoveRef.current ?? container;
+        // Focusable only while focus rests here (see onMouseDown and onBlur).
+        // Otherwise clicks would focus the list, and Tab would then jump back
+        // to the first move.
+        if (target === container) container.tabIndex = -1;
+        // The auto-scroll effects own scrolling.
+        target.focus({ preventScroll: true });
+      });
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (suppressKeyboardNavigation) return;
 
@@ -276,9 +294,11 @@ const MoveList = ({
       if (e.key === "ArrowLeft") {
         e.preventDefault();
         handlePrev();
+        moveFocusToSelection();
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         handleNext();
+        moveFocusToSelection();
       }
     };
 
@@ -459,7 +479,18 @@ const MoveList = ({
 
   return (
     <div className="move-list-container">
-      <div className="move-list-scroll" ref={moveListRef}>
+      <div
+        className="move-list-scroll"
+        ref={moveListRef}
+        // Releases focus resting here; a no-op when focus is anywhere else.
+        onMouseDown={(e) => e.currentTarget.blur()}
+        onBlur={(e) => {
+          // Switching windows also fires blur, but focus is still resting here.
+          if (e.target === e.currentTarget && document.activeElement !== e.currentTarget) {
+            e.currentTarget.removeAttribute("tabindex");
+          }
+        }}
+      >
         {moves.length === 0 && !canRenderVariations ? (
           <p className="move-list-empty">No moves yet</p>
         ) : (
