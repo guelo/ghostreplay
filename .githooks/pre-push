@@ -251,13 +251,27 @@ else
     printf '\npytest-xdist is not installed: running backend tests serially. To install it:\n'
     printf '  cd backend && .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-gate.txt -c requirements.production.constraints.txt\n'
   fi
+  # A temp root of its own: pytest sessions that share the default one,
+  # $TMPDIR/pytest-of-<user>, can break each other's cleanup of it, and `-W error` then
+  # fails a run in which every test passed. Kept for a day after a failure, for debugging.
+  temp_dir=${TMPDIR:-/tmp}
+  temp_dir=${temp_dir%/}
+  find "$temp_dir/" -maxdepth 1 -type d -name 'ghostreplay-pre-push.*' -mmin +1440 \
+    -exec rm -rf -- {} + 2>/dev/null || true
+  pytest_temp=$(mktemp -d "$temp_dir/ghostreplay-pre-push.XXXXXX")
+  trap 'rm -rf -- "$pytest_temp" || true' EXIT
   run_gate \
     "Backend tests" \
     "Backend tests (warnings are errors; release-only benchmark deselected)" \
     "$output_dir/backend-tests.out" \
     false \
+    env PYTEST_DEBUG_TEMPROOT="$pytest_temp" \
     backend/.venv/bin/python -W error -m pytest -c backend/pytest.ini backend \
     -m "not release_seal" ${parallel_args[@]+"${parallel_args[@]}"}
+  if [[ ${result_statuses[${#result_statuses[@]} - 1]} != succeeded ]]; then
+    trap - EXIT
+    printf '\nThe backend tests left their temporary files in %s\n' "$pytest_temp"
+  fi
 fi
 
 release_seal_command='backend/.venv/bin/python -m pytest -c backend/pytest.ini backend -m release_seal'

@@ -8,6 +8,7 @@ and tests.
 
 When running python and related commands you need to activate the venv in backend/.venv `cd backend && source .venv/bin/activate`
 If pytests fail due to temp dir, use TMPDIR=/Users/mvargas/src/ghostreplay/backend/.tmp or another valid temp path.
+When other pytest runs may overlap yours, give yours its own temp root: `(t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT && PYTEST_DEBUG_TEMPROOT=$t pytest ...)`. Runs that share the default root can fail in its cleanup under `-W error` even though every test passed.
 
 ## Frontend Architecture
 - React 19 + Vite + TypeScript

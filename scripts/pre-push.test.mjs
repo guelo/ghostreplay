@@ -91,7 +91,10 @@ fs.appendFileSync(process.env.GATE_RECORD, JSON.stringify({
   root: git(fixture, 'rev-parse', '--show-toplevel'),
   author: git(fixture, 'log', '-1', '--format=%an <%ae>'),
   transport: process.env.GIT_SSH_COMMAND,
+  tempRoot: process.env.PYTEST_DEBUG_TEMPROOT,
+  tempRootExists: fs.existsSync(process.env.PYTEST_DEBUG_TEMPROOT ?? ''),
 }) + '\\n')
+if (process.env.GATE_FAILURE === 'backend' && args.includes('pytest')) process.exit(1)
 if (process.env.GATE_FAILURE === 'exit' && args.includes('lint')) process.exit(7)
 if (process.env.GATE_FAILURE === 'warning' && args.includes('build')) console.log('Warning: fixture warning')
 `)
@@ -104,16 +107,19 @@ if (process.env.GATE_FAILURE === 'warning' && args.includes('build')) console.lo
   }
   const fixtures = path.join(scratch, 'fixtures')
   fs.mkdirSync(fixtures)
+  const temp = path.join(scratch, 'temp dir')
+  fs.mkdirSync(temp)
   const record = path.join(scratch, 'gates.jsonl')
   const gateEnv = {
     ...env,
     PATH: `${bin}${path.delimiter}${env.PATH}`,
     GATE_FIXTURES: fixtures,
     GATE_RECORD: record,
+    TMPDIR: temp,
     // Transport settings are not repository-local and must survive the hook.
     GIT_SSH_COMMAND: 'ssh -oBatchMode=yes',
   }
-  return { main, linked, remote, record, gateEnv }
+  return { main, linked, remote, record, temp, gateEnv }
 }
 
 it.each([
@@ -121,8 +127,9 @@ it.each([
   { checkout: 'linked', failure: '' },
   { checkout: 'linked', failure: 'exit' },
   { checkout: 'linked', failure: 'warning' },
+  { checkout: 'linked', failure: 'backend' },
 ])('isolates fixture Git commands during a $checkout push ($failure)', ({ checkout, failure }) => {
-  const { main, linked, remote, record, gateEnv } = setup()
+  const { main, linked, remote, record, temp, gateEnv } = setup()
   const tree = checkout === 'main' ? main : linked
   const before = snapshot(main, linked)
   const result = spawnSync('git', ['push', remote, 'HEAD:refs/heads/test'], {
@@ -155,6 +162,28 @@ it.each([
   expect(git(scratch, '--git-dir', remote, 'for-each-ref', '--format=%(objectname)')).toBe(
     failure ? '' : git(tree, 'rev-parse', 'HEAD'),
   )
+
+  // The backend tests get a temp root of their own, kept only if they fail.
+  const { tempRoot, tempRootExists } = records.at(-1)
+  expect(tempRootExists).toBe(true)
+  expect(path.dirname(tempRoot)).toBe(temp)
+  expect(fs.existsSync(tempRoot)).toBe(failure === 'backend')
+  expect((result.stdout + result.stderr).includes(tempRoot)).toBe(failure === 'backend')
+}, 30_000)
+
+it('removes only the backend temp roots that earlier gates left over a day ago', () => {
+  const { linked, temp, gateEnv } = setup()
+  const hoursAgo = { 'ghostreplay-pre-push.old': 25, 'ghostreplay-pre-push.recent': 23, 'other.old': 25 }
+  for (const [name, hours] of Object.entries(hoursAgo)) {
+    fs.mkdirSync(path.join(temp, name, 'pytest-of-user'), { recursive: true })
+    const time = Date.now() / 1000 - hours * 3600
+    fs.utimesSync(path.join(temp, name), time, time)
+  }
+  const result = spawnSync('bash', [path.join(linked, '.githooks/pre-push')], {
+    cwd: linked, env: gateEnv, encoding: 'utf8', timeout: 30_000,
+  })
+  expect(result.status, result.stdout + result.stderr).toBe(0)
+  expect(fs.readdirSync(temp).sort()).toEqual(['ghostreplay-pre-push.recent', 'other.old'])
 }, 30_000)
 
 it('clears explicit repository paths and config overrides before running any gate', () => {

@@ -95,6 +95,8 @@ def test_pytest_isolates_git_fixtures_from_linked_worktree(tmp_path, git_env, en
         """))
     child_env = {
         **git_env,
+        # Not the default root, which other pytest sessions may be cleaning up.
+        "PYTEST_DEBUG_TEMPROOT": str(tmp_path),
         "INHERITED_GIT_RECORD": str(record),
         "PARENT_MAIN": str(main),
         "PARENT_LINKED_ADMIN": str(admin),
