@@ -33,8 +33,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          # Vite 7 requires Node 20.19+ or 22.12+.
-          node-version: '22'
+          node-version-file: .nvmrc
           cache: npm
       - run: npm ci
       # NODE_OPTIONS goes on single steps, not on the job: the job's environment also
@@ -66,7 +65,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version-file: .nvmrc
           cache: npm
       - uses: actions/setup-python@v5
         with:

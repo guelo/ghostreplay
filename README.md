@@ -6,7 +6,7 @@ The app now separates a landing experience (`/`) from the playable game page (`/
 
 ## Prerequisites
 
-- Node.js 20+
+- Node.js 26 (the version in `.nvmrc`, which CI also uses)
 - npm 10+
 
 ## Getting started

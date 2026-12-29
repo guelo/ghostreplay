@@ -18,6 +18,10 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
+    // Node 25+ defines its own localStorage, which is undefined without
+    // --localstorage-file, and vitest keeps it instead of jsdom's. Turn it off so
+    // tests get jsdom's real Storage on every Node version (g-node-version-parity).
+    execArgv: ['--no-experimental-webstorage'],
     setupFiles: ['./src/test/setup.ts'],
     css: true,
     // Fake-timer + debounced-cache tests flush promises/microtasks via
