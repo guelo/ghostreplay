@@ -132,10 +132,8 @@ PLATEAU_GROWTH_LIMIT = 0.05
 # §4.2's matrix, read SIZE BY SIZE (rev 16). `--plateau` and `--network` were
 # single paths while the matrix requires C6 at four sizes and C5 at one, so four
 # C6 reports and one C5 report had nowhere to go and `coverage_gaps` printed
-# `{}` over five measured results. Where the matrix and §4.1's eligibility rule
-# disagree, §4.1 governs: C2 needs sixty ordered cutoffs and neither S0 (28) nor
-# SF (23) has them, so the matrix's `Y` in those two cells is the §6.5
-# contradiction rather than a required result.
+# `{}` over five measured results. C2 has no S0 or SF entry because §4.1's
+# eligibility rule needs sixty ordered cutoffs, and S0 has 28 and SF has 23.
 FIT_PROFILES = ("S0", "S1", "S2", "S3")
 REQUIRED_PROFILES = {
     "C1": FIT_PROFILES,
