@@ -54,4 +54,6 @@
 # - github.repo
 
 sync:
-    # remote: "git+ssh://git@github.com/guelo/ghostreplay-beads.git"
+    remote: "git+ssh://git@github.com/guelo/ghostreplay-beads.git"
+
+# remote: "git+ssh://git@github.com/guelo/ghostreplay-beads.git"
