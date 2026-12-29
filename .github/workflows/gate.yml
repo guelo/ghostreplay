@@ -1,0 +1,223 @@
+name: gate
+
+# Everything a commit must pass before it lands on master. scripts/land.sh pushes a
+# commit to ci/<bead-id>, waits for this workflow, and pushes the same commit to
+# master if it is green.
+#
+# It covers what .githooks/pre-push, backend-tests.yml and frontend-tests.yml run.
+# There are no path filters on purpose: a required check that is filtered out stays
+# pending forever, and some tests read files outside their own directory (two backend
+# parity tests read src/).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['ci/**']
+
+# A new push to the same ci/ branch replaces the run in progress.
+concurrency:
+  group: gate-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      # NODE_OPTIONS goes on single steps, not on the job: the job's environment also
+      # reaches the actions above, whose own deprecations are not ours to fix.
+      - name: Lint
+        run: npm run lint -- --max-warnings=0
+      - name: Typecheck and production build
+        env:
+          NODE_OPTIONS: --throw-deprecation --unhandled-rejections=strict
+        run: bash scripts/reject-warnings.sh npm run build
+      - name: Unit and component tests
+        env:
+          NODE_OPTIONS: --throw-deprecation --unhandled-rejections=strict --disable-warning=ExperimentalWarning
+        run: bash scripts/reject-warnings.sh npm run test:run -- --no-color
+      - name: Tooling tests (scripts/)
+        env:
+          NODE_OPTIONS: --throw-deprecation --unhandled-rejections=strict --disable-warning=ExperimentalWarning
+        run: bash scripts/reject-warnings.sh npm run test:scripts:run -- --no-color
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      # Let both halves finish, so that one run shows every failure.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+            backend/requirements-dev.constraints.txt
+            backend/requirements.production.constraints.txt
+      - run: npm ci
+      # scripts/e2e/start_backend.sh activates backend/.venv.
+      - name: Create backend/.venv
+        working-directory: backend
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      # playwright.config.ts retries twice when CI is set, which would let a flaky
+      # test through. Without retries its on-first-retry trace never records either,
+      # so keep the trace of each failure instead.
+      - name: End-to-end tests
+        env:
+          NODE_OPTIONS: --throw-deprecation --unhandled-rejections=strict
+        run: >-
+          bash scripts/reject-warnings.sh
+          npm run test:e2e:run --
+          --retries=0 --workers=2 --trace=retain-on-failure --shard=${{ matrix.shard }}/2
+      - name: Upload traces and report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ matrix.shard }}
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 7
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        # Production's PostgreSQL. Keep it on the tag and digest that
+        # backend-tests.yml uses; its comment explains them.
+        image: postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ghostreplay_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ghostreplay_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      # The same three URLs as backend-tests.yml, which explains them.
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ghostreplay_test
+      GHOSTREPLAY_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/ghostreplay_test
+      GHOSTREPLAY_TEST_PG_MAINT_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      # Full history: test_opening_score_qualification_release.py reads old commits.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+            backend/requirements-dev.constraints.txt
+            backend/requirements.production.constraints.txt
+      # A venv at this path, because test_capture_launcher_isolation.py skips without it.
+      - name: Create backend/.venv
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt
+      - name: Ruff
+        run: .venv/bin/python -m ruff check --config ruff.toml --no-cache .
+      # Up, down, up: the migrations' PostgreSQL branch, which create_all does not run.
+      - name: Alembic upgrade, downgrade, upgrade
+        run: |
+          .venv/bin/alembic upgrade head
+          .venv/bin/alembic downgrade -1
+          .venv/bin/alembic upgrade head
+      # backend-tests.yml explains why only this exact comparison catches a stale file.
+      - name: Check transposition overlay is current
+        run: .venv/bin/python scripts/densify_opening_graph.py --check
+      # One run in required mode replaces the two in backend-tests.yml: the required
+      # manifest is checked against whatever is collected, and here that is everything.
+      # A skipped pg_gate test fails. Serial, because the PostgreSQL tests share a database.
+      # No `-m "not release_seal"`: half of those tests run here, and the rest skip
+      # because they need a database or engine weights this job does not have.
+      - name: Backend tests
+        env:
+          GHOSTREPLAY_REQUIRE_PG_TESTS: '1'
+        run: .venv/bin/python -W error -m pytest -c pytest.ini -rs
+
+  # The real Maia3 engine, as in backend-tests.yml, which explains each step.
+  maia3-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MAIA3_ENABLED: '1'
+      GHOSTREPLAY_REQUIRE_MAIA3_TESTS: '1'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Cache Maia3 weights
+        uses: actions/cache@v4
+        with:
+          path: backend/maia3_weights
+          key: maia3-weights-${{ hashFiles('backend/app/maia3_pins.py') }}
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt -r requirements-maia3.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt
+          pip check
+      - name: Check dependency pins
+        run: python -W error -m pytest -c pytest.ini test_dependency_pins.py -rs
+      - name: Prepare and smoke-test the engine
+        run: python scripts/prepare_maia3_engine.py --require-smoke
+      - name: Engine release test
+        run: python -W error -m pytest -c pytest.ini -m release_seal test_maia3_engine_release.py -v -rs
+
+  # The one check to require on master. It runs even when a job above failed, because
+  # GitHub counts a skipped required check as passed.
+  gate:
+    if: always()
+    needs: [frontend, e2e, backend, maia3-engine]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "frontend, e2e, backend, maia3-engine: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
