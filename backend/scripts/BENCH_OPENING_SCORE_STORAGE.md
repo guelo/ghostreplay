@@ -712,6 +712,32 @@ It writes the JSON and the adjacent `.md` decision record together. Run it from
 a CLEAN tree: `evaluator_revision` records `<sha>-dirty` otherwise, and a dirty
 hash names neither artefact.
 
+The seal keeps the two sides apart. `seal.produced_inputs.by_revision` holds the
+digests of the tools that measured the inputs, read from git at the revision each
+input recorded, so run the evaluator from a clone that contains those commits. A
+revision that does not resolve gets a reason and no digests. The capture tool is
+not in that list: it runs in an earlier step, and capture files record no
+revision, so `seal.produced_inputs.captures` says `unrecorded`.
+`seal.read_inputs` holds the evaluator's own files. To check whether a re-run
+would be comparable, compare against `produced_inputs`, and establish the capture
+tool's version separately.
+
+The 2026-09-24 report (`schema` 2) predates this. Its one flat
+`seal.tooling_sha256` map is the EVALUATOR's tree at `43db250`, and its
+`qualify_opening_score_storage.py` digest is the ten-window harness, which did
+not produce those cells. The cells ran at `0c690ac`, where that file's digest
+starts `1b21c7621829`. The other measuring tools in the map are identical at both
+commits; `A_old` ran at `6699678`.
+
+The captures ran at neither `0c690ac` nor `43db250`, so the map's
+`qualify_opening_score_capture.py` digest (`8ca1ece60917`) is not a record of what
+captured them. S0 and S1 were captured at `d5019b2`, where that file's digest
+starts `5d8c4f586156`. SF was captured with a fix to the synthetic fixture path
+that was not yet committed. Between `d5019b2` and `0c690ac` the file changed only
+in that path, which S0 and S1 do not use.
+
+The report is not regenerated, because the cutover evaluation pins its digest.
+
 ### Recorded results
 
 50 gates: 45 pass, 5 deferred, no failures, no insufficient gates and no

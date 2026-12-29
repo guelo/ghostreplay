@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 import pathlib
@@ -3043,9 +3044,16 @@ def test_the_sealed_output_carries_a_run_id_and_source_hashes(tmp_path):
     assert evaluator.main(argv) == 0
     report = json.loads(output.read_text())
     assert report["run_id"] == "r7"
-    assert report["seal"]["tooling_sha256"][
-        "scripts/summarize_opening_score_qualification.py"
-    ] != "missing"
+    assert "missing" not in report["seal"]["read_inputs"]["sha256"].values()
+    # Every input is attributed to the revision it recorded; "abc123" names no
+    # commit, so the seal must say so rather than fill in digests.
+    produced = report["seal"]["produced_inputs"]
+    assert produced["unattributed_inputs"] == []
+    assert sum(len(p["inputs"]) for p in produced["by_revision"].values()) == len(
+        report["seal"]["input_sha256"]
+    )
+    assert produced["by_revision"]["abc123"]["sha256"] is None
+    assert produced["by_revision"]["abc123"]["unresolved"]
     assert len(report["seal"]["input_sha256"]) == (
         len(paths)
         + len(memory_paths)
@@ -3059,6 +3067,78 @@ def test_the_sealed_output_carries_a_run_id_and_source_hashes(tmp_path):
     assert report["verdict"]["aggregate"] == "pass"
     decision = output.with_suffix(".md").read_text()
     assert "Run id: `r7`" in decision
+
+
+def test_the_seal_digests_the_harness_that_ran_not_the_one_checked_out(
+    tmp_path, monkeypatch
+):
+    harness = "scripts/qualify_opening_score_storage.py"
+    path = tmp_path / "backend" / harness
+    path.parent.mkdir(parents=True)
+
+    # Not a repository yet. The ceiling stops git from finding this checkout
+    # when the temp directory is inside it.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.resolve().parent))
+    outside = evaluator.producing_digests("0" * 40, repository=tmp_path)
+    assert outside["sha256"] is None
+    assert "commit" not in outside["unresolved"]
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+             "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+            cwd=tmp_path, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    revisions = {}
+    for windows in ("six", "ten"):
+        path.write_text(f"# {windows} windows\n")
+        git("add", "-A")
+        git("commit", "-qm", windows)
+        revisions[windows] = git("rev-parse", "HEAD")
+
+    def digest(content):
+        return hashlib.sha256(content.encode()).hexdigest()
+
+    # The checkout holds the ten-window harness; the cells came from the six.
+    ran = evaluator.producing_digests(revisions["six"], repository=tmp_path)
+    assert ran["sha256"][harness] == digest("# six windows\n")
+    assert ran["sha256"]["app/models.py"] == "absent_at_revision"
+    assert ran["unresolved"] is None
+
+    for revision in (revisions["six"] + "-dirty", "unknown", "0" * 40):
+        refused = evaluator.producing_digests(revision, repository=tmp_path)
+        assert refused["sha256"] is None
+        assert refused["unresolved"]
+
+    # Through the seal: two revisions stay apart, and neither is the reader.
+    resolve = evaluator.producing_digests
+    monkeypatch.setattr(
+        evaluator, "producing_digests", lambda rev: resolve(rev, repository=tmp_path)
+    )
+    rows = [
+        {"name": "C1:S1", "revision": revisions["six"]},
+        {"name": "C5:S1", "revision": revisions["ten"]},
+        {"name": "C2:S1", "revision": revisions["six"]},
+    ]
+    seal = evaluator.source_seal([], rows, ["C3:S1"])
+    produced = seal["produced_inputs"]["by_revision"]
+    assert produced[revisions["six"]]["inputs"] == ["C1:S1", "C2:S1"]
+    assert produced[revisions["ten"]]["sha256"][harness] == digest("# ten windows\n")
+    assert seal["produced_inputs"]["unattributed_inputs"] == ["C3:S1"]
+    assert harness not in seal["read_inputs"]["sha256"]
+
+    # The capture tool ran in an earlier step at a revision nobody recorded.
+    capture_tool = seal["produced_inputs"]["captures"]
+    assert capture_tool["revision"] == "unrecorded"
+    assert all(capture_tool["tool"] not in p["sha256"] for p in produced.values())
+
+
+def test_every_producing_source_is_a_real_path():
+    # A typo or a rename would otherwise read as ``absent_at_revision``.
+    backend = evaluator.REPOSITORY / "backend"
+    assert [n for n in evaluator.PRODUCING_SOURCES if not (backend / n).is_file()] == []
 
 
 def test_the_fixture_comparison_flags_a_materially_lower_share():

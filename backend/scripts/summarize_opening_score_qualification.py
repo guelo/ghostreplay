@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -1659,18 +1660,35 @@ def aggregate_verdict(
     }
 
 
-SEALED_SOURCES = (
+REPOSITORY = Path(__file__).resolve().parents[2]
+
+# Which side of the run a source belongs to. One flat map used to digest both
+# from the evaluator's own checkout, so a report whose cells came from an older
+# harness recorded the digest of a harness that had not measured them.
+#
+# ``qualify_opening_score_capture.py`` is deliberately absent: it ran in an
+# earlier step, so the revision a cell recorded says nothing about it.
+PRODUCING_SOURCES = (
     "scripts/qualify_opening_score_storage.py",
-    "scripts/qualify_opening_score_capture.py",
     "scripts/qualify_legacy_retirement_cost.py",
-    "scripts/summarize_opening_score_qualification.py",
     "scripts/bench_opening_score_storage.py",
+    # The harness builds C1's, C5's and C6's payloads with its
+    # ``fixed_membership``.
+    "scripts/remeasure_opening_score_budgets.py",
     "scripts/opening_score_storage_adapters.py",
     "scripts/opening_score_storage_workload.py",
+    "test_opening_score_delta_lane_release.py",
     "app/opening_cache.py",
     "app/opening_score_storage.py",
     "app/opening_score_delta.py",
     "app/models.py",
+)
+# This file and the modules it imports its arithmetic and its writer from.
+READING_SOURCES = (
+    "scripts/summarize_opening_score_qualification.py",
+    "scripts/summarize_opening_score_budgets.py",
+    "scripts/remeasure_opening_score_budgets.py",
+    "scripts/bench_opening_score_storage.py",
 )
 
 
@@ -1706,14 +1724,69 @@ def evaluator_revision() -> str | None:
     return head + "-dirty" if dirty else head
 
 
-def source_seal(inputs: list[Path]) -> dict:
-    """§5.1's seal: the tooling that produced the numbers, and the inputs read.
+def producing_digests(revision: str, *, repository: Path = REPOSITORY) -> dict:
+    """The producing sources as they were at the revision an input recorded.
+
+    The inputs carry a revision and no digests, so the bytes come from git. A
+    revision that does not name a commit here — ``-dirty``, ``unknown``, or one
+    this clone does not hold — yields a reason and NO digests: the evaluator's
+    own files are not a substitute for the ones that ran.
+    """
+
+    def unresolved(reason: str) -> dict:
+        return {"sha256": None, "unresolved": reason}
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *args], cwd=repository, capture_output=True)
+
+    if revision.endswith("-dirty"):
+        return unresolved(
+            "the inputs ran from a modified tree, so the commit does not "
+            "describe the files that ran"
+        )
+    if not re.fullmatch(r"[0-9a-f]{7,40}", revision):
+        return unresolved("the recorded revision is not a commit hash")
+    try:
+        if git("rev-parse", "--git-dir").returncode:
+            return unresolved("git could not read this repository")
+        if git("cat-file", "-e", revision + "^{commit}").returncode:
+            return unresolved("the commit is not in this repository")
+        # Listed first, so that only a path the tree really lacks is called
+        # absent and a failed read is not.
+        paths = {name: f"backend/{name}" for name in PRODUCING_SOURCES}
+        tree = git(
+            "ls-tree", "--full-tree", "--name-only", revision, "--", *paths.values()
+        )
+        if tree.returncode:
+            return unresolved("git could not list the commit's files")
+        present = set(tree.stdout.decode().splitlines())
+        digests = {}
+        for name, path in paths.items():
+            if path not in present:
+                digests[name] = "absent_at_revision"
+                continue
+            blob = git("cat-file", "blob", f"{revision}:{path}")
+            if blob.returncode:
+                return unresolved(f"git could not read {path} at the commit")
+            digests[name] = hashlib.sha256(blob.stdout).hexdigest()
+    except OSError:
+        return unresolved("git could not be run")
+    return {"sha256": digests, "unresolved": None}
+
+
+def source_seal(
+    inputs: list[Path], descriptors: list[dict], unattributed: list[str]
+) -> dict:
+    """§5.1's seal: what PRODUCED the inputs, what READ them, and the inputs.
+
+    ``descriptors`` are ``identity_descriptors`` rows. The producing side is
+    grouped by recorded revision because the C4 pair spans two by construction.
 
     Recorded so a later reader can tell whether a re-run would be comparable.
     It is NOT an acceptance gate — the upstream budget report's own seal has
     already drifted, which is what proves a seal cannot be one.
     """
-    root = Path(__file__).resolve().parents[1]
+    root = REPOSITORY / "backend"
 
     def digest(path: Path) -> str:
         try:
@@ -1721,12 +1794,44 @@ def source_seal(inputs: list[Path]) -> dict:
         except OSError:
             return "missing"
 
+    by_revision: dict[str, list[str]] = {}
+    for descriptor in descriptors:
+        by_revision.setdefault(descriptor["revision"], []).append(descriptor["name"])
     return {
-        "tooling_sha256": {name: digest(root / name) for name in SEALED_SOURCES},
+        "produced_inputs": {
+            "by_revision": {
+                revision: {"inputs": names, **producing_digests(revision)}
+                for revision, names in by_revision.items()
+            },
+            "unattributed_inputs": unattributed,
+            "captures": {
+                "tool": "scripts/qualify_opening_score_capture.py",
+                "revision": "unrecorded",
+                "note": (
+                    "the payloads the inputs replay were captured in an "
+                    "earlier step, and the capture files record no revision; "
+                    "no revision listed here is evidence of which capture tool "
+                    "ran"
+                ),
+            },
+            "note": (
+                "read from git at the revision each input recorded, not from "
+                "the evaluator's checkout. C4 and C7 record the commit without "
+                "a -dirty marker, so theirs is the commit they ran from and "
+                "not proof that the tree was clean. C4's runner is invoked by "
+                "path against both worktrees, so it is absent at A_old's "
+                "revision"
+            ),
+        },
+        "read_inputs": {
+            "revision": evaluator_revision(),
+            "sha256": {name: digest(root / name) for name in READING_SOURCES},
+            "note": "the evaluator's own checkout; these copies measured no input",
+        },
         "input_sha256": {str(path): digest(Path(path)) for path in inputs},
         "note": (
-            "a record of what produced these numbers, not a gate; the approved "
-            "budget report's own seal has already drifted"
+            "a record of what produced and what read these numbers, not a gate; "
+            "the approved budget report's own seal has already drifted"
         ),
     }
 
@@ -2312,8 +2417,17 @@ def main(argv=None) -> int:
         delta_lane=delta_lane,
         fixture_cells=fixture_cells,
     )
+    # Over EVERY input, incomplete cells included: the seal lists their digests
+    # too, although they enter neither the fit nor the homogeneity check.
+    sealed_descriptors, unattributed = identity_descriptors(
+        fit_inputs,
+        controls=controls,
+        lanes=lanes,
+        fixtures=fixture_cells,
+        fixture_controls=fixture_controls,
+    )
     report = {
-        "schema": 2,
+        "schema": 3,
         "run_id": args.run_id,
         "seal": source_seal(
             list(args.cell)
@@ -2323,7 +2437,9 @@ def main(argv=None) -> int:
             + list(args.fixture_control)
             + list(args.delta_lane)
             + list(args.plateau)
-            + list(args.network)
+            + list(args.network),
+            sealed_descriptors,
+            unattributed,
         ),
         "profile": {
             "tested_revision": descriptors[0]["revision"] if descriptors else None,
