@@ -7,7 +7,7 @@ This directory contains the FastAPI backend skeleton for Chess Ghosts.
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt -r requirements-dev.txt -c requirements.production.constraints.txt
+pip install -r requirements.txt -r requirements-dev.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt
 export DATABASE_URL="postgresql+psycopg://postgres:postgres@localhost:5432/ghostreplay"
 uvicorn app.main:app --reload --port 8000 --no-access-log
 ```
@@ -20,7 +20,7 @@ unless `MAIA3_ENABLED=1`, and it needs torch, upstream maia3 and the pinned
 weights. The supported dev platforms are macOS (arm64) and Linux x86_64:
 
 ```bash
-pip install -r requirements.txt -r requirements-dev.txt -r requirements-maia3.txt -c requirements.production.constraints.txt
+pip install -r requirements.txt -r requirements-dev.txt -r requirements-maia3.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt
 MAIA3_ENABLED=1 python scripts/prepare_maia3_engine.py   # once: fetch, verify, smoke
 MAIA3_ENABLED=1 uvicorn app.main:app --reload --port 8000 --no-access-log
 ```
@@ -95,6 +95,12 @@ with `requirements-maia3.txt` installed is also held to
 run the Maia3 engine release test (`test_maia3_engine_release.py`; its docstring
 gives the command).
 
+The test tools have their own pins, because the suite runs under `-W error` and a new
+release of any of them could fail it: pytest, httpx2 and their dependencies in
+`requirements-dev.constraints.txt`, ruff in `requirements-dev.txt`, and pytest-xdist in
+`requirements-gate.txt`. `test_dependency_pins.py` holds every venv to those too, so
+rerun the install when they change.
+
 ### Bumping the pins
 
 The `dependency-canary` workflow installs the newest releases `requirements.txt`
@@ -123,6 +129,16 @@ that has no pin, `test_dependency_pins.py` names it.
 cover what `requirements.txt` itself holds back (`chess`, `posthog<4`) or the Maia3
 engine's requirements.
 
+The canary also runs the newest pytest and httpx2. Its summary leaves them out; the
+versions are in the log of its install step. To bump them, edit
+`requirements-dev.constraints.txt` and follow step 2. A package that
+`requirements-maia3.constraints.txt` also pins must have the same version in both
+files, so change both and run the Maia3 engine release test.
+
+No scheduled run tests newer pytest-xdist releases, because the canary does not install
+it. Bump it by hand, with its dependency execnet, in `requirements-gate.txt`: rerun the
+install, then run the full suite under `-W error` with `-n 4 --dist loadfile`.
+
 ## Testing
 
 ```bash
@@ -136,7 +152,7 @@ Parallel runs need `pytest-xdist`, from `requirements-gate.txt`; without it the
 pre-push gate runs the tests in one process:
 
 ```bash
-pip install -r requirements.txt -r requirements-dev.txt -r requirements-gate.txt -c requirements.production.constraints.txt
+pip install -r requirements.txt -r requirements-dev.txt -r requirements-gate.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt
 ```
 
 Parallel workers must all collect the same tests in the same order. Do not

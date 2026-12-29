@@ -15,10 +15,14 @@ pre-push gate and CI), so drift is a red gate rather than a silent difference.
 Only distributions reachable from ``requirements.txt`` on this platform are held
 to the pins: a pin for a platform-conditional dependency (``greenlet`` is
 installed by SQLAlchemy on Linux x86_64 but not on macOS arm64) is not required
-to be present, and dev-only tools from ``requirements-dev.txt`` are not pinned
-here at all. That tolerance would also let a pin outlive its dependency, so on
+to be present. That tolerance would also let a pin outlive its dependency, so on
 Linux, the platform production runs on and CI runs, the pins must equal the
 closure exactly.
+
+The test tools (``requirements-dev.txt``: pytest, httpx2, ruff) are held to pins of
+their own in ``requirements-dev.constraints.txt``, which keeps the production file
+a list of what Railway installs. Where the pre-push gate's pytest-xdist is
+installed, it is held to the pins in ``requirements-gate.txt``.
 
 The Maia3 engine's dependencies (``requirements-maia3.txt``: torch and maia3)
 reach Railway through ``-r requirements-maia3.txt`` in that install command. They
@@ -47,18 +51,25 @@ from packaging.version import Version
 BACKEND = Path(__file__).resolve().parent
 REQUIREMENTS = BACKEND / "requirements.txt"
 CONSTRAINTS = BACKEND / "requirements.production.constraints.txt"
+DEV_REQUIREMENTS = BACKEND / "requirements-dev.txt"
+DEV_CONSTRAINTS = BACKEND / "requirements-dev.constraints.txt"
+GATE_REQUIREMENTS = BACKEND / "requirements-gate.txt"
 MAIA3_REQUIREMENTS = BACKEND / "requirements-maia3.txt"
 MAIA3_CONSTRAINTS = BACKEND / "requirements-maia3.constraints.txt"
 
 RESYNC = (
     "cd backend && .venv/bin/python -m pip install -r requirements.txt "
-    "-r requirements-dev.txt -c requirements.production.constraints.txt"
+    "-r requirements-dev.txt -c requirements.production.constraints.txt "
+    "-c requirements-dev.constraints.txt"
 )
 MAIA3_RESYNC = f"{RESYNC} -r requirements-maia3.txt"
 
-# The only pip option line any of these files may carry. Any other (-r, an index
-# URL) would change what pip installs without these tests seeing it.
-_ALLOWED_OPTIONS = {MAIA3_REQUIREMENTS: {f"-c {MAIA3_CONSTRAINTS.name}"}}
+# The only pip option lines these files may carry. Any other (-r, an index URL)
+# would change what pip installs without these tests seeing it.
+_ALLOWED_OPTIONS = {
+    DEV_REQUIREMENTS: {f"-r {REQUIREMENTS.name}"},
+    MAIA3_REQUIREMENTS: {f"-c {MAIA3_CONSTRAINTS.name}"},
+}
 
 
 def _requirement_lines(path: Path) -> list[str]:
@@ -123,7 +134,7 @@ def _installed_runtime_closure(
             dist = metadata.distribution(requirement.name)
         except metadata.PackageNotFoundError:
             raise AssertionError(
-                f"{requirement.name} is a runtime dependency but is not installed; "
+                f"{path.name} needs {requirement.name}, which is not installed; "
                 f"build the venv with:\n  {resync}"
             ) from None
         closure[name] = dist.version
@@ -170,6 +181,99 @@ def test_installed_runtime_versions_match_production_pins():
     assert not drift, (
         f"this venv does not run the production dependency versions: {drift}. "
         f"Resync it with:\n  {RESYNC}"
+    )
+
+
+# -- the test tools (requirements-dev.txt, requirements-gate.txt) ------------------
+
+
+def _xdist_installed() -> bool:
+    try:
+        metadata.distribution("pytest-xdist")
+    except metadata.PackageNotFoundError:
+        return False
+    return True
+
+
+def _test_tool_resync() -> str:
+    return f"{RESYNC} -r {GATE_REQUIREMENTS.name}" if _xdist_installed() else RESYNC
+
+
+def _test_tool_closure() -> dict[str, str]:
+    """What the test tools installed here add beyond requirements.txt."""
+    closure = _installed_runtime_closure(DEV_REQUIREMENTS)
+    if _xdist_installed():
+        closure |= _installed_runtime_closure(GATE_REQUIREMENTS, _test_tool_resync())
+    runtime = _installed_runtime_closure()
+    return {name: version for name, version in closure.items() if name not in runtime}
+
+
+def _test_tool_pins(*, gate: bool) -> dict[str, str]:
+    """The constraints, plus what the requirements files pin themselves (ruff, xdist).
+
+    ``gate`` adds requirements-gate.txt, which not every venv installs. No package
+    may be pinned in two of these files: pip refuses two versions of one package,
+    and merging the files here would hide the disagreement.
+    """
+    files = {
+        DEV_CONSTRAINTS: _pins(DEV_CONSTRAINTS),
+        DEV_REQUIREMENTS: {
+            canonicalize_name(requirement.name): specifier.version
+            for requirement in map(Requirement, _requirement_lines(DEV_REQUIREMENTS))
+            for specifier in requirement.specifier
+            if specifier.operator == "=="
+        },
+    }
+    if gate:
+        files[GATE_REQUIREMENTS] = _pins(GATE_REQUIREMENTS)
+    pins: dict[str, str] = {}
+    for path, found in files.items():
+        twice = sorted(set(pins) & set(found))
+        assert not twice, f"{path.name} pins {twice}, which another test-tool file pins"
+        pins |= found
+    return pins
+
+
+def test_the_test_tool_pins_are_exactly_what_the_test_tools_install():
+    pins = set(_test_tool_pins(gate=_xdist_installed()))
+    closure = set(_test_tool_closure())
+    assert pins == closure, (
+        f"test tools with no pin: {sorted(closure - pins)}; pins nothing needs: "
+        f"{sorted(pins - closure)}. Fix {DEV_CONSTRAINTS.name}, or "
+        f"{GATE_REQUIREMENTS.name} for pytest-xdist and its dependencies."
+    )
+
+
+def test_installed_test_tools_match_their_pins():
+    pins = _test_tool_pins(gate=_xdist_installed())
+    drift = {
+        name: f"installed {installed}, pinned {pins[name]}"
+        for name, installed in sorted(_test_tool_closure().items())
+        if name in pins and Version(installed) != Version(pins[name])
+    }
+    assert not drift, (
+        f"this venv does not run the pinned test tools: {drift}. "
+        f"Resync it with:\n  {_test_tool_resync()}"
+    )
+
+
+def test_test_tool_pins_agree_with_the_other_constraints_files():
+    # gate=True even where xdist is not installed: these checks only read the files.
+    pins = _test_tool_pins(gate=True)
+    both = sorted(set(pins) & set(_production_pins()))
+    assert not both, (
+        f"test tools also pinned in {CONSTRAINTS.name}: {both}. "
+        f"Keep the production pin only."
+    )
+    maia3 = _pins(MAIA3_CONSTRAINTS)
+    conflicts = {
+        name: f"{pins[name]} and {maia3[name]}"
+        for name in sorted(set(pins) & set(maia3))
+        if Version(pins[name]) != Version(maia3[name])
+    }
+    assert not conflicts, (
+        f"the test-tool pins and {MAIA3_CONSTRAINTS.name} name different versions, "
+        f"so pip cannot install both: {conflicts}"
     )
 
 

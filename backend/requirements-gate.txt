@@ -1,4 +1,6 @@
 # Only the pre-push hook needs this, to run the backend tests in parallel. It
 # stays out of requirements-dev.txt because scripts/qualify_legacy_retirement_cost.py
 # requires that file to match the commit it benchmarks against, and CI runs serially.
-pytest-xdist>=3.8
+# Pinned exactly, dependency included; test_dependency_pins.py checks it where installed.
+pytest-xdist==3.9.0
+execnet==2.1.2

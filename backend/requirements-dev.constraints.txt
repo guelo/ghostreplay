@@ -1,0 +1,22 @@
+# Exact pins for what requirements-dev.txt adds to the runtime closure: pytest,
+# httpx2 (the TestClient transport) and their dependencies. The suite runs under
+# -W error, so an upstream release of any of them could turn CI red on its own.
+# ruff is pinned in requirements-dev.txt itself, pytest-xdist in
+# requirements-gate.txt.
+#
+# Applied on the command line (-c), not from requirements-dev.txt, because
+# scripts/qualify_legacy_retirement_cost.py requires that file to stay as it is.
+# Kept out of requirements.production.constraints.txt, which lists only what
+# Railway installs.
+#
+# httpcore2, httpx2, packaging and truststore are also Maia3 dependencies: move
+# them together with requirements-maia3.constraints.txt, or an install that uses
+# both files fails. test_dependency_pins.py holds every venv to these pins.
+httpcore2==2.16.2
+httpx2==2.16.2
+iniconfig==2.3.1
+packaging==26.3
+pluggy==1.7.0
+Pygments==2.21.1
+pytest==9.2.0
+truststore==0.10.5

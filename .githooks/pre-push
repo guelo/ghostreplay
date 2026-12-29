@@ -215,7 +215,7 @@ else
   {
     printf '\nBackend virtualenv is missing: backend/.venv/bin/python\n'
     printf 'Create it and install the pinned dependencies before pushing:\n'
-    printf '  cd backend && python3.12 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -c requirements.production.constraints.txt\n'
+    printf '  cd backend && python3.12 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt\n'
   } | tee -a "$backend_lint_log" >&2
   record_result "Backend lint" "FAILED" "$backend_lint_log"
   overall_status=1
@@ -229,7 +229,7 @@ if [ ! -x backend/.venv/bin/python ]; then
   {
     printf '\nBackend virtualenv is missing: backend/.venv/bin/python\n'
     printf 'Create it and install the pinned dependencies before pushing:\n'
-    printf '  cd backend && python3.12 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -c requirements.production.constraints.txt\n'
+    printf '  cd backend && python3.12 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt\n'
   } | tee -a "$backend_log" >&2
   record_result "Backend tests" "FAILED" "$backend_log"
   overall_status=1
@@ -249,7 +249,7 @@ else
     parallel_args=(-n 4 --dist loadfile)
   else
     printf '\npytest-xdist is not installed: running backend tests serially. To install it:\n'
-    printf '  cd backend && .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-gate.txt -c requirements.production.constraints.txt\n'
+    printf '  cd backend && .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-gate.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt\n'
   fi
   # A temp root of its own: pytest sessions that share the default one,
   # $TMPDIR/pytest-of-<user>, can break each other's cleanup of it, and `-W error` then

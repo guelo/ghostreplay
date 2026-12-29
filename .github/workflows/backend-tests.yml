@@ -66,6 +66,7 @@ jobs:
           cache-dependency-path: |
             backend/requirements.txt
             backend/requirements-dev.txt
+            backend/requirements-dev.constraints.txt
             backend/requirements.production.constraints.txt
       # Install the runtime closure at the versions Railway installs. Without -c
       # this resolves whatever is newest on the day the job runs, which is not
@@ -75,7 +76,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt -c requirements.production.constraints.txt
+          pip install -r requirements.txt -r requirements-dev.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt
       # Validate the migration's PostgreSQL dialect branch (partial unique index +
       # BigInteger), which Base.metadata.create_all does not exercise. up/down/up.
       - name: Alembic upgrade head
@@ -151,7 +152,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt -r requirements-maia3.txt -c requirements.production.constraints.txt
+          pip install -r requirements.txt -r requirements-dev.txt -r requirements-maia3.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt
           pip check
       # On Linux the Maia3 pins must equal what requirements-maia3.txt installs.
       - name: Check dependency pins

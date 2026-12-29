@@ -9,6 +9,9 @@
 # resolve these versions and pip check is clean. test_dependency_pins.py holds an
 # installed venv to them, and on Linux (the CI maia3-engine job) requires them to
 # equal that closure exactly.
+#
+# httpcore2, httpx2, packaging and truststore are also pinned in
+# requirements-dev.constraints.txt: change both files together.
 filelock==4.2.11
 fsspec==2026.9.0
 hf-xet==1.8.0
