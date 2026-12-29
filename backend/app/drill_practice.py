@@ -1,6 +1,7 @@
 """What a player has practised near one opening, from their saved games and drills (g-acsr).
 
-Read once when a scheduled drill starts. Every fact comes from saved rows, so none of it
+Read once when a scheduled drill starts, and once when the replies below its opening are
+listed afterwards (see drill_reply_tree). Every fact comes from saved rows, so none of it
 depends on whether the opening scores are current. The opening tree's edge counters are
 deliberately not used: they pass any move under 50 cp whatever the drill's limit was, and
 they count guided moves.
@@ -181,7 +182,7 @@ def _read_sessions(
             faced_plies = own_plies
         else:
             root_ply = drill.drill_root_reached_ply
-            own_plies = _accepted_plies(drill, set(line))
+            own_plies = accepted_plies(drill, set(line))
             faced_plies = {ply for ply in line if ply >= root_ply}
             fens_by_drill[session_id] = {
                 ply: position_key(fen) or ""
@@ -225,7 +226,8 @@ def _edge_at(line: dict[int, tuple[str, str]], ply: int) -> Edge | None:
     return (parent, position) if parent is not None and position is not None else None
 
 
-def _accepted_plies(drill, plies: set[int]) -> set[int]:
+def accepted_plies(drill, plies: set[int]) -> set[int]:
+    """The player's accepted plies among a confirmed drill's saved ``plies``."""
     root_ply = drill.drill_root_reached_ply
     if drill.drill_accepted_ply is None:
         return accepted_plies_from_line(

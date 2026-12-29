@@ -261,6 +261,7 @@ def test_start_drill_emits_drill_started(client, auth_headers, captured):
         "fallback_reason": None,
         "candidate_count": None,
         "scheduler_version": None,
+        "has_focus": False,
     }
 
 

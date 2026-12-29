@@ -23,6 +23,14 @@ from app.drill_progress import (
     replay_line_from_session,
     saved_accepted_ply,
 )
+from app.drill_reply_tree import (
+    REPLY_TREE_VERSION,
+    EmptyReason,
+    PracticeGap,
+    TreeGroup,
+    TreeReply,
+    load_reply_tree,
+)
 from app.drill_scheduler import (
     Anchor,
     SCHEDULER_VERSION,
@@ -396,6 +404,64 @@ class DrillSessionContract(BaseModel):
     previously_cleared: bool = False
     # NULL for an unscheduled drill. Set by /start and by reading the drill.
     assignment: DrillAssignmentInfo | None = None
+    # The reply-tree response this server offers. Missing from servers without one.
+    reply_tree_version: int = REPLY_TREE_VERSION
+
+
+class DrillTreeReply(BaseModel):
+    """One way to one opponent reply. The same position can appear in several rows."""
+
+    id: str
+    # Numbered, such as "7.f4".
+    san: str
+    position_fen: str
+    progress: DrillVariationProgress
+    # /start's schedule.reply, ready to send. Only /start checks the whole route.
+    pick: DrillReplyRequest
+    # Both sides' numbered moves from the opening through this reply.
+    preview: str
+    # The drill's focus lies on the way to this pick. False when there is no focus, and for
+    # the reply that leads to the focus itself.
+    within_focus: bool
+    child_group_ids: list[str]
+    # More groups exist below this reply than the response had room for.
+    children_truncated: bool
+    # /start's schedule.focus for practising below this reply. NULL when nothing there can
+    # be drilled, and focus_unavailable_reason then says why.
+    focus_option: DrillFocusRequest | None
+    focus_unavailable_reason: PracticeGap | None
+
+
+class DrillTreeGroup(BaseModel):
+    """One decision by the opponent. Never holds part of its replies."""
+
+    id: str
+    parent_reply_id: str | None
+    decision_fen: str
+    # The player's numbered move that led here. NULL at the opening itself.
+    player_move: str | None
+    # Replies in this group with a clear, whatever happened later or deeper.
+    cleared: int
+    total: int
+    replies: list[DrillTreeReply]
+
+
+class DrillReplyTree(BaseModel):
+    version: int = REPLY_TREE_VERSION
+    session_id: uuid.UUID
+    player_color: str
+    anchor: DrillAssignedAnchor
+    focus: DrillAssignedFocus | None
+    # The groups at the opening first, then level by level.
+    groups: list[DrillTreeGroup]
+    # The groups this drill went through, in order, up to its last accepted move.
+    played_group_ids: list[str]
+    # Something was left out. root_truncated says it includes groups at the opening itself;
+    # everything else is marked on the reply above it.
+    truncated: bool
+    root_truncated: bool
+    # Why there are no groups. NULL when there are some.
+    empty_reason: EmptyReason | None
 
 
 def _get_drill_or_404(db: Session, session_id: uuid.UUID) -> GameSession:
@@ -735,12 +801,40 @@ def _opening_metadata(opening_key: str, line: list[str] | None) -> DrillOpening:
     )
 
 
+def _anchor_info(anchor: Anchor, route: list[str] | None) -> DrillAssignedAnchor:
+    """``route`` passes the anchor. It names one with no line that is no longer registered."""
+    line = anchor.line or (route and route[: anchor_ply(route, anchor.fen)])
+    return DrillAssignedAnchor(
+        **_opening_metadata(anchor.fen, line).model_dump(),
+        line=anchor.line,
+        route_mode=anchor.route_mode,
+    )
+
+
+def _assigned_anchor(assignment: DrillAssignment) -> Anchor:
+    return Anchor(
+        assignment.anchor_fen,
+        decode_uci_line(assignment.anchor_line),
+        assignment.anchor_route_mode,
+    )
+
+
+def _assigned_focus(assignment: DrillAssignment | None) -> Focus | None:
+    if assignment is None or assignment.focus_fen is None:
+        return None
+    return Focus(assignment.focus_fen, decode_uci_line(assignment.focus_line) or [])
+
+
+def _focus_info(focus: Focus | None) -> DrillAssignedFocus | None:
+    return DrillAssignedFocus(fen=focus.fen, line=focus.line) if focus is not None else None
+
+
 def _assignment_info(
     session: GameSession, assignment: DrillAssignment, target: DrillOpening
 ) -> DrillAssignmentInfo:
     routing = routing_view(get_opening_graph())
     route = decode_uci_line(session.drill_line)
-    anchor_line = decode_uci_line(assignment.anchor_line)
+    anchor = _assigned_anchor(assignment)
     try:
         route_map = route_map_for_session(routing, session, assignment)
         guide = guide_sans(routing, route_map, START_POSITION_FEN)
@@ -753,18 +847,8 @@ def _assignment_info(
         fallback_reason=assignment.fallback_reason,
         candidate_count=assignment.candidate_count,
         scheduler_version=assignment.scheduler_version,
-        anchor=DrillAssignedAnchor(
-            **_opening_metadata(assignment.anchor_fen, anchor_line or route).model_dump(),
-            line=anchor_line,
-            route_mode=assignment.anchor_route_mode,
-        ),
-        focus=(
-            DrillAssignedFocus(
-                fen=assignment.focus_fen, line=decode_uci_line(assignment.focus_line) or []
-            )
-            if assignment.focus_fen is not None
-            else None
-        ),
+        anchor=_anchor_info(anchor, route),
+        focus=_focus_info(_assigned_focus(assignment)),
         target=(
             DrillAssignedTarget(
                 position_fen=assignment.position_fen,
@@ -1043,6 +1127,9 @@ def start_drill(
             "scheduler_version": (
                 assignment.scheduler_version if assignment is not None else None
             ),
+            # Older events have no such property, which is not the same as False. The focus
+            # itself is never sent.
+            "has_focus": assignment is not None and assignment.focus_fen is not None,
         },
     )
     return contract
@@ -1088,6 +1175,86 @@ def get_drill_progress(
     return DrillProgressResponse(
         session_id=session_id,
         variations={position: _progress(h) for position, h in histories.items()},
+    )
+
+
+def _tree_reply(reply: TreeReply) -> DrillTreeReply:
+    line = list(reply.parent_line)
+    return DrillTreeReply(
+        id=reply.id,
+        san=reply.san,
+        position_fen=reply.position_fen,
+        progress=_progress(reply.history),
+        pick=DrillReplyRequest(parent_fen=reply.parent_fen, uci=reply.uci, line=line),
+        preview=reply.preview,
+        within_focus=reply.within_focus,
+        child_group_ids=list(reply.child_group_ids),
+        children_truncated=reply.children_truncated,
+        focus_option=(
+            DrillFocusRequest(fen=reply.position_fen, line=[*line, reply.uci])
+            if reply.practice_gap is None
+            else None
+        ),
+        focus_unavailable_reason=reply.practice_gap,
+    )
+
+
+def _tree_group(group: TreeGroup) -> DrillTreeGroup:
+    return DrillTreeGroup(
+        id=group.id,
+        parent_reply_id=group.parent_reply_id,
+        decision_fen=group.decision_fen,
+        player_move=group.player_move,
+        cleared=sum(reply.history.clear_count > 0 for reply in group.replies),
+        total=len(group.replies),
+        replies=[_tree_reply(reply) for reply in group.replies],
+    )
+
+
+@router.get("/{session_id}/reply-tree", response_model=DrillReplyTree)
+def get_drill_reply_tree(
+    session_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    user: TokenPayload = Depends(get_current_user),
+) -> DrillReplyTree:
+    """The replies below the opening, this drill's own results included.
+
+    For choosing the next drill, so only once this one has stopped. Never builds a drill's
+    route: see drill_reply_tree.
+    """
+    session = _get_drill_or_404(db, session_id)
+    _ensure_owner(session, user)
+    if (
+        session.session_mode != DRILL_SESSION_MODE
+        or session.drill_state == "converted"
+        or not session.drill_opening_key
+    ):
+        raise HTTPException(status_code=400, detail="Session is not a drill")
+    # A recorded failure is over for the player before the session itself ends.
+    if session.status == "active" and session.drill_state != "failed":
+        raise HTTPException(status_code=409, detail="Drill is still being played")
+    assignment = db.get(DrillAssignment, session_id)
+    anchor = (
+        _assigned_anchor(assignment)
+        if assignment is not None
+        else Anchor(
+            session.drill_opening_key,
+            decode_uci_line(session.drill_line),
+            session.drill_route_mode,
+        )
+    )
+    focus = _assigned_focus(assignment)
+    tree = load_reply_tree(db, routing_view(get_opening_graph()), session, anchor, focus)
+    return DrillReplyTree(
+        session_id=session_id,
+        player_color=session.player_color,
+        anchor=_anchor_info(anchor, tree.prefix or decode_uci_line(session.drill_line)),
+        focus=_focus_info(focus),
+        groups=[_tree_group(group) for group in tree.groups],
+        played_group_ids=list(tree.played_group_ids),
+        truncated=tree.truncated,
+        root_truncated=tree.root_truncated,
+        empty_reason=tree.empty_reason,
     )
 
 

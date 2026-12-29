@@ -10,6 +10,8 @@ from app.models import Blunder, DrillAssignment, Position, SessionMove
 from app.ply_coordinates import ply_after
 from scripts.report_drill_variety import (
     BEFORE,
+    EXPLICIT,
+    FOCUSED,
     GHOST,
     LINE_CLEAR_LIVE,
     LOCAL,
@@ -98,6 +100,43 @@ def test_drills_that_say_nothing_about_choice_are_separated(db_session):
     for period in (BEFORE, SCHEDULED):
         assert [d.excluded for d in _period(drills, period)] == [RETRY, UNREACHED]
         assert measure(_period(drills, period)).drills == 0
+
+
+def test_focused_practice_is_separate_and_still_teaches_moves(db_session):
+    def focus(session):
+        assignment = db_session.get(DrillAssignment, session.id)
+        assignment.focus_fen, assignment.focus_line = _fen(NAJDORF), " ".join(NAJDORF)
+        db_session.commit()
+
+    for hours in range(12):
+        _scheduled(db_session, REPLIES[hours % 5], 100 + hours)
+    ordinary = measure(_load(db_session))
+    # A retry and a pick keep their own reason. An unreached focused drill is still focused.
+    focus(_scheduled(db_session, "Bg5", 105.5, kind="retry", draw=None))
+    focus(_scheduled(db_session, "Bg5", 106.5, kind="explicit", draw=None))
+    focus(_scheduled(db_session, "Bg5", 107.5))
+    focus(_scheduled(db_session, "Bg5", 108.5, root=None))
+    drills = _load(db_session)
+    assert [d.excluded for d in drills if d.excluded] == [RETRY, EXPLICIT, FOCUSED, FOCUSED]
+    # Neither the windows nor the repeat rates notice them; the totals do.
+    assert measure(drills) == ordinary and ordinary.windows == 3
+    output = render(drills)
+    assert "left out: focused practice       2" in output
+    assert "other drills: 15" in output
+
+    # White needs a known move at this opening, and only the focused drill supplies one.
+    line = _ucis("e4", "c5", "Nf3", "d6")
+    white = dict(root=2, target=_fen(line[:2]), color="white", accepted=3)
+    taught = _save(db_session, line, hours=200, **white)
+    db_session.add(DrillAssignment(
+        session_id=taught.id, user_id=USER, player_color="white", kind="next",
+        draw="fallback", fallback_reason="no_known_move", anchor_fen=_fen(line[:2]),
+        anchor_route_mode="auto", scheduler_version=1, created_at=taught.started_at,
+    ))
+    db_session.flush()
+    focus(taught)
+    _save(db_session, line, hours=201, **white)
+    assert [d.excluded for d in _load(db_session) if d.group[1] == "white"] == [FOCUSED, None]
 
 
 def test_guided_replies_never_count(db_session):

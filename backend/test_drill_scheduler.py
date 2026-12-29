@@ -708,6 +708,74 @@ def test_analytics_names_the_chosen_opening_and_never_the_reply(client, auth_hea
     assert body["opening_key"] not in props.values()
 
 
+def test_analytics_says_only_whether_there_was_a_focus(client, auth_headers):
+    focus = {"fen": _fen(BG5), "line": BG5}
+    pick = _pick(LINE[:13], focus=focus)
+    with patch("app.api.drills.capture") as capture:
+        _start(client, auth_headers)
+        _start(client, auth_headers, **NEXT)
+        _start(client, auth_headers, schedule={"kind": "next", "focus": focus})
+        picked = _start(client, auth_headers, **pick).json()
+        _start(client, auth_headers, retry_of_session_id=picked["session_id"])
+        _start(client, auth_headers, **_pick(BG5))
+        # The opening itself is not a narrower focus, so none is saved.
+        opening = {"fen": _fen(NAJDORF), "line": NAJDORF}
+        _start(client, auth_headers, schedule={"kind": "next", "focus": opening})
+    events = [call.args[2] for call in capture.call_args_list if call.args[1] == "drill_started"]
+    assert [props["has_focus"] for props in events] == [
+        False, False, True, True, True, False, False
+    ]
+    for props in events:
+        assert props["opening_key"] == _fen(NAJDORF)
+        assert _fen(BG5) not in props.values() and BG5 not in props.values()
+
+
+def test_what_the_reply_tree_offers_can_be_started(client, auth_headers, db_session):
+    main = _ucis(
+        "e4", "c5", "Nf3", "d6", "d4", "cxd4", "Nxd4", "Nf6", "Nc3", "a6",
+        "Bg5", "e6", "f4", "Qc7", "Qf3", "b5", "f5",
+    )
+    finished = _save(db_session, main, root=10, target=_fen(NAJDORF), accepted=16)
+    tree = client.get(
+        f"/api/drills/{finished.id}/reply-tree", headers=auth_headers(user_id=USER)
+    ).json()
+    groups = {group["id"]: group for group in tree["groups"]}
+    played = [groups[i] for i in tree["played_group_ids"]]
+    assert [group["total"] for group in played] == [11, 7, 2, 3]
+
+    def start(**schedule):
+        anchor = tree["anchor"]
+        return _start(
+            client, auth_headers, target=anchor["opening_key"], line=anchor["line"],
+            route_mode=anchor["route_mode"], schedule=schedule,
+        )
+
+    # The first and last reply of each decision, so 8.Bxf6 is among them: a leaf.
+    for group in played:
+        for reply in (group["replies"][0], group["replies"][-1]):
+            started = start(kind="explicit", reply=reply["pick"])
+            assert started.status_code == 201, started.text
+            assert started.json()["opening_key"] == reply["position_fen"]
+    rows = {r["preview"]: r for g in tree["groups"] for r in g["replies"]}
+    bg5, f4 = rows["6.Bg5"], rows["6.Bg5 e6 7.f4"]
+    qf3, bf6 = (rows[f"6.Bg5 e6 7.f4 Qc7 {san}"] for san in ("8.Qf3", "8.Bxf6"))
+    assert bf6["focus_option"] is None
+    for reply in (bg5, f4, qf3):
+        started = start(kind="next", focus=reply["focus_option"]).json()
+        assert started["assignment"]["focus"] == reply["focus_option"]
+        assert started["assignment"]["fallback_reason"] is None
+        assert started["assignment"]["candidate_count"] > 0
+
+    focus = f4["focus_option"]
+    assert start(kind="explicit", reply=qf3["pick"], focus=focus).status_code == 201
+    # The focused reply itself, and one beside it, are outside the focus.
+    for outside in (f4, bg5):
+        assert start(kind="explicit", reply=outside["pick"], focus=focus).status_code == 422
+    # Only the start judges the route: one the tree never offered is refused there.
+    skipping = {"parent_fen": _fen(RUY[:4]), "uci": RUY[4], "line": RUY[:4]}
+    assert start(kind="explicit", reply=skipping).status_code == 422
+
+
 def test_an_unregistered_target_can_be_drilled(client, auth_headers):
     assert get_opening_roots().get_root(_fen(BG5)) is None
     body = _start(client, auth_headers, **_pick(BG5)).json()

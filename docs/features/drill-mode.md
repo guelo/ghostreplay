@@ -287,6 +287,46 @@ A drill that ends also writes any clear it earned but never saved, with an unkno
 `backend/scripts/backfill_drill_variation_clears.py` does the same for older drills. It
 is a dry run unless given `--apply`.
 
+## The replies below an opening
+
+`GET /api/drills/{id}/reply-tree` lists the book replies below the anchor and what the
+player has achieved on each, for choosing the next drill. No control shows it yet. Every
+drill contract carries `reply_tree_version`, so a browser can tell whether the server has it.
+
+It is read once a drill has stopped: a recorded failure counts even while the session is
+still active, and a drill still being played answers `409`. It writes nothing. Unlike
+`/progress`, it includes the drill that just ended.
+
+- **What is listed.** The tree follows only moves the player knows, by the scheduler's rule,
+  and lists every opponent book reply there, faced or not. Replies are grouped by decision. A
+  group counts its replies and those with a clear. A later miss, a repeated clear or anything
+  deeper never changes that count. The player's own choices are separate groups, the one
+  played in most sessions first.
+- **Rows are ways, not positions.** A row's ID is the line to it. Two move orders into one
+  position are two rows with the same progress.
+- **The played path.** `played_group_ids` follows the drill's saved moves up to its last
+  accepted one. It stops for good at a gap, an unknown move, a repeated position or the first
+  move outside the book, even if play comes back. A missed move never opens a group.
+- **What a row offers.** `pick` and `focus_option` are the `reply` and `focus` to send to
+  `/start`. Without a focus option, `focus_unavailable_reason` says whether the book has no
+  reply below or the player knows no move there. `within_focus` says whether a pick keeps the
+  drill's focus. The reply that leads to the focus does not.
+- **Limits.** Lines repeat no position and have at most 80 plies, the reply included. A
+  response holds at most 256 replies, in whole groups: the drill's own line first, then the
+  player's other moves beside it, the path to the focus, and the rest level by level. That
+  line runs to the last accepted move, or to the target after a miss on the very next move, so
+  the reply just missed is listed even though the played path stops short of it.
+  `children_truncated` marks a reply with more below it and `root_truncated` missing groups
+  at the opening. Neither is the end of the book.
+- **Nothing to show.** `empty_reason` says why: the anchor is outside the book, its line
+  cannot be used, the book has no replies there, or the player knows no move there. An `auto`
+  anchor whose own line has a move outside the book cannot be used: every pick would follow
+  that line, and `/start` refuses those.
+
+A listed line is not a checked route. Checking hundreds would take seconds and empty the
+route cache that live drills use, so the tree never builds one. `/start` decides, and a
+browser must handle its refusal.
+
 ## Strictness and terminal outcomes
 
 Before the root, leaving the accepted route fails the drill. After the root, strictness
@@ -378,6 +418,14 @@ which counts the replies really played in both periods. Never compare assigned t
 Its last section compares first replies before and after Maia3 began to choose them where
 the book has none, which needed no migration and no browser change.
 
+In the report's main figures, retries, replies the player picked and practice under a focus
+are counted apart, in that order, and stay out of the windows and repeat rates. The
+`drill_started` event says only whether there was a focus, in `has_focus`. Events from before
+the property existed lack it, which is not the same as `false`.
+
+The reply tree needs no migration or backfill. The backend goes out before any control that
+uses it, and older browsers ignore the new fields.
+
 ## Authorities
 
 - Lifecycle and route validation:
@@ -388,6 +436,8 @@ the book has none, which needed no migration and no browser change.
 - Which replies can be picked, and how:
   [backend/app/drill_scheduler.py](../../backend/app/drill_scheduler.py) and
   [backend/app/drill_practice.py](../../backend/app/drill_practice.py).
+- The replies below an opening after a drill:
+  [backend/app/drill_reply_tree.py](../../backend/app/drill_reply_tree.py).
 - Maia3's first reply where the book has none:
   [backend/app/drill_first_reply.py](../../backend/app/drill_first_reply.py).
 - Clears, runs and the retried line:

@@ -14,6 +14,8 @@ players in general.
 Drills are grouped by player, colour and the opening the player chose. A reply counts when
 it is a book reply below that opening, played at or after the drill's target. Guided
 replies never count. ``--scheduler-live`` defaults to the first saved assignment.
+Drills the player narrowed to a focus are left out like their own picks, and counted
+separately, because a repeat there is what they asked for.
 
 The last section is about the second change. It takes the first opponent reply after the
 chosen opening from every drill that is not a retry, book reply or not, and splits the
@@ -82,11 +84,12 @@ SOURCE_NAMES = {"ghost_path": STEERED, "backend_engine": MAIA, "local_fallback":
 # Why a drill is left out of the variety measures, in the order it is decided.
 RETRY = "retry"
 EXPLICIT = "picked by the player"
+FOCUSED = "focused practice"
 UNREACHED = "never reached the target"
 NOTHING = "no reply to choose"
 SINGLE = "one reply to choose"
 UNFACED = "no book reply played"
-EXCLUSIONS = (RETRY, EXPLICIT, UNREACHED, NOTHING, SINGLE, UNFACED)
+EXCLUSIONS = (RETRY, EXPLICIT, FOCUSED, UNREACHED, NOTHING, SINGLE, UNFACED)
 
 
 @dataclass(frozen=True)
@@ -136,7 +139,7 @@ def _assignment_rows(db: Session) -> list:
         select(
             DrillAssignment.session_id, DrillAssignment.anchor_fen, DrillAssignment.kind,
             DrillAssignment.draw, DrillAssignment.created_at,
-            DrillAssignment.scheduler_version,
+            DrillAssignment.scheduler_version, DrillAssignment.focus_fen,
         )
     ).all()
 
@@ -205,12 +208,11 @@ def load_drills(
                 # The opening itself is not a reply below it.
                 if edge[1] in targets and edge[1] != anchor
             )
-            kind = assignments[row.id].kind if row.id in assignments else None
             choices = len(build_reply_pool(routing, anchor, color, known).candidates)
             drills.append(Drill(
                 group=(user_id, color, anchor),
                 period=_period(as_utc(row.started_at), scheduler_live),
-                excluded=_exclusion(row, kind, choices, faced),
+                excluded=_exclusion(row, assignments.get(row.id), choices, faced),
                 faced=faced,
                 reached=row.drill_root_reached_ply is not None,
                 cleared=row.drill_cleared_at is not None,
@@ -229,11 +231,15 @@ def _is_retry(row, kind: str | None) -> bool:
     return kind == "retry" or row.drill_replay_line is not None
 
 
-def _exclusion(row, kind: str | None, choices: int, faced: Sequence[str]) -> str | None:
+def _exclusion(row, assignment, choices: int, faced: Sequence[str]) -> str | None:
+    """``assignment`` is None for a drill the server did not schedule."""
+    kind = assignment.kind if assignment is not None else None
     if _is_retry(row, kind):
         return RETRY
     if kind == "explicit":
         return EXPLICIT
+    if assignment is not None and assignment.focus_fen is not None:
+        return FOCUSED
     if row.drill_root_reached_ply is None:
         return UNREACHED
     if choices == 0:
