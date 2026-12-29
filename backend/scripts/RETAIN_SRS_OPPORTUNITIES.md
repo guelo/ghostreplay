@@ -302,8 +302,8 @@ COMMIT, because the deferred completeness assertion only runs at COMMIT — a
 partial purge rolls back rather than leaving orphaned summaries behind a deleted
 prefix.
 
-Lock order is user → retention state → parent rows. No trigger takes a user lock,
-so none can invert it.
+Lock order is user → retention state → parent rows → evidence counters. No trigger
+takes a user lock, so none can invert it.
 
 It reaches **folded** evidence too. Those raw rows are already deleted, so what
 is left is the `opportunity_fold_batches` manifest that describes them and the
@@ -324,6 +324,12 @@ with no cascade, and all four go first: `session_moves.target_blunder_id` and
 earned in. **The user's Elo and games-played chain resets.** That is what deleting
 a whole training history means; say so before running it, do not discover it from
 a foreign key error.
+
+It advances the user's `evidence_seq` for both colors in the same transaction, so
+opening scores built before the purge go stale and are rebuilt the next time they
+are read. The purge does not request that rebuild: until it finishes, a read can
+still show the old scores. A caller inside the app should request a recompute for
+both colors after its COMMIT, as removing imported games does.
 
 A single-blunder deletion does **not** go through this helper. It cascades through
 its own foreign keys.

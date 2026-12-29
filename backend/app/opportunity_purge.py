@@ -18,8 +18,9 @@ What this is NOT:
   applies.
 
 Lock order is fixed and stated once: the user row, then that user's retention
-state, then the parent rows. Every trigger involved deliberately takes no user
-lock at all, so no trigger can invert this order behind a parent-row lock.
+state, then the parent rows, and last the evidence counters. Every trigger
+involved deliberately takes no user lock at all, so no trigger can invert this
+order behind a parent-row lock.
 
 Folded evidence is included. The raw rows of a folded batch are already deleted,
 so what this has to remove instead is the manifest that describes them — and the
@@ -59,6 +60,7 @@ from app.models import (
     User,
     UserOpportunityRetentionState,
 )
+from app.opening_cache import bump_evidence_seq
 from app.opportunity_retention import database_clock
 from app.opportunity_store import ensure_retention_state
 from app.row_locks import for_no_key_update
@@ -249,4 +251,9 @@ def purge_user_training_history(db: Session, *, user_id: int) -> dict[str, int]:
             UserOpportunityRetentionState.user_id == user_id
         )
     ).rowcount
+    # Opening scores are built from the rows deleted above. Without this, a batch
+    # built before the purge would still pass the freshness check. Last, because
+    # every other writer also takes the counters after its evidence rows.
+    for color in ("white", "black"):
+        bump_evidence_seq(db, user_id, color)
     return counts

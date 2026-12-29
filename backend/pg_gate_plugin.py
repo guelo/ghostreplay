@@ -282,6 +282,7 @@ REQUIRED_PG_GATE_TESTS = frozenset({
     "test_opportunity_lifecycle_pg.py::test_the_fold_transfer_marker_allows_the_controlled_deletion",
     "test_opportunity_lifecycle_pg.py::test_deleting_the_parent_blunder_cascades_through_the_frozen_guard",
     "test_opportunity_lifecycle_pg.py::test_purge_deletes_every_piece_of_a_frozen_users_training_state",
+    "test_opportunity_lifecycle_pg.py::test_a_purge_makes_opening_scores_built_before_it_stale",
     "test_opportunity_lifecycle_pg.py::test_a_partial_purge_fails_at_commit_and_rolls_back",
     "test_opportunity_lifecycle_pg.py::test_the_purge_escape_requires_an_exact_mode_and_owner_match",
     "test_opportunity_lifecycle_pg.py::test_the_purge_marker_does_not_survive_the_transaction",

@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import chess
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import InternalError, ProgrammingError
@@ -33,6 +34,13 @@ from app.models import (
     SessionMove,
     User,
     UserOpportunityRetentionState,
+)
+from app.opening_cache import (
+    RecomputeDisposition,
+    list_cached_opening_scores,
+    proven_fresh_opening_scores,
+    recompute_opening_scores,
+    recompute_opening_scores_if_needed,
 )
 from app.opportunity_purge import (
     PURGE_MODE_SETTING,
@@ -167,6 +175,37 @@ def _seed_targeting(db, *, user_id: int, session, blunder) -> None:
             recorded_at=started_at,
         )
     )
+    db.flush()
+
+
+def _seed_scored_game(db, *, user_id: int, color: str, started_at: datetime) -> None:
+    """Add an ended game with real opening moves, which is what opening scores need."""
+    session = GameSession(
+        id=uuid.uuid4(),
+        user_id=user_id,
+        started_at=started_at,
+        ended_at=started_at,
+        status="ended",
+        engine_elo=1500,
+        player_color=color,
+    )
+    db.add(session)
+    db.flush()
+    board = chess.Board()
+    for ply, san in enumerate(("e4", "e5", "Nf3", "Nc6")):
+        fen_before = board.fen()
+        board.push_san(san)
+        db.add(
+            SessionMove(
+                session_id=session.id,
+                move_number=ply // 2 + 1,
+                color="black" if ply % 2 else "white",
+                move_san=san,
+                fen_before=fen_before,
+                fen_after=board.fen(),
+                eval_delta=0,
+            )
+        )
     db.flush()
 
 
@@ -535,6 +574,50 @@ def test_purge_deletes_every_piece_of_a_frozen_users_training_state(
             assert db.execute(
                 text(f"SELECT count(*) FROM {table} WHERE {column} = :v"), {"v": value}
             ).scalar_one() == 0
+    finally:
+        db.close()
+
+
+def test_a_purge_makes_opening_scores_built_before_it_stale(pg_session_factory):
+    """The scores describe games the purge deleted, so they must not pass as fresh.
+
+    The next recompute then has to replace them, although no evidence is left.
+    """
+    colors = ("white", "black")
+
+    def fresh(db) -> dict[str, bool]:
+        return {
+            color: proven_fresh_opening_scores(db, 7022, color)[2] for color in colors
+        }
+
+    db = pg_session_factory()
+    try:
+        started_at = datetime.now(timezone.utc) - timedelta(days=5)
+        _seed(db, user_id=7022, started_at=started_at, targeted=True)
+        for color in colors:
+            _seed_scored_game(db, user_id=7022, color=color, started_at=started_at)
+        db.commit()
+        for color in colors:
+            recompute_opening_scores(db, 7022, color)
+            assert list_cached_opening_scores(db, 7022, color)[1]
+        assert fresh(db) == {"white": True, "black": True}
+
+        # The history is still there after a rollback, and so are its scores.
+        purge_user_training_history(db, user_id=7022)
+        db.rollback()
+        assert fresh(db) == {"white": True, "black": True}
+
+        purge_user_training_history(db, user_id=7022)
+        db.commit()
+        assert fresh(db) == {"white": False, "black": False}
+
+        for color in colors:
+            result = recompute_opening_scores_if_needed(db, 7022, color)
+            assert (result.disposition, result.reason) == (
+                RecomputeDisposition.REBUILT,
+                "evidence_change",
+            )
+            assert not list_cached_opening_scores(db, 7022, color)[1]
     finally:
         db.close()
 
