@@ -1220,9 +1220,14 @@
 
 /* The text wraps before the button does. In the 240px moves column, a button on its own
    row would leave the move list about one row tall. */
-.drill-clear-strip__summary {
+.drill-clear-strip__body {
+    position: relative;
     flex: 1 1 6.5rem;
     min-width: 0;
+}
+
+.drill-clear-strip__summary {
+    transition: opacity 200ms ease-out;
 }
 
 .drill-clear-strip__detail {
@@ -1236,6 +1241,103 @@
     font-size: 0.85rem;
     font-weight: 600;
     color: var(--text-primary);
+}
+
+/* A first clear is laid over the summary, which keeps its space, so neither the strip nor
+   the board can move. */
+
+.drill-clear-strip--noticed {
+    /* Above the board's shadow, which would grey the tint on phones. */
+    position: relative;
+    z-index: 1;
+    border-color: #7db997;
+    border-left-color: #158653;
+    background: linear-gradient(115deg, #def4e5 0%, #dff5e6 42%, #f3f4e9 92%);
+    box-shadow: 0 2px 8px #2239281c;
+}
+
+/* Not visibility: hidden. That would take the headline's live region away and announce
+   "Line cleared" again when it came back. */
+.drill-clear-strip--noticed .drill-clear-strip__summary {
+    opacity: 0;
+    transition: none;
+}
+
+.drill-clear-strip__notice {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.drill-clear-strip__first-clear {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 100%;
+    color: #0b4832;
+    line-height: 1.1;
+    animation: drill-first-clear-in 220ms ease-out;
+}
+
+@keyframes drill-first-clear-in {
+    from {
+        transform: translateY(4px);
+        opacity: 0;
+    }
+}
+
+.drill-clear-strip__check {
+    flex: none;
+    width: 25px;
+    height: 25px;
+    color: #11784c;
+}
+
+/* A new best goes beside the move where there is room, otherwise below it. */
+.drill-clear-strip__achievement {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 8px;
+    min-width: 0;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.drill-clear-strip__eyebrow {
+    flex: 0 0 100%;
+    color: #216644;
+    font-size: 9.8px;
+    font-weight: 740;
+    letter-spacing: 1px;
+    line-height: 1.45;
+    text-transform: uppercase;
+}
+
+.drill-clear-strip__move {
+    font-size: 22px;
+    font-weight: 775;
+    letter-spacing: -0.6px;
+}
+
+.drill-clear-strip__move--long {
+    font-size: 15px;
+    line-height: 1.3;
+}
+
+.drill-clear-strip__best {
+    font-size: 11.5px;
+    font-weight: 650;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .drill-clear-strip__summary {
+        transition: none;
+    }
+
+    .drill-clear-strip__first-clear {
+        animation: none;
+    }
 }
 
 .drill-stop-banner__header {
@@ -2574,6 +2676,25 @@
     .game-page .drill-clear-strip__detail {
         margin-top: 0;
         font-size: 0.72rem;
+    }
+
+    .drill-clear-strip__first-clear {
+        gap: 11px;
+        padding-left: 4px;
+    }
+
+    .drill-clear-strip__check {
+        width: 28px;
+        height: 28px;
+    }
+
+    .drill-clear-strip__eyebrow {
+        font-size: 10px;
+        letter-spacing: 1.3px;
+    }
+
+    .drill-clear-strip__move:not(.drill-clear-strip__move--long) {
+        font-size: 20px;
     }
 }
 

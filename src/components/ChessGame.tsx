@@ -101,12 +101,15 @@ import GameOpeningLineage from "./GameOpeningLineage";
 import PostGameBanner from "./chess-game/ui/PostGameBanner";
 import { shouldRenderPostGameBanner } from "./chess-game/ui/PostGameBanner.helpers";
 import { useSessionAccuracy } from "../hooks/useSessionAccuracy";
-import DrillClearStrip from "./chess-game/ui/DrillClearStrip";
+import DrillClearStrip, {
+  type DrillClearNotice,
+} from "./chess-game/ui/DrillClearStrip";
 import DrillGuide from "./chess-game/ui/DrillGuide";
 import DrillStopActions from "./chess-game/ui/DrillStopActions";
 import {
   DRILL_CLEAR_RUN,
   currentVariation,
+  drillClearLabel,
   drillClearReply,
   drillRun,
   numberedMove,
@@ -156,6 +159,9 @@ const resolveStrictnessCp = (
   strictnessCp: number | null,
   strictness: "strict" | "standard" | "lenient" | null,
 ) => strictnessCp ?? STRICTNESS_TIER_THRESHOLDS[strictness ?? "standard"];
+
+/** Its best is kept apart, so replacing the notice cannot lose it. */
+type FirstClear = Omit<DrillClearNotice, "best">;
 
 type DrillRecovery =
   | { kind: "analysis"; result: Extract<PlayerMoveApplyResult, { applied: true }> }
@@ -413,10 +419,23 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     },
     [],
   );
-  // The run has just passed the player's earlier best. At most once per drill, and never
-  // while a card is up.
-  const [runToast, setRunToast] = useState<number | null>(null);
-  const runToastSessionRef = useRef<string | null>(null);
+  // The run that passed the player's earlier best, until it has been announced: inside the
+  // first-clear notice when there is one, otherwise as a notification on the board. At
+  // most once per drill.
+  const [newBestRun, setNewBestRun] = useState<number | null>(null);
+  const newBestSessionRef = useRef<string | null>(null);
+  // A reply below the target cleared for the first time, named in the strip. It may be
+  // waiting for something else on screen. The server reports a first clear only once, so
+  // it is kept until it has been seen, or until a newer one replaces it.
+  const [clearNotice, setClearNoticeState] = useState<FirstClear | null>(null);
+  // For the async continuations that set it, which must not wait for a render.
+  const clearNoticeRef = useRef<FirstClear | null>(null);
+  // Counts saves as they are sent, so a slow answer cannot pass for a newer clear.
+  const drillSaveNonceRef = useRef(0);
+  const setClearNotice = useCallback((notice: FirstClear | null) => {
+    clearNoticeRef.current = notice;
+    setClearNoticeState(notice);
+  }, []);
   // A drill's one reward card, for its own target. It has the lowest claim on the slot:
   // it is only good news, and the pips and the strip have already said it.
   const triggerDrillClearFanfare = useCallback(
@@ -426,11 +445,11 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       { coversNewBest }: { coversNewBest: boolean },
     ) => {
       if (srsFailActiveRef.current) return;
-      // It replaces a notification that is still up. When the finish is itself the new
-      // best, the card stands in for the drill's only notification, so replaying the
-      // finish after a takeback stays quiet. Otherwise a later best can still show.
-      if (coversNewBest) runToastSessionRef.current = sessionId;
-      setRunToast(null);
+      // It stands in for any best up to the finish. When the finish is itself the new
+      // best, that was the drill's only announcement, so replaying the finish after a
+      // takeback stays quiet. A best from a later move waits: this save was a slow one.
+      if (coversNewBest) newBestSessionRef.current = sessionId;
+      setNewBestRun((run) => (run !== null && run > DRILL_CLEAR_RUN ? run : null));
       endGameFanfareNonceRef.current += 1;
       setEndGameFanfare({ id: endGameFanfareNonceRef.current, announcement });
     },
@@ -476,12 +495,14 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       } else {
         setDrillCorrection(null);
       }
-      // Nothing may cover the arrows. The game is not over here, so this cannot
-      // drop a genuine game-end card.
+      // Nothing may cover the arrows or compete with them. The game is not over here,
+      // so this cannot drop a genuine game-end card.
       setEndGameFanfare(null);
+      setNewBestRun(null);
+      setClearNotice(null);
       setViewIndex(result.moveIndex - 1);
     },
-    [setViewIndex],
+    [setClearNotice, setViewIndex],
   );
   const [showPostGamePrompt, setShowPostGamePrompt] = useState(false);
   const [analysisMapSnapshot, setAnalysisMapSnapshot] = useState(
@@ -988,16 +1009,32 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     isPlayersTurn &&
     isViewingLive &&
     !chess.isGameOver();
-  const blocksStreakToast =
+  const isBoardPromptOpen =
     (showStartOverlay &&
       (!isGameActive || isStoppedDrill || canStartDrillWhileGameActive)) ||
     showRevertWarning ||
     showResignWarning ||
     pendingPromotion !== null ||
-    blunderAlert !== null ||
+    blunderAlert !== null;
+  const blocksStreakToast =
+    isBoardPromptOpen ||
     isReviewMomentActive ||
     resolvedReview !== null ||
     showRehookToast;
+  // Ghost review notices are left out: they stay on the board, away from the strip, and
+  // resolvedReview would hold back a clear earned by answering one.
+  const isCardOrSpotlightUp = endGameFanfare !== null || srsFailTrigger !== null;
+  const isClearNoticeShown =
+    clearNotice !== null && !isBoardPromptOpen && !isCardOrSpotlightUp;
+  const isBestToastShown =
+    newBestRun !== null &&
+    clearNotice === null &&
+    isActiveDrill &&
+    !blocksStreakToast &&
+    !isCardOrSpotlightUp;
+  // The run may have grown since. A takeback shortens it, but not the best.
+  const announcedBest =
+    newBestRun === null ? null : Math.max(newBestRun, currentDrillRun);
 
   const statusText = deriveStatusText(chess);
 
@@ -2009,15 +2046,29 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
 
   const announceBestRun = useCallback((sessionId: string, run: number) => {
     if (
-      runToastSessionRef.current === sessionId ||
-      srsFailActiveRef.current ||
-      endGameFanfareActiveRef.current
+      newBestSessionRef.current === sessionId ||
+      endGameFanfareActiveRef.current ||
+      clearNoticeRef.current !== null
     ) {
       return;
     }
-    runToastSessionRef.current = sessionId;
-    setRunToast(run);
+    newBestSessionRef.current = sessionId;
+    setNewBestRun(run);
   }, []);
+
+  // `newBest` is the run when the same move also passed the earlier best. It goes into
+  // whichever notice is current, so replacing or ignoring one never loses it.
+  const announceFirstClear = useCallback(
+    (sessionId: string, clear: FirstClear, newBest: number | null) => {
+      if (newBest !== null && newBestSessionRef.current !== sessionId) {
+        newBestSessionRef.current = sessionId;
+        setNewBestRun(newBest);
+      }
+      const current = clearNoticeRef.current;
+      if (current === null || current.id < clear.id) setClearNotice(clear);
+    },
+    [setClearNotice],
+  );
 
   // A graded pass after the target: extend the run, and from the third on save what it
   // cleared. The third finishes the line; each later one clears the book reply three
@@ -2044,11 +2095,14 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
         return;
       }
       const isFinish = run === DRILL_CLEAR_RUN;
-      if (isNewBest && !isFinish) announceBestRun(sessionId, run);
       const arrival = store.moveHistory[store.drillRootReachedPly - 1];
       const targetLabel = arrival
         ? numberedMove(store.drillRootReachedPly, arrival.san)
         : null;
+      // Read now: a takeback can change the line before the save returns.
+      const replyLabel = drillClearLabel(store.moveHistory, acceptedPly);
+      drillSaveNonceRef.current += 1;
+      const saveId = drillSaveNonceRef.current;
       // The server ignores a repeat, so a move replayed after a takeback is sent again.
       void saveDrillClear(
         sessionId,
@@ -2063,7 +2117,8 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
           result.gameOver ||
           current.sessionId !== sessionId ||
           !current.isGameActive ||
-          current.drillState !== "root_reached"
+          current.drillState !== "root_reached" ||
+          current.isLeavingDrill
         ) {
           return;
         }
@@ -2073,11 +2128,22 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
             coversNewBest: isNewBest,
           });
         }
-        // The card already marks the moment, so the two never appear together.
-        else if (isNewBest && isFinish) announceBestRun(sessionId, run);
+        // The card stands in for a new best, so nothing below repeats it.
+        const newBest = isNewBest && !announcement ? run : null;
+        const variation = response?.variation;
+        if (
+          replyLabel !== null &&
+          variation?.is_new &&
+          variation.kind === "first" &&
+          variation.position_fen !== current.drillOpeningKey
+        ) {
+          announceFirstClear(sessionId, { id: saveId, label: replyLabel }, newBest);
+        } else if (newBest !== null) {
+          announceBestRun(sessionId, newBest);
+        }
       });
     },
-    [announceBestRun, triggerDrillClearFanfare],
+    [announceBestRun, announceFirstClear, triggerDrillClearFanfare],
   );
 
   const continueAfterPlayerMove = useCallback(
@@ -2522,17 +2588,25 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     return () => clearTimeout(timer);
   }, [streakToast]);
 
+  // These two count only time on screen, so an interrupted one gets its full time again.
   useEffect(() => {
-    if (runToast === null) return;
-    const timer = setTimeout(() => setRunToast(null), 2400);
+    if (!isBestToastShown) return;
+    const timer = setTimeout(() => setNewBestRun(null), 2400);
     return () => clearTimeout(timer);
-  }, [runToast]);
+  }, [isBestToastShown]);
+
+  // Starts over for a newer clear, and for a best that joins this one late.
+  useEffect(() => {
+    if (!isClearNoticeShown) return;
+    const timer = setTimeout(() => {
+      setClearNotice(null);
+      setNewBestRun(null);
+    }, 2400);
+    return () => clearTimeout(timer);
+  }, [clearNotice, newBestRun, isClearNoticeShown, setClearNotice]);
 
   useEffect(() => {
-    if (blocksStreakToast) {
-      setStreakToast(null);
-      setRunToast(null);
-    }
+    if (blocksStreakToast) setStreakToast(null);
   }, [blocksStreakToast]);
 
   // Close ghost info popover on click outside
@@ -3053,11 +3127,12 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   // Nothing about one drill's clear or its unfinished grade belongs to the next.
   useEffect(() => {
     setDrillRecovery(null);
-    setRunToast(null);
+    setNewBestRun(null);
+    setClearNotice(null);
     setEndGameFanfare((prev) =>
       prev?.announcement.outcome === "drill-clear" ? null : prev,
     );
-  }, [sessionId]);
+  }, [sessionId, setClearNotice]);
 
   // Drill-stop counterpart (g-kfc6w). showEndedScrim stays false across an
   // entire drill stop, so the effect above never re-runs for one and cannot
@@ -3254,7 +3329,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 onPromotionPick={handlePromotionPick}
                 onPromotionCancel={handlePromotionCancel}
                 streakToast={blocksStreakToast ? null : streakToast}
-                runToast={blocksStreakToast ? null : runToast}
+                runToast={isBestToastShown ? announcedBest : null}
                 boardNotice={boardNotice}
                 copyPositionNotice={copyPositionNotice}
                 isDrillMode={isDrillMode}
@@ -3378,6 +3453,9 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 status={drillClearStatus}
                 runText={drillRecap?.runText ?? null}
                 tallyText={drillRecap?.tallyText ?? null}
+                notice={
+                  isClearNoticeShown ? { ...clearNotice, best: announcedBest } : null
+                }
                 onAgain={handleClearedDrillAgain}
                 againLabel={nextDrillLabel}
                 againPending={isDrillDeltaPending}

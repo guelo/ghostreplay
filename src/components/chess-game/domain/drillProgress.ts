@@ -62,6 +62,16 @@ export const drillClearReply = (
 export const numberedMove = (ply: number, san: string): string =>
   `${Math.ceil(ply / 2)}${ply % 2 === 1 ? "." : "..."}${san}`;
 
+/** The same move as drillClearReply, numbered for display. */
+export const drillClearLabel = (
+  moveHistory: MoveRecord[],
+  clearedPly: number,
+): string | null => {
+  const ply = clearedPly - CLEAR_PLIES_AFTER_REPLY;
+  const move = moveHistory[ply - 1];
+  return move ? numberedMove(ply, move.san) : null;
+};
+
 /** "1.e4 c5 2.Nf3" from the given ply on. */
 export const numberedLine = (firstPly: number, sans: string[]): string =>
   sans

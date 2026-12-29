@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   acceptedPlyAfterTakeback,
+  drillClearLabel,
   drillClearReply,
   drillRun,
   remainingGuide,
@@ -57,6 +58,13 @@ describe("drillClearReply", () => {
       uci: "b",
     });
     expect(drillClearReply(history, 5, "start")).toBeUndefined();
+  });
+
+  it("numbers that move for display", () => {
+    expect(drillClearLabel(history, 6)).toBe("1.a");
+    expect(drillClearLabel(history, 7)).toBe("1...b");
+    expect(drillClearLabel(history, 8)).toBe("2.c");
+    expect(drillClearLabel(history, 5)).toBeNull();
   });
 });
 

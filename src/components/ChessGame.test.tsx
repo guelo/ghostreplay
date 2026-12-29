@@ -10,6 +10,11 @@ import { useGameStore } from "../stores/useGameStore";
 import { STARTING_FEN, MAIA_ELO_BINS, MAIA_BOT_NAMES } from "./chess-game/config";
 import { setMatchMedia } from "../test/setup";
 import { GAME_MOBILE_QUERY } from "../styles/breakpoints";
+import {
+  DRILL_CLEAR_FANFARE_HOLD_MS,
+  END_GAME_FANFARE_SHRINK_MS,
+} from "./chess-game/ui/EndGameFanfare";
+import { SRS_FAIL_SHRINK_MS } from "./chess-game/ui/SrsFailSpotlight";
 import type { AnalysisResult } from "../hooks/useMoveAnalysis";
 import { ApiError } from "../utils/api";
 
@@ -9425,18 +9430,24 @@ describe("ChessGame drill finish", () => {
     { uci: "f1c4", san: "Bc4" },
     { uci: "e1g1", san: "O-O" },
     { uci: "f1e1", san: "Re1" },
+    { uci: "d2d3", san: "d3" },
   ];
   const MOVES: Array<[string, string]> = [
     ["e7", "e5"],
     ["b8", "c6"],
     ["g8", "f6"],
     ["f8", "e7"],
+    ["d7", "d6"],
   ];
   const pass = { grade: "pass", bestMove: null, source: "position", lossCp: 0 };
   // The game leaves the book after 3.Bc4.
-  const BOOK_REPLIES = ["after g1f3", "after f1c4", null, null];
+  const BOOK_REPLIES = ["after g1f3", "after f1c4", null, null, null];
   type Finish = { kind: string; elapsed_seconds?: number; is_new?: boolean };
   let finishKind: Finish = { kind: "first" };
+  // What each reply below the target earns, and the ply that finishes the line.
+  let deeperKind: Finish | null = { kind: "first" };
+  let finishPly = 6;
+  let nextReply = 0;
   const cleared = (position_fen: string, finish: Finish) => ({
     position_fen,
     is_new: true,
@@ -9470,28 +9481,42 @@ describe("ChessGame drill finish", () => {
       opening_score_changes: null,
     });
     useDrillTallyStore.setState({ cleared: 0, firsts: 0, counted: new Set() });
-    // What the server would say: ply 6 finishes the line, ply 8 clears the next reply.
-    clearDrillMock.mockImplementation(async (_id, { cleared_ply, reply }) => ({
-      session_id: "drill-finish",
-      drill_cleared_at: "2026-12-27T00:00:00Z",
-      finish: cleared_ply === 6 ? cleared(E4_FEN, finishKind) : null,
-      variation: cleared(
-        cleared_ply === 6 ? E4_FEN : `after ${reply.uci}`,
-        cleared_ply === 6 ? finishKind : { kind: "first" },
-      ),
-    }));
+    // What the server would say: ply 6 finishes the line, and each later one clears the
+    // next reply. 1.e4 is both the target and a reply.
+    clearDrillMock.mockImplementation(async (_id, { cleared_ply, reply }) => {
+      const variationKind = reply.uci === "e2e4" ? finishKind : deeperKind;
+      return {
+        session_id: "drill-finish",
+        drill_cleared_at: "2026-12-27T00:00:00Z",
+        finish:
+          cleared_ply === finishPly
+            ? cleared(useGameStore.getState().drillOpeningKey!, finishKind)
+            : null,
+        variation:
+          variationKind &&
+          cleared(
+            reply.uci === "e2e4" ? E4_FEN : `after ${reply.uci}`,
+            variationKind,
+          ),
+      };
+    });
     finishKind = { kind: "first" };
+    deeperKind = { kind: "first" };
+    finishPly = 6;
     gameAnalysisStore.getState().clearAll();
     mockCoordinator.waitForDrillGrade.mockReset();
     mockCoordinator.waitForDrillGrade.mockResolvedValue(pass);
-    let reply = 0;
-    getNextOpponentMoveMock.mockImplementation(async () => ({
-      mode: "engine",
-      move: REPLIES[reply++],
-      target_blunder_id: null,
-      decision_source: "backend_engine",
-      book_reply_fen: BOOK_REPLIES[reply - 1],
-    }));
+    nextReply = 0;
+    getNextOpponentMoveMock.mockImplementation(async () => {
+      const index = nextReply++;
+      return {
+        mode: "engine",
+        move: REPLIES[index],
+        target_blunder_id: null,
+        decision_source: "backend_engine",
+        book_reply_fen: BOOK_REPLIES[index],
+      };
+    });
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
@@ -9617,25 +9642,6 @@ describe("ChessGame drill finish", () => {
     expect(bestToast()).toBeNull();
   });
 
-  it("announces a best passed after the card has gone", async () => {
-    startAtTarget({ drillRecord: { bestRun: 3 } });
-    await play(0, 3);
-    await waitFor(() => expect(clearCard()).not.toBeNull());
-    expect(bestToast()).toBeNull();
-    await waitFor(() => expect(clearCard()).toBeNull(), { timeout: 4000 });
-    await play(3, 4);
-    await waitFor(() => expect(bestToast()).not.toBeNull());
-  });
-
-  it("does not announce a best passed while the card is still up", async () => {
-    startAtTarget({ drillRecord: { bestRun: 3 } });
-    await play(0, 3);
-    await waitFor(() => expect(clearCard()).not.toBeNull());
-    await play(3, 4);
-    expect(clearCard()).not.toBeNull();
-    expect(bestToast()).toBeNull();
-  });
-
   it("replaces a notification that is still up when the card appears", async () => {
     startAtTarget({ drillRecord: { bestRun: 1 } });
     await play(0, 2);
@@ -9693,6 +9699,532 @@ describe("ChessGame drill finish", () => {
     await play(0, moves);
     if (shown) await waitFor(() => expect(bestToast()).not.toBeNull());
     else expect(bestToast()).toBeNull();
+  });
+
+  describe("first clears below the target", () => {
+    const NOTICE_MS = 2400;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const later = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    const playOn = async (from: number, to: number) => {
+      for (let index = from; index < to; index += 1) {
+        await drop(MOVES[index]);
+        await later(0);
+        expect(useGameStore.getState().moveHistory).toHaveLength(2 * index + 3);
+      }
+    };
+    /** In two steps, because the card schedules the second when the first renders. */
+    const passCard = async () => {
+      await later(DRILL_CLEAR_FANFARE_HOLD_MS);
+      await later(END_GAME_FANFARE_SHRINK_MS);
+    };
+    /** Finish the line and let its card go. */
+    const finishLine = async () => {
+      await playOn(0, 3);
+      expect(clearCard()).not.toBeNull();
+      await passCard();
+      expect(clearCard()).toBeNull();
+    };
+    /** Hold the next save's answer back until the returned function is called. */
+    const holdNextSave = () => {
+      const answer = clearDrillMock.getMockImplementation()!;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      clearDrillMock.mockImplementationOnce(async (...args) => {
+        await held;
+        return answer(...args);
+      });
+      return async () => {
+        release();
+        await later(0);
+      };
+    };
+    /** The reply to this move opens a Ghost review of the position after it. */
+    const replyOpensReview = (index: number) => {
+      const line = new Chess(useGameStore.getState().liveFen);
+      line.move({ from: MOVES[index][0], to: MOVES[index][1] });
+      line.move(REPLIES[index].san);
+      getNextOpponentMoveMock.mockResolvedValueOnce({
+        mode: "ghost",
+        move: REPLIES[index],
+        target_blunder_id: 42,
+        target_fen: line.fen(),
+        decision_source: "ghost_path",
+        book_reply_fen: BOOK_REPLIES[index],
+      });
+      nextReply = index + 1;
+    };
+    /** The engine's verdict on the fourth move, which answered that review. */
+    const gradeReview = async (outcome: string) => {
+      const playedEval = outcome === "passes" ? 10 : 60;
+      await act(async () => {
+        gameAnalysisStore.getState().resolveAnalysis(7, {
+          id: "answer",
+          move: "f8e7",
+          bestMove: "d7d6",
+          bestEval: 0,
+          playedEval,
+          currentPositionEval: 0,
+          playedEvalMate: null,
+          currentPositionEvalMate: null,
+          moveIndex: 7,
+          delta: playedEval,
+          classification: "good",
+          blunder: false,
+          recordable: false,
+        });
+      });
+      await later(0);
+    };
+    const spotlight = () => document.querySelector(".srs-fail-content");
+    const notice = () => screen.queryByText("First clear")?.parentElement ?? null;
+    /** On screen for its full time from now, and then gone. */
+    const expectFullTime = async (text: string) => {
+      expect(notice()).toHaveTextContent(text);
+      await later(NOTICE_MS - 1);
+      expect(notice()).toHaveTextContent(text);
+      await later(1);
+      expect(notice()).toBeNull();
+    };
+
+    it("names each reply as it clears, even once the opponent has moved on", async () => {
+      startAtTarget({ drillRecord: { bestRun: 9 } });
+      await finishLine();
+      // The target has its own card.
+      expect(notice()).toBeNull();
+
+      const release = holdNextSave();
+      await playOn(3, 4);
+      expect(notice()).toBeNull();
+      await release();
+      expect(notice()).toHaveTextContent(/^First clear 2\.Nf3$/);
+      expect(screen.getByRole("button", { name: "Again" })).toBeEnabled();
+
+      await playOn(4, 5);
+      await expectFullTime("First clear 3.Bc4");
+    });
+
+    it.each([
+      [{ kind: "repeat" }],
+      [{ kind: "recovery" }],
+      [{ kind: "return", elapsed_seconds: 8 * 86_400 }],
+      [{ kind: "first", is_new: false }],
+      [null],
+    ])("says nothing about %j", async (kind) => {
+      deeperKind = kind;
+      startAtTarget({ drillRecord: { bestRun: 9 } });
+      await finishLine();
+      await playOn(3, 4);
+      expect(clearDrillMock).toHaveBeenCalledTimes(2);
+      expect(notice()).toBeNull();
+    });
+
+    it("follows the card with the first reply when the player moved into the target", async () => {
+      // 1...e5 is the target, so the fourth move below is the third good one.
+      const line = new Chess();
+      const history = ["e4", "e5", "Nf3"].map((san) => {
+        const move = line.move(san);
+        return { san, uci: move.lan, fen: line.fen() };
+      });
+      finishPly = 8;
+      nextReply = 1;
+      startAtTarget({
+        moveHistory: history,
+        liveFen: line.fen(),
+        drillOpeningKey: history[1].fen,
+        drillRootReachedPly: 2,
+      });
+      await playOn(1, 4);
+      expect(clearCard()).toHaveTextContent("Line cleared");
+      expect(notice()).toBeNull();
+      await passCard();
+      expect(clearCard()).toBeNull();
+      // The card already covered the new best.
+      expect(notice()).not.toHaveTextContent("New best");
+      await expectFullTime("First clear 2.Nf3");
+      expect(bestToast()).toBeNull();
+    });
+
+    it("holds a clear earned under the card, and shows only the newest", async () => {
+      startAtTarget({ drillRecord: { bestRun: 9 } });
+      await playOn(0, 5);
+      expect(clearCard()).not.toBeNull();
+      expect(notice()).toBeNull();
+      await passCard();
+      await expectFullTime("First clear 3.Bc4");
+      await later(NOTICE_MS);
+      expect(notice()).toBeNull();
+    });
+
+    it.each([true, false])(
+      "gives a first clear and a new best one notice (under the card: %s)",
+      async (underCard) => {
+        startAtTarget({ drillRecord: { bestRun: 3 } });
+        if (underCard) await playOn(0, 3);
+        else await finishLine();
+        const release = holdNextSave();
+        await playOn(3, 4);
+        // Not announced ahead of the answer.
+        expect(bestToast()).toBeNull();
+        await release();
+        if (underCard) {
+          expect(notice()).toBeNull();
+          await passCard();
+        }
+        expect(bestToast()).toBeNull();
+        await expectFullTime("First clear 2.Nf3 New best: 4");
+        expect(bestToast()).toBeNull();
+      },
+    );
+
+    it.each(["quiet", "failed"])(
+      "announces a new best by itself after a %s save",
+      async (save) => {
+        startAtTarget({ drillRecord: { bestRun: 3 } });
+        await finishLine();
+        deeperKind = { kind: "repeat" };
+        if (save === "failed") {
+          clearDrillMock.mockRejectedValueOnce(new TypeError("network down"));
+        }
+        await playOn(3, 4);
+        expect(bestToast()).not.toBeNull();
+        expect(notice()).toBeNull();
+
+        // A first clear while it is still up takes it into the notice.
+        deeperKind = { kind: "first" };
+        await playOn(4, 5);
+        expect(bestToast()).toBeNull();
+        await expectFullTime("First clear 3.Bc4 New best: 5");
+        expect(bestToast()).toBeNull();
+      },
+    );
+
+    it.each(["quiet", "first"])(
+      "keeps a new best through a Ghost review, then a %s clear",
+      async (kind) => {
+        finishKind = { kind: "repeat" };
+        deeperKind = { kind };
+        startAtTarget({ drillRecord: { bestRun: 2 } });
+        await playOn(0, 2);
+        const release = holdNextSave();
+        replyOpensReview(2);
+        await playOn(2, 3);
+        await release();
+        // Longer than the toast lasts, and than the ghost's own message does.
+        await later(3000);
+        expect(bestToast()).toBeNull();
+
+        // The answer keeps the review's own message on the board until the next move.
+        await playOn(3, 4);
+        if (kind === "first") {
+          await expectFullTime("First clear 2.Nf3 New best: 4");
+          deeperKind = { kind: "repeat" };
+          await playOn(4, 5);
+        } else {
+          expect(bestToast()).toBeNull();
+          await playOn(4, 5);
+          expect(bestToast()?.parentElement).toHaveTextContent("5 good moves in a row");
+          await later(NOTICE_MS - 1);
+          expect(bestToast()).not.toBeNull();
+          await later(1);
+        }
+        expect(bestToast()).toBeNull();
+      },
+    );
+
+    it.each(["shown", "waiting"])(
+      "passes a new best on when a newer clear replaces a %s notice",
+      async (state) => {
+        startAtTarget({ drillRecord: { bestRun: 3 } });
+        if (state === "shown") await finishLine();
+        else await playOn(0, 3);
+        await playOn(3, 4);
+        if (state === "shown") {
+          expect(notice()).toHaveTextContent("First clear 2.Nf3 New best: 4");
+        }
+        await playOn(4, 5);
+        if (state === "waiting") await passCard();
+        await expectFullTime("First clear 3.Bc4 New best: 5");
+        expect(bestToast()).toBeNull();
+      },
+    );
+
+    it.each([
+      [9, /^First clear 3\.Bc4$/],
+      [3, /^First clear 3\.Bc4 New best: 5$/],
+    ])(
+      "keeps the newer clear when an older save answers late (best %s)",
+      async (bestRun, text) => {
+        startAtTarget({ drillRecord: { bestRun } });
+        await finishLine();
+        const release = holdNextSave();
+        await playOn(3, 5);
+        expect(notice()).toHaveTextContent(/^First clear 3\.Bc4$/);
+        await later(NOTICE_MS - 1);
+        await release();
+        expect(notice()).toHaveTextContent(text);
+        // A best that joins late gets its full time too.
+        await later(1);
+        if (bestRun === 3) await later(NOTICE_MS - 2);
+        expect(notice() !== null).toBe(bestRun === 3);
+        await later(1);
+        expect(notice()).toBeNull();
+      },
+    );
+
+    it("still names an older clear once the newer notice has gone", async () => {
+      startAtTarget({ drillRecord: { bestRun: 9 } });
+      await finishLine();
+      const release = holdNextSave();
+      await playOn(3, 5);
+      await expectFullTime("First clear 3.Bc4");
+      await release();
+      await expectFullTime("First clear 2.Nf3");
+    });
+
+    it.each(["first", "repeat"])(
+      "keeps a later best when the finish is saved late (a %s clear)",
+      async (kind) => {
+        deeperKind = { kind };
+        startAtTarget({ drillRecord: { bestRun: 3 } });
+        await playOn(0, 2);
+        const release = holdNextSave();
+        await playOn(2, 4);
+        const announced = () => (kind === "first" ? notice() : bestToast());
+        expect(announced()).not.toBeNull();
+        await release();
+        expect(clearCard()).not.toBeNull();
+        expect(announced()).toBeNull();
+        await passCard();
+        if (kind === "first") await expectFullTime("First clear 2.Nf3 New best: 4");
+        else expect(bestToast()).not.toBeNull();
+      },
+    );
+
+    it("does not bring an earlier best back after the card", async () => {
+      startAtTarget({ drillRecord: { bestRun: 1 } });
+      await playOn(0, 2);
+      expect(bestToast()).not.toBeNull();
+      await playOn(2, 3);
+      expect(clearCard()).not.toBeNull();
+      await passCard();
+      expect(clearCard()).toBeNull();
+      expect(bestToast()).toBeNull();
+    });
+
+    it("takes a new best down when the drill ends", async () => {
+      startAtTarget({ drillRecord: { bestRun: 1 } });
+      await playOn(0, 2);
+      expect(bestToast()).not.toBeNull();
+      act(() => useGameStore.setState({ isGameActive: false }));
+      expect(bestToast()).toBeNull();
+    });
+
+    it("announces one best even when a takeback leads to another first clear", async () => {
+      startAtTarget({ drillRecord: { bestRun: 3 } });
+      await finishLine();
+      await playOn(3, 4);
+      mockCoordinator.transitionMoveLine.mockReturnValueOnce(true);
+      fireEvent.click(screen.getByRole("button", { name: "Revert last move" }));
+      await later(0);
+      expect(useGameStore.getState().moveHistory).toHaveLength(7);
+      // The run is three again, but the clear and the best stand.
+      await expectFullTime("First clear 2.Nf3 New best: 4");
+      nextReply = 3;
+      await playOn(3, 4);
+      expect(notice()).toHaveTextContent(/^First clear 2\.Nf3$/);
+      expect(bestToast()).toBeNull();
+    });
+
+    it("adds no new best while a notice is up", async () => {
+      startAtTarget({ drillRecord: { bestRun: 4 } });
+      await finishLine();
+      await playOn(3, 4);
+      expect(notice()).toHaveTextContent(/^First clear 2\.Nf3$/);
+      deeperKind = { kind: "repeat" };
+      await playOn(4, 5);
+      expect(notice()).toHaveTextContent(/^First clear 2\.Nf3$/);
+      expect(bestToast()).toBeNull();
+    });
+
+    it.each(["passes", "fails"])(
+      "shows a clear earned by an answer that %s its Ghost review",
+      async (outcome) => {
+        reviewSrsBlunderMock.mockResolvedValue({
+          blunder_id: 42,
+          pass_streak: 0,
+          priority: 0,
+          next_expected_review: "2026-12-30T00:00:00Z",
+        });
+        startAtTarget({ drillRecord: { bestRun: 9 } });
+        await playOn(0, 2);
+        // The reply to the third move asks for the review; the fourth move answers it.
+        replyOpensReview(2);
+        await playOn(2, 3);
+        await passCard();
+        const release = holdNextSave();
+        await playOn(3, 4);
+        await gradeReview(outcome);
+        await release();
+        if (outcome === "fails") {
+          expect(spotlight()).not.toBeNull();
+          expect(notice()).toBeNull();
+          fireEvent.click(spotlight()!);
+          await later(SRS_FAIL_SHRINK_MS);
+        } else {
+          // Its own message is still on the board.
+          expect(
+            screen.getByText("Correct! You avoided your past mistake."),
+          ).toBeInTheDocument();
+        }
+        expect(spotlight()).toBeNull();
+        await expectFullTime("First clear 2.Nf3");
+      },
+    );
+
+    it("keeps a new best that arrives during the repeated-mistake spotlight", async () => {
+      reviewSrsBlunderMock.mockResolvedValue({
+        blunder_id: 42,
+        pass_streak: 0,
+        priority: 0,
+        next_expected_review: "2026-12-30T00:00:00Z",
+      });
+      deeperKind = { kind: "repeat" };
+      startAtTarget({ drillRecord: { bestRun: 3 } });
+      await playOn(0, 2);
+      replyOpensReview(2);
+      await playOn(2, 3);
+      await passCard();
+      const release = holdNextSave();
+      await playOn(3, 4);
+      await gradeReview("fails");
+      await release();
+      expect(spotlight()).not.toBeNull();
+      expect(bestToast()).toBeNull();
+      fireEvent.click(spotlight()!);
+      await later(SRS_FAIL_SHRINK_MS);
+      expect(spotlight()).toBeNull();
+
+      act(() => useGameStore.setState({ viewIndex: null }));
+      await playOn(4, 5);
+      // The ghost's own message lasts three seconds.
+      await later(3000);
+      expect(bestToast()).not.toBeNull();
+    });
+
+    const resign = () => fireEvent.click(screen.getByTitle("Resign"));
+    const cancel = () =>
+      fireEvent.click(
+        within(screen.getByRole("alertdialog")).getByRole("button", {
+          name: "Cancel",
+        }),
+      );
+
+    it("starts a new best over after a dialog interrupts it", async () => {
+      startAtTarget({ drillRecord: { bestRun: 1 } });
+      await playOn(0, 2);
+      await later(NOTICE_MS - 1);
+      expect(bestToast()).not.toBeNull();
+      resign();
+      expect(bestToast()).toBeNull();
+      await later(NOTICE_MS);
+      cancel();
+      await later(NOTICE_MS - 1);
+      expect(bestToast()).not.toBeNull();
+      await later(1);
+      expect(bestToast()).toBeNull();
+    });
+
+    it("waits for a dialog, and starts over after one interrupts it", async () => {
+      startAtTarget({ drillRecord: { bestRun: 9 } });
+      await finishLine();
+      const release = holdNextSave();
+      await playOn(3, 4);
+      resign();
+      await release();
+      await later(NOTICE_MS);
+      expect(notice()).toBeNull();
+      cancel();
+      expect(notice()).toHaveTextContent("First clear 2.Nf3");
+
+      await later(NOTICE_MS - 1);
+      resign();
+      expect(notice()).toBeNull();
+      await later(NOTICE_MS);
+      cancel();
+      await expectFullTime("First clear 2.Nf3");
+    });
+
+    it("leaves nothing over the correction after a miss", async () => {
+      // The best toast is still up when the third move misses.
+      startAtTarget({ drillRecord: { bestRun: 1 } });
+      await playOn(0, 2);
+      expect(bestToast()).not.toBeNull();
+      mockCoordinator.waitForDrillGrade.mockResolvedValueOnce({
+        grade: "fail", bestMove: "f8c5", source: "position", lossCp: 61, evals: null,
+      });
+      await drop(MOVES[2]);
+      await later(0);
+      expect(useGameStore.getState().drillState).toBe("failed");
+      expect(bestToast()).toBeNull();
+    });
+
+    it.each(["shown", "waiting"])("drops a %s notice after a miss", async (state) => {
+      startAtTarget({ drillRecord: { bestRun: 9 } });
+      if (state === "shown") await finishLine();
+      else await playOn(0, 3);
+      await playOn(3, 4);
+      expect(notice() !== null).toBe(state === "shown");
+      mockCoordinator.waitForDrillGrade.mockResolvedValueOnce({
+        grade: "fail", bestMove: "e8g8", source: "position", lossCp: 61, evals: null,
+      });
+      await drop(MOVES[4]);
+      await later(0);
+      expect(useGameStore.getState().drillState).toBe("failed");
+      expect(clearCard()).toBeNull();
+      expect(notice()).toBeNull();
+      // Nor does it come back if the strip does.
+      act(() => useGameStore.setState({ drillState: "root_reached" }));
+      expect(notice()).toBeNull();
+    });
+
+    it("ignores an answer that arrives while the player is leaving", async () => {
+      startAtTarget({ drillRecord: { bestRun: 3 } });
+      await finishLine();
+      const release = holdNextSave();
+      await playOn(3, 4);
+      act(() => useGameStore.setState({ isLeavingDrill: true }));
+      await release();
+      act(() => useGameStore.setState({ isLeavingDrill: false }));
+      expect(notice()).toBeNull();
+      expect(bestToast()).toBeNull();
+    });
+
+    it("carries nothing over to the next drill", async () => {
+      startAtTarget({ drillRecord: { bestRun: 9 } });
+      await finishLine();
+      await playOn(3, 4);
+      expect(notice()).not.toBeNull();
+      const release = holdNextSave();
+      await playOn(4, 5);
+      // Still showing the strip, so only the change of drill can remove the notice.
+      act(() => useGameStore.setState({ sessionId: "next-drill" }));
+      expect(screen.getByRole("region", { name: "Drill progress" })).toBeInTheDocument();
+      expect(notice()).toBeNull();
+      await release();
+      expect(notice()).toBeNull();
+    });
   });
 
   const pill = () => screen.queryByRole("group", { name: "Current variation" });

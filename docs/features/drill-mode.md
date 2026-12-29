@@ -269,11 +269,42 @@ because the drill is still live:
 | Last cleared at least 24 hours ago | Cleared again, with the elapsed time |
 | Anything else, including an unknown time | None |
 
-Passing an earlier best run shows at most one small notification per drill, and never
-beside a card. The card replaces a notification that is still up. If the third move is itself
-the new best, the card stands in for the notification, and replaying that move after a
-takeback stays quiet. Otherwise a best passed later in the drill still shows, unless the card
-is on screen at that moment. A repeated save or a late one never replays either.
+The first time ever that a deeper reply is cleared, the progress strip names it for 2.4
+seconds: a green tint, **First clear** and the reply, such as *7.f4*. The strip is in the
+moves column, which phones place under the board. The notice covers the strip's text but not
+**Next variation**, and nothing changes size. It names the reply that was cleared, even when
+the opponent has already played another one. Any other clear stays quiet, and so does the
+target, which has the card. When the player moved into the target, the third move finishes
+the line and clears the opponent's first reply, so the card comes first and the notice after
+it.
+
+A first clear is reported only once, so the notice waits while something else has the
+player's attention: a card, a dialog, the promotion picker, a blunder alert or the
+repeated-mistake spotlight. It then gets its full time, and starts over if one of those
+interrupts it. Only the newest clear is named, by the order of the moves and not of the
+answers, so a slow save never replaces a later clear. Ghost review messages do not hold the
+notice back, because they stay on the board. A miss or the next drill drops it, and an
+answer that arrives while the player is leaving is ignored.
+
+Passing an earlier best run is announced at most once per drill, and never twice for one
+move. From the third move on, the browser decides after the save returns:
+
+| The same move also | How the best is announced |
+| --- | --- |
+| Earned the card | Not at all, because the card stands in for it |
+| Cleared a deeper reply for the first time | Inside that notice |
+| Did neither, or could not be saved | A small notification on the board |
+
+That notification waits for the same things as the notice, and for Ghost review messages
+too, because they share the board. It then gets its full time. A first clear that arrives
+while it is up or waiting takes the best into its notice, and a newer clear takes it over
+from the notice it replaces. The number is always the current run. The card stands in for any
+best up to the third move, so replaying that move after a takeback stays quiet; a best from a
+later move waits for a card whose save was slow.
+
+A best passed by a quiet move while a card or a notice is up or waiting is not announced; the
+strip's own text shows it. A miss or the end of the drill removes the notification, so that
+nothing covers the correction. A repeated save never replays any of these.
 
 The stop panel and the natural-end banner recap the target, the run against the previous
 best, what changed deeper in the line, and this page's tally of clears. A cleared drill left
@@ -448,6 +479,8 @@ uses it, and older browsers ignore the new fields.
 - Challenges, recap and card wording:
   [src/components/chess-game/domain/drillProgress.ts](../../src/components/chess-game/domain/drillProgress.ts) and
   [src/components/chess-game/domain/drillRecap.ts](../../src/components/chess-game/domain/drillRecap.ts).
+- First-clear notice:
+  [src/components/chess-game/ui/DrillClearStrip.tsx](../../src/components/chess-game/ui/DrillClearStrip.tsx).
 - Evidence boundary and opportunity accounting:
   [backend/app/evidence_boundary.py](../../backend/app/evidence_boundary.py).
 - Visible-session policy:
