@@ -12,7 +12,7 @@ The thread must never block startup: Railway health-checks /health with a 30s
 timeout and the lifespan body runs before the server accepts requests, so
 start_prewarm() only spawns the thread and returns. Gated by PREWARM_OPENINGS
 (explicit true/false wins); when unset it defaults on only on deploy platforms
-(Railway/Render) so tests and local dev never eat the build.
+(is_deploy_platform) so tests and local dev never eat the build.
 """
 
 from __future__ import annotations
