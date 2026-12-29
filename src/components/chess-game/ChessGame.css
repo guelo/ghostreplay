@@ -1298,9 +1298,11 @@ button.drill-focus__back:disabled {
 }
 
 /* Two buttons share a row of small ones, so the strip is no taller than with one button
-   of the usual size. The move list beside a 341px board needs all it can get. */
+   of the usual size. The move list beside a 341px board needs all it can get. In a wide
+   font the text wraps inside a button, because a second row costs twice as much. */
 .drill-clear-strip .chess-post-game-actions:has(> .chess-button:nth-child(2)) {
     flex: 1 1 100%;
+    flex-wrap: nowrap;
     gap: 0.3rem;
 }
 

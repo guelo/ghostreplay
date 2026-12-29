@@ -38,9 +38,14 @@ const button = (page: Page, name: string | RegExp) => page.getByRole("button", {
 const tree = (page: Page) => page.getByRole("region", { name: "Replies" });
 
 const play = async (page: Page, uci: string) => {
-  for (const square of [uci.slice(0, 2), uci.slice(2, 4)]) {
-    await board(page).locator(`[data-square="${square}"]`).click();
-  }
+  const [from, to] = [uci.slice(0, 2), uci.slice(2, 4)].map((square) =>
+    board(page).locator(`[data-square="${square}"]`),
+  );
+  // Pieces slide to a new position, and a click before they are there can be lost.
+  await expect(from.locator("[data-piece]")).toHaveCount(1);
+  await expect(board(page).locator('[data-piece][style*="translate"]')).toHaveCount(0);
+  await from.click();
+  await to.click();
 };
 
 /**
