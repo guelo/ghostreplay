@@ -24,6 +24,7 @@
     --color-green-800: #166534;
     --color-yellow-500: #e2cf35;
     --color-yellow-600: #ca8a04;
+    --color-yellow-800: #6b5b00;
     --color-orange-500: #f97316;
     --color-red-500: #ef301d;
     --color-red-400: #f87171;
@@ -77,6 +78,7 @@
     /* Evaluation (Reference Feedback Colors) */
     --eval-excellent: var(--success);
     --eval-inaccuracy: var(--warning);
+    --eval-inaccuracy-text: var(--color-yellow-800);
     --eval-mistake: var(--color-orange-500);
     --eval-blunder: var(--error);
 

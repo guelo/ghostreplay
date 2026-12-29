@@ -121,7 +121,7 @@
 }
 .history-stats-pane__label--blunder { color: var(--eval-blunder); }
 .history-stats-pane__label--mistake { color: var(--eval-mistake); }
-.history-stats-pane__label--inaccuracy { color: var(--eval-inaccuracy); }
+.history-stats-pane__label--inaccuracy { color: var(--eval-inaccuracy-text); }
 /* Movelist classification pill (?!/?/??), sized down for the compact stats
    labels. Reuses `.move-icon` + `.move-icon--{cls}` so the badge stays in sync
    with the move list; this only trims the padding/scale for the small grid. */
@@ -159,7 +159,7 @@
 }
 .history-stats-pane__value--blunder { color: var(--eval-blunder); }
 .history-stats-pane__value--mistake { color: var(--eval-mistake); }
-.history-stats-pane__value--inaccuracy { color: var(--eval-inaccuracy); }
+.history-stats-pane__value--inaccuracy { color: var(--eval-inaccuracy-text); }
 .history-stats-pane__value--interactive {
     cursor: pointer;
     transition: background 0.15s, outline-color 0.15s;

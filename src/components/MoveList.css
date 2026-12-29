@@ -25,6 +25,7 @@
 }
 /* Inline move quality icons (pills) */
 .move-icon {
+    --move-icon-base: transparent;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -41,7 +42,7 @@
 }
 .move-icon--best {
     color: #ffd700;
-    background: rgba(37, 99, 235, 0.4);
+    background: color-mix(in srgb, #2563eb 40%, var(--move-icon-base));
     border-color: #60a5fa;
     text-shadow: 0 0 3px rgba(255, 215, 0, 0.6);
     font-size: 1.15em;
@@ -49,26 +50,26 @@
 }
 .move-icon--excellent {
     color: var(--eval-excellent);
-    background: color-mix(in srgb, var(--eval-excellent) 15%, transparent);
+    background: color-mix(in srgb, var(--eval-excellent) 15%, var(--move-icon-base));
     border-color: var(--eval-excellent);
 }
 .move-icon--good {
     color: var(--text-tertiary);
-    background: color-mix(in srgb, var(--text-tertiary) 12%, transparent);
+    background: color-mix(in srgb, var(--text-tertiary) 12%, var(--move-icon-base));
     border-color: var(--text-tertiary);
 }
 .move-icon--inaccuracy {
-    color: var(--eval-inaccuracy);
-    background: color-mix(in srgb, var(--eval-inaccuracy) 15%, transparent);
+    color: var(--eval-inaccuracy-text);
+    background: color-mix(in srgb, var(--eval-inaccuracy) 15%, var(--move-icon-base));
 }
 .move-icon--mistake {
     color: var(--eval-mistake);
-    background: color-mix(in srgb, var(--eval-mistake) 15%, transparent);
+    background: color-mix(in srgb, var(--eval-mistake) 15%, var(--move-icon-base));
     border-color: var(--eval-mistake);
 }
 .move-icon--blunder {
     color: var(--eval-blunder);
-    background: color-mix(in srgb, var(--eval-blunder) 15%, transparent);
+    background: color-mix(in srgb, var(--eval-blunder) 15%, var(--move-icon-base));
     border-color: var(--eval-blunder);
 }
 /* Pop entrance animation for analysis icons */
@@ -653,7 +654,7 @@
     gap: 0.1rem;
     padding: 0;
     scrollbar-width: thin;
-    background: #fff;
+    background: var(--color-white);
     border: 1px solid var(--border-color);
     border-radius: 0.5rem;
     color: #1a1a1a;
@@ -667,6 +668,8 @@
 /* Classification badge floats above-left of the move like a thought bubble,
    reusing the vertical list's pill shape (.move-icon) for the oval. */
 .h-move-badge {
+    /* Mix over the strip so the selected move's fill and border stay hidden. */
+    --move-icon-base: var(--color-white);
     position: absolute;
     top: 7px;
     left: 2px;
@@ -1058,10 +1061,14 @@
     z-index: 1;
 }
 /* Player column: slightly bigger eval */
-.move-list-grid[data-player-col="white"] .move-col-white .move-eval,
-.move-list-grid[data-player-col="black"] .move-col-black .move-eval {
+:where(.move-list-grid[data-player-col="white"] .move-col-white) .move-eval,
+:where(.move-list-grid[data-player-col="black"] .move-col-black) .move-eval {
     font-size: 0.65rem;
     opacity: 0.7;
+}
+/* Fading the gold drops the small eval below 4.5:1 in either column. */
+.move-inaccuracy .move-eval {
+    opacity: 1;
 }
 .move-eval:empty {
     display: none;
@@ -1074,7 +1081,7 @@
     color: var(--eval-mistake);
 }
 .move-button.move-inaccuracy {
-    color: var(--eval-inaccuracy);
+    color: var(--eval-inaccuracy-text);
 }
 .move-button.move-excellent {
     color: var(--eval-excellent);
@@ -1089,7 +1096,7 @@
     color: var(--eval-mistake);
 }
 .move-button.move-inaccuracy.selected {
-    color: var(--eval-inaccuracy);
+    color: var(--eval-inaccuracy-text);
 }
 .move-button.move-excellent.selected {
     color: var(--eval-excellent);
