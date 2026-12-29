@@ -16,6 +16,7 @@ import threading
 import time
 import zlib
 
+from collections import Counter
 import chess
 import pytest
 
@@ -1162,6 +1163,24 @@ def test_a_build_with_its_own_bands_and_no_tactical_pool_stores_mover_integers(
     # An existing fixture is never replaced by accident.
     with pytest.raises(SystemExit, match="--overwrite"):
         probe.main(_build_args(tmp_path, _pgn(stream), "--bands", "1300,2300", "--pools", "natural", "--fixture", str(out)))
+
+
+def test_a_build_can_ask_for_more_positions_per_band(tmp_path, small_builds, monkeypatch):
+    fixture = tmp_path / "small.json"
+    args = _build_args(
+        tmp_path, _pgn(_two_band_stream()), "--bands", "1300,2300", "--pools", "natural",
+        "--fixture", str(fixture),
+    )
+    monkeypatch.setattr(probe, "CANDIDATE_CAP_PER_BAND", 4)
+    assert probe.main([*args, "--per-band", "2"]) == 0
+    header, positions = probe.load_fixture(fixture)
+    assert header["natural_filters"]["per_band"] == 2
+    assert Counter(p.band for p in positions) == {1300: 2, 2300: 2}
+    # The candidate cap grows with the request, so a larger pool is not cut short by it.
+    assert probe.main([*args, "--per-band", "6", "--overwrite"]) == 0
+    assert Counter(p.band for p in probe.load_fixture(fixture)[1]) == {1300: 6, 2300: 6}
+    with pytest.raises(SystemExit):
+        probe.main([*args, "--per-band", "0", "--overwrite"])
 
 
 def test_a_build_keeps_every_position_of_an_excluded_fixture_out(tmp_path, small_builds):

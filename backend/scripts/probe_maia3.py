@@ -1206,6 +1206,7 @@ class ProbeCache:
 
 def run_build_pool(args: argparse.Namespace) -> int:
     bands = tuple(args.bands)
+    band_cap = CANDIDATE_CAP_PER_BAND * args.per_band // NATURAL_PER_BAND
     pools = tuple(pool for pool in POOLS if pool in args.pools)
     if "natural" not in pools:
         raise SystemExit("--pools must include natural")
@@ -1256,9 +1257,9 @@ def run_build_pool(args: argparse.Namespace) -> int:
             judge_tactical,
             workers.executor,
             seed=args.seed,
-            per_band=NATURAL_PER_BAND,
+            per_band=args.per_band,
             tactical_per_band=TACTICAL_PER_BAND if "tactical" in pools else 0,
-            band_cap=CANDIDATE_CAP_PER_BAND,
+            band_cap=band_cap,
             max_games=args.max_games,
             progress=logger.info,
             on_rows=keep_rows,
@@ -1348,7 +1349,7 @@ def run_build_pool(args: argparse.Namespace) -> int:
         "natural_filters": {
             "bands": list(bands),
             "band_half_width": BAND_HALF_WIDTH,
-            "per_band": NATURAL_PER_BAND,
+            "per_band": args.per_band,
             "headline1_per_band": H1_PER_BAND,
             "rated_standard_from_start": True,
             "blitz_seconds_base_plus_40_increment": list(BLITZ_SECONDS),
@@ -1368,7 +1369,7 @@ def run_build_pool(args: argparse.Namespace) -> int:
             "only_move_per_band": TACTICAL_PER_BAND,
             "only_move_gap_cp": ONLY_MOVE_GAP_CP,
             "only_move_source": (
-                f"each band's qualifying games after its first {CANDIDATE_CAP_PER_BAND} "
+                f"each band's qualifying games after its first {band_cap} "
                 "(the natural candidates), so never in the natural pool"
             ),
             "only_move_by_band": {
@@ -4000,6 +4001,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--validation-fixture", type=Path, default=VALIDATION_PATH)
     parser.add_argument("--bands", type=lambda s: tuple(int(x) for x in s.split(",")), default=BANDS, help="--build-pool/--speed-counts: the bands, e.g. 1300,2300")
     parser.add_argument("--pools", type=lambda s: tuple(s.split(",")), default=POOLS, help="--build-pool: natural[,tactical][,opening]")
+    parser.add_argument("--per-band", type=int, default=NATURAL_PER_BAND, help="--build-pool: natural positions per band")
     parser.add_argument("--exclude-fixture", type=Path, action="append", default=[], help="--build-pool: hold every position of this fixture out (repeatable)")
     parser.add_argument("--overwrite", action="store_true", help="--build-pool: replace an existing fixture")
     parser.add_argument("--curve", help="--ladder/--validate: the curve, as elo:T,elo:T")
@@ -4027,6 +4029,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         parser.error("--pilot goes alone or with --sweep, --ladder or --validate")
     if not chosen and not args.pilot:
         parser.error("choose a mode")
+    if args.per_band < 1:
+        parser.error("--per-band must be positive")
     if set(args.pools) - set(POOLS):
         parser.error(f"--pools takes {', '.join(POOLS)}")
     return args
