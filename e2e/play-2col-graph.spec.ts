@@ -129,7 +129,8 @@ for (const { width, height } of [
 }
 
 // The clamp is scoped to the 2-col media query and must not leak across
-// breakpoints: desktop 3-col keeps the full 220px graph; mobile keeps 130px.
+// breakpoints: desktop 3-col keeps the full 220px graph; on phones the graph takes the
+// height left below the moves and the openings bar (g-xzphb).
 test("graph clamp does not leak across breakpoints", async ({
   page,
   loginAs,
@@ -148,10 +149,15 @@ test("graph clamp does not leak across breakpoints", async ({
   await expect(page.locator(".analysis-graph")).toBeVisible();
   expect(await graphHeight(page)).toBeCloseTo(220, -1);
 
-  // Mobile (<660w): graph pinned to 130px by the mobile rule.
+  // Mobile (<660w): the graph ends above the page's 12px bottom padding. The 2-col
+  // clamp would make it 169px here and leave a gap below.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator(".analysis-graph")).toBeVisible();
   await expect
-    .poll(async () => Math.abs((await graphHeight(page)) - 130) <= 3)
-    .toBe(true);
+    .poll(async () => {
+      const box = await page.locator(".analysis-graph").boundingBox();
+      return box && Math.round(844 - (box.y + box.height));
+    })
+    .toBe(12);
+  expect(await graphHeight(page)).toBeGreaterThan(180);
 });

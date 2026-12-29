@@ -14,6 +14,7 @@ import type {
 import {
   badgeFor,
   describeOpeningDeltaBadge,
+  resolveOpeningScore,
 } from "../utils/openingDeltaBadge";
 import { lineageDrillRoute } from "../openings/lineageDrill";
 import type { OpeningStreakRecords } from "../hooks/useOpeningStreakRecords";
@@ -298,26 +299,14 @@ function GameOpeningLineage({
             opening: item.opening_key,
           })}`;
           const change = changeByKey.get(item.opening_key);
-          const resolvedBadge = badgeFor(change);
-          const badge = hideScoreChangeBadges ? null : resolvedBadge;
+          const badge = hideScoreChangeBadges ? null : badgeFor(change);
           const changeKey = badge
             ? scoreChangeKey(revealIdentity, cardKey)
             : null;
           const scoreChangePhase = changeKey
             ? scoreChangePhases[changeKey] ?? "reveal"
             : "settled";
-          // A visible whole-number delta makes its resolved `after` score the card's
-          // canonical value. Compact cards reveal it from `badge.before`; a new
-          // opening therefore gets a real score hero instead of a dash. A new
-          // opening whose score rounds to zero has no visible delta, so it stays
-          // unscored rather than presenting an unexplained F grade. For other
-          // unrenderable deltas retain the most reliable wire value, then fall
-          // back to the lineage score.
-          const cardScore =
-            resolvedBadge?.after ??
-            (change?.is_new && !resolvedBadge
-              ? null
-              : change?.after ?? change?.before ?? item.score);
+          const cardScore = resolveOpeningScore(change, item.score);
           // A settled delta display wins over the pending spinner: once `change`
           // is present the card owns a resolved outcome, and a spinner would
           // hide the transition that terminal state established.

@@ -1,0 +1,342 @@
+/* Openings played, on phones (g-xzphb). Mounted only below GAME_MOBILE_QUERY, between
+   the move strip and the evaluation graph; ChessGame.css places it in the grid. */
+.openings-bar {
+    --openings-accent: #4743af;
+    --openings-tint: #eeedfe;
+    --openings-surface: #fbf8f3;
+    --openings-rule: #e3ddd3;
+    --openings-radius: 10px;
+    /* Leaves 112px of the graph in reach, to look at and to tap. */
+    --openings-list-width: clamp(232px, calc(100% - 112px), 20rem);
+    display: grid;
+    min-width: 0;
+    color: var(--text-primary);
+}
+/* While open, an invisible copy of the collapsed bar keeps the graph where it was. */
+.openings-bar__placeholder,
+.openings-bar__panel {
+    grid-area: 1 / 1;
+    min-width: 0;
+}
+.openings-bar__placeholder {
+    visibility: hidden;
+}
+.openings-bar__panel {
+    position: relative;
+    align-self: start;
+    border-radius: var(--openings-radius);
+    background: var(--openings-surface);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--text-primary) 14%, transparent);
+}
+/* One shadow around the header, the pill and the list, so they read as one piece. */
+.openings-bar--open .openings-bar__panel {
+    border-bottom-left-radius: 0;
+    box-shadow: none;
+    filter: drop-shadow(0 0 0.65px #33295175) drop-shadow(0 2px 3px #241e4226)
+        drop-shadow(0 8px 9px #211b3a33);
+}
+.openings-bar__header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 44px;
+    margin: 0;
+    padding: 6px 10px 6px 12px;
+    border: none;
+    border-radius: var(--openings-radius);
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 13.5px;
+    line-height: 16px;
+    text-align: left;
+    cursor: pointer;
+}
+.openings-bar--open .openings-bar__header {
+    border-bottom-left-radius: 0;
+}
+.openings-bar__header:focus-visible,
+.openings-bar__list:focus-visible {
+    outline: 2px solid var(--openings-accent);
+    outline-offset: -2px;
+}
+.openings-bar__icon {
+    flex: none;
+    fill: none;
+    stroke: var(--openings-accent);
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+/* The whole stored name, over as many lines as it needs. */
+.openings-bar__name {
+    flex: 1;
+    min-width: 0;
+    font-weight: 620;
+    letter-spacing: -0.16px;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+}
+/* Its width is held, so a score that arrives late never rewraps the name. */
+.openings-bar__score {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    min-width: 50px;
+    font-weight: 660;
+    font-variant-numeric: tabular-nums;
+}
+.openings-bar__score-loading {
+    box-sizing: border-box;
+    width: 0.8rem;
+    height: 0.8rem;
+    border: 2px solid color-mix(in srgb, var(--openings-accent) 22%, transparent);
+    border-top-color: var(--openings-accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+}
+.openings-bar__grade {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 20px;
+    height: 20px;
+    border: 1px solid;
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 720;
+}
+.openings-bar__grade--a {
+    border-color: #b9dcca;
+    background: #e1f3e9;
+    color: #1c704e;
+}
+.openings-bar__grade--b {
+    border-color: #c6c5e5;
+    background: #ebeafe;
+    color: #5049aa;
+}
+.openings-bar__grade--c {
+    border-color: #e8d3ad;
+    background: #f8eed9;
+    color: #8a4f10;
+}
+.openings-bar__grade--d {
+    border-color: #ecc4a6;
+    background: #fbe7d8;
+    color: #9a3f0c;
+}
+.openings-bar__grade--f {
+    border-color: #ebbcb8;
+    background: #fbe3e1;
+    color: #a81f1f;
+}
+.openings-bar__title {
+    display: inline-flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 700;
+}
+.openings-bar__count {
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: #e9e6fc;
+    color: var(--openings-accent);
+    font-size: 11.5px;
+    font-weight: 650;
+    line-height: 14px;
+}
+.openings-bar__hint {
+    color: var(--text-secondary);
+    font-size: 11.5px;
+}
+
+/* The drill's current variation, attached under the bar on one line. */
+.openings-bar .drill-variation {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 9px;
+    min-height: 32px;
+    padding: 4px 12px;
+    border: none;
+    border-radius: 0 0 var(--openings-radius) var(--openings-radius);
+    background: var(--openings-tint);
+    font-size: 12px;
+    line-height: 1.2;
+}
+.openings-bar--open .openings-bar__panel .drill-variation {
+    border-bottom-left-radius: 0;
+}
+.openings-bar .drill-variation__line {
+    flex: none;
+    max-width: 100%;
+    gap: 7px;
+}
+.openings-bar .drill-variation__move {
+    color: var(--openings-accent);
+    font-size: 13px;
+}
+.openings-bar .drill-variation__status {
+    margin-top: 0;
+}
+.openings-bar .drill-variation__done--cleared {
+    color: var(--color-green-800);
+}
+.openings-bar .drill-variation__missed {
+    color: #994c1a;
+}
+
+.openings-bar__popover {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    width: var(--openings-list-width);
+    border-top: 1px solid var(--openings-rule);
+    border-radius: 0 0 11px 11px;
+    background: var(--openings-surface);
+}
+/* Rounds the inner corner where the list leaves the bar. */
+.openings-bar__popover::after {
+    content: "";
+    position: absolute;
+    top: -1px;
+    left: 100%;
+    width: 9px;
+    height: 9px;
+    background: radial-gradient(
+        circle at 100% 100%,
+        transparent 8.5px,
+        var(--openings-surface) 9px
+    );
+    pointer-events: none;
+}
+.drill-variation + .openings-bar__popover::after {
+    background: radial-gradient(
+        circle at 100% 100%,
+        transparent 8.5px,
+        var(--openings-tint) 9px
+    );
+}
+/* The height is fixed, not a number of rows: a row cut off at the top is what shows
+   there is more above. */
+.openings-bar__list {
+    --fade-top: 0px;
+    --fade-bottom: 0px;
+    max-height: 160px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+    border-radius: inherit;
+    mask-image: linear-gradient(
+        to bottom,
+        rgb(0 0 0 / 12%),
+        black var(--fade-top),
+        black calc(100% - var(--fade-bottom)),
+        rgb(0 0 0 / 12%)
+    );
+}
+.openings-bar__list::-webkit-scrollbar {
+    display: none;
+}
+.openings-bar__popover--earlier .openings-bar__list {
+    --fade-top: 10px;
+}
+.openings-bar__popover--later .openings-bar__list {
+    --fade-bottom: 10px;
+}
+.openings-bar__list ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.openings-bar__row {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 5px 12px;
+}
+.openings-bar__row + .openings-bar__row {
+    box-shadow: inset 0 1px var(--openings-rule);
+}
+.openings-bar__row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 16px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 570;
+    line-height: 1.1;
+}
+.openings-bar__row .openings-bar__score {
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 610;
+}
+.openings-bar__row .openings-bar__grade {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    font-size: 10px;
+}
+.openings-bar__row-name {
+    font-size: 13px;
+    font-weight: 550;
+    line-height: 16px;
+    letter-spacing: -0.1px;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+}
+.openings-bar__row[aria-current] {
+    background: var(--openings-tint);
+    box-shadow: inset 3px 0 var(--openings-accent);
+}
+.openings-bar__row[aria-current] .openings-bar__row-name,
+.openings-bar__row[aria-current] .openings-bar__row-top > :first-child {
+    color: var(--openings-accent);
+    font-weight: 650;
+}
+.openings-bar__cue {
+    position: absolute;
+    top: 8px;
+    right: 3.5px;
+    width: 3px;
+    height: var(--openings-cue-length, 0);
+    border-radius: 3px;
+    background: rgb(92 83 145 / 45%);
+    transform: translateY(var(--openings-cue-offset, 0));
+    pointer-events: none;
+}
+
+/* Covers the graph while the list is open, and the gap above it. */
+.openings-bar-dismiss {
+    position: relative;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 0.5rem;
+    background: rgb(47 42 72 / 4.5%);
+    cursor: pointer;
+}
+.openings-bar-dismiss::before {
+    content: "";
+    position: absolute;
+    inset: -10px 0 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .openings-bar__score-loading {
+        animation: none;
+    }
+}

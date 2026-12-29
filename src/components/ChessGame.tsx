@@ -120,6 +120,7 @@ import {
   variationStatus,
 } from "./chess-game/domain/drillRecap";
 import DrillVariationPill from "./chess-game/ui/DrillVariationPill";
+import OpeningsBar from "./chess-game/ui/OpeningsBar";
 import { saveDrillClear, settleDrillClear } from "../services/drillClear";
 import { useDrillTallyStore } from "../stores/drillTallyStore";
 import {
@@ -3076,8 +3077,8 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   // run so an initial mount with existing moves does not jump.
   const isNarrow = useMediaQuery(GAME_MOBILE_QUERY);
 
-  // Best streak per opening. Drills neither raise nor show it, and the cards are
-  // hidden on narrow screens. While a game is starting, playerColor can already be
+  // Best streak per opening. Drills neither raise nor show it, and narrow screens
+  // have a bar in place of the cards. While a game is starting, playerColor can already be
   // the next game's while sessionId is still the last one's.
   const showsStreakRecords =
     sessionId !== null && !isDrillSession && !isNarrow && !isStartingGame;
@@ -3110,6 +3111,18 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   // values are always threaded — the targets render conditionally.
   const panelMaterialFen = isNarrow ? displayedFen : undefined;
   const controlsMaterialFen = isNarrow ? displayedFen : undefined;
+
+  // Phones show both of these in one bar above the graph (g-xzphb), not in the panel.
+  const hasOpenings =
+    (isGameActive || gameResult !== null) && openingLineage.length > 0;
+  const variationPill =
+    isActiveDrill && variation ? (
+      <DrillVariationPill
+        label={variation.label}
+        run={variation.run}
+        status={variationStatus(drillVariations, variation.positionFen)}
+      />
+    ) : null;
 
   return (
     <AnalysisStoreProvider value={analysisStore}>
@@ -3150,8 +3163,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
             ghostInfoAnchorRef={ghostInfoAnchorRef}
             boardOrientation={boardOrientation}
             openingLineageSlot={
-              (isGameActive || gameResult !== null) &&
-              openingLineage.length > 0 ? (
+              hasOpenings && !isNarrow ? (
                 <div className="chess-panel__openings">
                   <GameOpeningLineage
                     playerColor={openingLineagePlayerColor}
@@ -3183,15 +3195,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 </div>
               ) : null
             }
-            variationSlot={
-              isActiveDrill && variation ? (
-                <DrillVariationPill
-                  label={variation.label}
-                  run={variation.run}
-                  status={variationStatus(drillVariations, variation.positionFen)}
-                />
-              ) : null
-            }
+            variationSlot={isNarrow ? null : variationPill}
             perfectStreak={isDrillSession ? null : perfectStreak}
             materialFen={panelMaterialFen}
             materialPerspective={opponentColor}
@@ -3404,7 +3408,9 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
             )}
             {isGameActive && !isStoppedDrill && !isPlayersTurn && (
               <span className="turn-label">
-                Waiting for opponent
+                <span>
+                  Waiting<span className="turn-label__detail"> for opponent</span>
+                </span>
                 <span className="turn-label-spinner" aria-hidden="true" />
               </span>
             )}
@@ -3437,6 +3443,19 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
             )}
             <MaterialDisplay fen={displayedFen} perspective={playerColor} />
           </div>
+
+          {isNarrow && hasOpenings && (
+            <OpeningsBar
+              // A new game or drill starts with the list closed.
+              key={sessionId ?? "no-session"}
+              lineage={openingLineage}
+              startPly={openingLineageStartPly}
+              scoreChanges={openingScoreChanges}
+              scoreStatus={openingScoreStatus}
+              pendingScoreIndices={openingLineagePendingScoreIndices}
+              variationSlot={variationPill}
+            />
+          )}
         </div>
 
         <AnalysisEffects

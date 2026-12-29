@@ -2173,9 +2173,7 @@
     }
 
     .game-page .chess-panel__desktop-label,
-    .game-page .chess-panel__opening,
-    .game-page .chess-panel__openings,
-    .game-page .drill-variation {
+    .game-page .chess-panel__opening {
         display: none;
     }
 
@@ -2428,6 +2426,251 @@
         max-height: 300px;
         height: auto;
         min-height: 0;
+    }
+}
+
+/*
+ * Phone play: everything on one screen (g-xzphb). The graph takes the height the rows
+ * above leave it, so the openings bar and the drill messages shrink the graph instead of
+ * pushing it off the bottom. Sized for 360x780, the smallest phone we design for. The end
+ * banner and the stop panel do not fit whatever the graph gives up, so it keeps its full
+ * height under them and the page scrolls.
+ */
+
+@media (max-width: 659px) {
+    .game-page .openings-bar {
+        position: relative;
+        z-index: 4;
+        grid-area: openings;
+        margin: 0 0.5rem;
+    }
+
+    /* The bar's row exists only with the bar, like the banner's. */
+    .game-page .chess-layout.has-graph:has(.openings-bar) {
+        grid-template-areas:
+            "panel"
+            "board"
+            "moves"
+            "openings"
+            "graph";
+    }
+
+    .game-page .chess-layout.has-graph.has-banner:has(.openings-bar) {
+        grid-template-areas:
+            "panel"
+            "board"
+            "banner"
+            "moves"
+            "openings"
+            "graph";
+    }
+
+    /* 10px between the bar and the graph. */
+    .game-page .chess-layout:has(.openings-bar) .chess-graph-area,
+    .game-page .openings-bar-dismiss {
+        margin-top: calc(10px - var(--game-layout-gap));
+    }
+
+    .game-page .openings-bar-dismiss {
+        z-index: 3;
+        grid-area: graph;
+        align-self: stretch;
+        margin-inline: 0.5rem;
+    }
+
+    .game-page:has(.has-graph):not(:has(.has-banner, .drill-stop-panel)) {
+        min-height: 100dvh;
+    }
+
+    .game-page:not(:has(.has-banner, .drill-stop-panel)) .chess-section:has(.has-graph),
+    .game-page:not(:has(.has-banner, .drill-stop-panel)) .chess-layout.has-graph {
+        flex: 1;
+    }
+
+    .game-page .chess-layout.has-graph:not(.has-banner):not(:has(.drill-stop-panel)) {
+        grid-template-rows: auto auto auto minmax(4.5rem, 1fr);
+    }
+
+    .game-page
+        .chess-layout.has-graph:has(.openings-bar):not(.has-banner):not(
+            :has(.drill-stop-panel)
+        ) {
+        grid-template-rows: auto auto auto auto minmax(4.5rem, 1fr);
+    }
+
+    .game-page
+        .chess-layout:not(.has-banner):not(:has(.drill-stop-panel))
+        > .chess-graph-area {
+        align-self: stretch;
+    }
+
+    .game-page
+        .chess-layout:not(.has-banner):not(:has(.drill-stop-panel))
+        .analysis-graph {
+        flex: 1;
+        min-height: 0;
+    }
+
+    .game-page
+        .chess-layout:not(.has-banner):not(:has(.drill-stop-panel))
+        .analysis-graph
+        > svg {
+        position: absolute;
+        inset: 0 auto 0 0;
+        height: 100%;
+    }
+
+    /* The graph ends at the bottom of the screen, so its help opens upward, over the bar. */
+    .game-page .analysis-graph__info:has(.info-help-popup) {
+        z-index: 5;
+    }
+
+    .game-page .analysis-graph__info .info-help-popup {
+        top: auto;
+        bottom: calc(100% + 0.4rem);
+    }
+
+    /* A drill message and its buttons share a row. */
+    .game-page .moves-column > .chess-start-error:not(.drill-stop-panel) {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.25rem 0.5rem;
+        max-width: none;
+        font-size: 0.8rem;
+    }
+
+    .game-page .moves-column > .chess-start-error:not(.drill-stop-panel) > p {
+        flex: 1 1 10rem;
+        margin: 0;
+    }
+
+    .game-page .moves-column > .chess-start-error:not(.drill-stop-panel) .chess-button,
+    .game-page .drill-clear-strip .chess-button {
+        min-height: 34px;
+        padding: 0.3rem 0.75rem;
+        font-size: 0.8rem;
+    }
+
+    .game-page
+        .moves-column
+        > .chess-start-error:not(.drill-stop-panel)
+        .chess-post-game-actions {
+        gap: 0.4rem;
+    }
+
+    .game-page .drill-clear-strip {
+        flex-wrap: nowrap;
+        padding: 0.2rem 0.4rem 0.2rem 0.6rem;
+        line-height: 1.25;
+    }
+
+    .game-page .drill-clear-strip__detail {
+        margin-top: 0;
+        font-size: 0.72rem;
+    }
+}
+
+/*
+ * Tall phones have room for the whole page, so the nav never scrolls away and the turn
+ * label can sit in it. The board is as wide as the screen, so it is the shape of the
+ * screen that decides whether everything fits; other phones keep the label by the moves.
+ */
+
+@media (max-width: 659px) and (max-aspect-ratio: 7/15) and (min-height: 760px) {
+    .app-shell.game-page {
+        position: relative;
+    }
+
+    .game-page .moves-column > .turn-label {
+        position: absolute;
+        top: 0.25rem;
+        right: 3.5rem;
+        height: 2.5rem;
+        padding: 0;
+    }
+
+    /*
+     * Drills carry one more badge, and more rows below the board. The badges go up into
+     * the nav line, and the menu button spans both.
+     */
+    .game-page:has(.chess-status--drill) .nav-bar {
+        position: absolute;
+        top: 0.25rem;
+        left: 0;
+        height: 26px;
+    }
+
+    .game-page:has(.chess-status--drill) .nav-bar__brand {
+        font-size: 0.6875rem;
+        letter-spacing: 0.13em;
+    }
+
+    .game-page:has(.chess-status--drill) .nav-bar__menu-button {
+        position: absolute;
+        top: 9px;
+        right: 0.5rem;
+    }
+
+    /* Not positioned, so the menu button stays above it. */
+    .game-page:has(.chess-status--drill) .chess-panel {
+        position: static;
+        display: grid;
+        grid-template-columns: 6.7rem auto auto minmax(0, 1fr) auto auto;
+        grid-template-rows: 26px 32px;
+        gap: 2px 0.35rem;
+        padding-right: 3.6rem;
+    }
+
+    .game-page:has(.chess-status--drill) .game-status-badge {
+        grid-area: 1 / 2;
+        justify-self: start;
+    }
+
+    .game-page:has(.chess-status--drill) .unrated-badge {
+        grid-area: 1 / 3;
+        justify-self: start;
+    }
+
+    .game-page:has(.chess-status--drill) .chess-panel__active-matchup {
+        grid-area: 2 / 1 / auto / 5;
+    }
+
+    .game-page:has(.chess-status--drill) .chess-panel__opponent .opponent-avatar {
+        width: 30px;
+        height: 30px;
+    }
+
+    .game-page:has(.chess-status--drill) .chess-panel__material {
+        grid-area: 2 / 5;
+    }
+
+    .game-page:has(.chess-status--drill) .chess-status--drill {
+        grid-area: 2 / 6;
+        width: 2.65rem;
+    }
+
+    .game-page:has(.chess-status--drill) .chess-panel__material .material-icons {
+        font-size: 20px;
+    }
+
+    .game-page:has(.chess-status--drill) .chess-panel__material .material-display {
+        padding: 0;
+    }
+
+    .game-page:has(.chess-status--drill) .moves-column > .turn-label {
+        height: 26px;
+    }
+
+    /* Two badges leave no room for the whole phrase. It is still read out. */
+    .game-page:has(.chess-status--drill) .turn-label__detail {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
     }
 }
 

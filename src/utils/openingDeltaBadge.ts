@@ -50,6 +50,25 @@ export function badgeFor(
 }
 
 /**
+ * The score a played opening shows: the settled change when there is one, otherwise
+ * the lineage's own score.
+ *
+ * A visible whole-number change makes its `after` value canonical. A new opening
+ * whose score rounds to zero has no visible change, so it stays unscored rather than
+ * presenting an unexplained F grade. Other changes that cannot be shown keep the most
+ * reliable value the server sent.
+ */
+export function resolveOpeningScore(
+  change: OpeningScoreDeltaItem | undefined | null,
+  lineageScore: number | null,
+): number | null {
+  const badge = badgeFor(change);
+  if (badge) return badge.after;
+  if (change?.is_new) return null;
+  return change?.after ?? change?.before ?? lineageScore;
+}
+
+/**
  * Whether a response would render at least one badge. Poll completion telemetry
  * uses this even when session replacement prevents presentation.
  */

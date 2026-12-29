@@ -6427,6 +6427,31 @@ describe("ChessGame opening lineage", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("shows a bar in place of the cards on phones", async () => {
+    setMatchMedia(GAME_MOBILE_QUERY, true);
+    startGameMock.mockResolvedValueOnce({
+      session_id: "session-phone-lineage",
+      engine_elo: 1500,
+      player_color: "white",
+    });
+    fetchSessionOpeningsMock.mockResolvedValue(lineageResponse("k1"));
+
+    render(<ChessGame />);
+    fireEvent.click(screen.getByRole("button", { name: /new game/i }));
+    fireEvent.click(screen.getByRole("button", { name: /play white/i }));
+
+    const bar = await screen.findByRole("button", {
+      name: /^Current opening: King's Pawn Game/,
+    });
+    expect(
+      screen.queryByRole("region", { name: "Openings played" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(bar);
+    expect(
+      screen.getByRole("region", { name: "Openings played" }),
+    ).toHaveTextContent("King's Pawn Game");
+  });
+
   it("keeps the lineage visible after the game ends", async () => {
     startGameMock.mockResolvedValueOnce({
       session_id: "session-postgame-lineage",
