@@ -13,6 +13,10 @@ import {
   canArmReviewTarget,
   hasReviewTargetAtFen,
 } from "../components/chess-game/domain/reviewState";
+import {
+  FALLBACK_SEARCH,
+  pickFallbackMove,
+} from "../components/chess-game/domain/fallbackStrength";
 import type { ResolvedReview } from "../components/chess-game/types";
 import { useGameStore } from "../stores/useGameStore";
 import type {
@@ -21,6 +25,7 @@ import type {
 } from "../stores/useGameStore";
 import { playMoveSound } from "../utils/moveSound";
 import type { DecisionOwner } from "../services/DecisionOwner";
+import type { EvaluationOptions, EvaluationResult } from "./useStockfishEngine";
 
 export type PendingAnalysisContext = {
   fen: string;
@@ -56,7 +61,10 @@ type AnalyzeMoveFn = (
   legalMoveCount?: number,
 ) => string | undefined;
 
-type EvaluatePositionFn = (fen: string) => Promise<{ move: string; raw: string }>;
+type EvaluatePositionFn = (
+  fen: string,
+  options: EvaluationOptions,
+) => Promise<EvaluationResult>;
 
 type UseChessGameControllerOptions = {
   chess: Chess;
@@ -384,8 +392,8 @@ export const useChessGameController = ({
     try {
       const fenBeforeMove = chess.fen();
       const legalMoveCount = chess.moves().length;
-      const sessionIdBeforeMove = useGameStore.getState().sessionId;
-      const result = await evaluatePosition(fenBeforeMove);
+      const { sessionId: sessionIdBeforeMove, engineElo } = useGameStore.getState();
+      const result = await evaluatePosition(fenBeforeMove, FALLBACK_SEARCH);
 
       const storeAfterSearch = useGameStore.getState();
       if (
@@ -402,9 +410,10 @@ export const useChessGameController = ({
         return { committed: false, reason: "no_move" };
       }
 
-      const from = result.move.slice(0, 2);
-      const to = result.move.slice(2, 4);
-      const promotion = result.move.slice(4) || undefined;
+      const move = pickFallbackMove(result.snapshot.lines, engineElo) ?? result.move;
+      const from = move.slice(0, 2);
+      const to = move.slice(2, 4);
+      const promotion = move.slice(4) || undefined;
       let appliedMove: AppliedMove | null;
       try {
         appliedMove = chess.move({ from, to, promotion });
@@ -412,13 +421,13 @@ export const useChessGameController = ({
         const message =
           error instanceof Error
             ? error.message
-            : `Engine returned illegal move: ${result.move}`;
+            : `Engine returned illegal move: ${move}`;
         setEngineMessage(message);
         return { committed: false, reason: "illegal_move" };
       }
 
       if (!appliedMove) {
-        setEngineMessage(`Engine returned illegal move: ${result.move}`);
+        setEngineMessage(`Engine returned illegal move: ${move}`);
         return { committed: false, reason: "illegal_move" };
       }
 

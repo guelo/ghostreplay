@@ -129,8 +129,8 @@ function startEvaluation(request: EvaluatePositionMessage) {
 
   // Visible depth searches are durable evidence inputs, so each one must start
   // from the same empty-TT state regardless of which positions were browsed
-  // earlier. Keep movetime searches warm: the in-game fallback is timer-bound
-  // and does not feed the visible depth-21 evidence contract.
+  // earlier. Movetime searches stay warm: they do not feed the visible depth-21
+  // evidence contract.
   if (request.depth) {
     sendEngineCommand('ucinewgame')
   }
@@ -171,7 +171,10 @@ function handleEngineMessage(event: MessageEvent<string>) {
 }
 
 function handleEngineLine(line: string) {
-  postLog(`[stockfishWorker <-] ${line}`)
+  const streaming = runningSearch?.streamInfo ?? true
+  if (streaming || !line.startsWith('info')) {
+    postLog(`[stockfishWorker <-] ${line}`)
+  }
 
   if (line === 'uciok') {
     sendEngineCommand('isready')
@@ -228,7 +231,9 @@ function handleEngineLine(line: string) {
     if (info.pv && info.pv.length > 0) {
       runningSlots.set(info.multipv ?? 1, info)
     }
-    ctx.postMessage({ type: 'info', id: runningSearch.id, info, raw: line } satisfies WorkerResponse)
+    if (streaming) {
+      ctx.postMessage({ type: 'info', id: runningSearch.id, info, raw: line } satisfies WorkerResponse)
+    }
   }
 }
 

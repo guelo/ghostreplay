@@ -32,11 +32,13 @@ const deepFreezeSnapshot = (
 
 type EngineStatus = 'booting' | 'ready' | 'error'
 
-type EvaluationOptions = {
+export type EvaluationOptions = {
   movetime?: number
   depth?: number
   multipv?: number
   searchmoves?: string[]
+  /** False leaves `info` empty until the search completes. */
+  streamInfo?: boolean
 }
 
 type UseStockfishEngineOptions = {
@@ -62,13 +64,13 @@ const evalCacheKey = (fen: string, options?: EvaluationSignature): string => {
   ].join('|')
 }
 
-type EvaluationResult = {
+export type EvaluationResult = {
   move: string
   raw: string
-  // The immutable completed-root snapshot for this resolution. Callers that only
-  // read .move / .raw (applyEngineMove and every other evaluatePosition caller)
-  // ignore it; the reuse layer consumes it. Present on both fresh completions and
-  // display-cache hits so the reuse path never distinguishes a re-surfaced search.
+  // The immutable completed-root snapshot for this resolution. The opponent
+  // fallback samples its move from .lines and the reuse layer consumes the whole
+  // value. Present on both fresh completions and display-cache hits so the reuse
+  // path never distinguishes a re-surfaced search.
   snapshot: CompletedRootAnalysis
 }
 
@@ -311,6 +313,7 @@ export const useStockfishEngine = (options: UseStockfishEngineOptions = {}) => {
         depth: options?.depth,
         multipv: options?.multipv,
         searchmoves: options?.searchmoves,
+        streamInfo: options?.streamInfo,
       }
 
       const result = new Promise<EvaluationResult>((resolve, reject) => {

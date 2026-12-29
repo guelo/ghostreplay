@@ -7,6 +7,9 @@ export type EvaluatePositionMessage = {
   depth?: number
   multipv?: number
   searchmoves?: string[]
+  /** False when the caller reads only the final snapshot: the search's info lines
+   *  are neither posted nor logged. Default true. */
+  streamInfo?: boolean
 }
 
 export type WorkerRequest =

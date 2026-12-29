@@ -243,6 +243,46 @@ describe('stockfishWorker', () => {
     ])
   })
 
+  it('runs an unstreamed search quietly and leaves the next search unaffected', async () => {
+    const FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
+    const streamed = () =>
+      postMessageMock.mock.calls
+        .map(([message]) => message as WorkerResponse)
+        .filter(
+          (message) =>
+            message.type === 'info' ||
+            (message.type === 'log' && message.line.includes('<-] info')),
+        )
+    await bootReadyAnd({
+      type: 'evaluate-position',
+      id: 'fallback',
+      fen: FEN,
+      depth: 6,
+      multipv: 256,
+      streamInfo: false,
+    })
+    engineMessageHandler?.('info depth 6 multipv 1 score cp 30 pv e2e4')
+    engineMessageHandler?.('info depth 6 multipv 2 score cp -90 pv g2g4')
+    engineMessageHandler?.('bestmove e2e4')
+
+    expect(streamed()).toEqual([])
+    expect(lastSnapshot().lines.map((line) => line.pv)).toEqual([['e2e4'], ['g2g4']])
+
+    const issuedByFallback = engineCommandsAfterHandshake().length
+    outerMessageHandler?.(new MessageEvent('message', {
+      data: { type: 'evaluate-position', id: 'analysis', fen: FEN, depth: 21, multipv: 3 },
+    }))
+    engineMessageHandler?.('info depth 21 multipv 1 score cp 30 pv e2e4')
+
+    expect(engineCommandsAfterHandshake().slice(issuedByFallback)).toEqual([
+      'ucinewgame',
+      'setoption name MultiPV value 3',
+      `position fen ${FEN}`,
+      'go depth 21',
+    ])
+    expect(streamed().map((message) => message.type)).toEqual(['log', 'info'])
+  })
+
   it('keeps movetime searches on the shared TT', async () => {
     const FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
     await bootReadyAnd({

@@ -3,6 +3,7 @@ import { Chess } from "chess.js";
 import { renderHook, act } from "@testing-library/react";
 import type { TargetBlunderSrs } from "../utils/api";
 import type { MoveRecord } from "../components/chess-game/domain/movePresentation";
+import { FALLBACK_SEARCH } from "../components/chess-game/domain/fallbackStrength";
 import type { ResolvedReview } from "../components/chess-game/types";
 import type { DecisionOwner } from "../services/DecisionOwner";
 import { useGameStore } from "../stores/useGameStore";
@@ -11,12 +12,35 @@ import {
   useChessGameController,
   type PlayerMoveApplyResult,
 } from "./useChessGameController";
+import type { EvaluationResult } from "./useStockfishEngine";
 
 vi.mock("../utils/moveSound", () => ({
   playMoveSound: vi.fn(),
 }));
 
 const initialStoreState = useGameStore.getInitialState();
+
+/** A finished local-engine search: its best move and each move's centipawns. */
+const completedSearch = (
+  move: string,
+  scores: Record<string, number> = { [move]: 0 },
+): EvaluationResult => ({
+  move,
+  raw: `bestmove ${move}`,
+  snapshot: {
+    requestId: "search",
+    fen: "",
+    bestMove: move,
+    lines: Object.entries(scores).map(([uci, value], index) => ({
+      multipv: index + 1,
+      pv: [uci],
+      score: { type: "cp", value },
+    })),
+    limit: { type: "depth", value: FALLBACK_SEARCH.depth },
+    multipv: FALLBACK_SEARCH.multipv,
+    searchmoves: null,
+  },
+});
 
 /** Spy standing in for the coordinator-owned DecisionOwner — the controller only
  *  calls registerBlunderContext / registerSrsReview on it (g-2m0p). */
@@ -412,7 +436,7 @@ describe("useChessGameController", () => {
       moveHistory: [previousMove],
     });
 
-    evaluatePosition.mockResolvedValueOnce({ move: "d7d5", raw: "bestmove d7d5" });
+    evaluatePosition.mockResolvedValueOnce(completedSearch("d7d5"));
     const onCommitted = vi.fn();
     let outcome;
 
@@ -420,7 +444,10 @@ describe("useChessGameController", () => {
       outcome = await result.current.applyEngineMove(onCommitted);
     });
 
-    expect(evaluatePosition).toHaveBeenCalledWith(fenBeforeEngineMove);
+    expect(evaluatePosition).toHaveBeenCalledWith(
+      fenBeforeEngineMove,
+      FALLBACK_SEARCH,
+    );
 
     const store = useGameStore.getState();
     expect(store.moveHistory.length).toBe(2);
@@ -439,6 +466,32 @@ describe("useChessGameController", () => {
     expect(outcome).toEqual({ committed: true });
   });
 
+  it("limits the local engine's move to the session's engineElo", async () => {
+    // A draw this deep into the range leaves the best move only when the level
+    // is weak enough to spread its picks.
+    vi.spyOn(Math, "random").mockReturnValue(0.99);
+    const playedAt = async (engineElo: number) => {
+      const chess = new Chess();
+      chess.move("e4");
+      const { result, evaluatePosition } = createSetup({ chess });
+      useGameStore.getState().setEngineElo(engineElo);
+      evaluatePosition.mockResolvedValueOnce(
+        completedSearch("d7d5", { d7d5: 40, a7a6: -160 }),
+      );
+      await act(async () => {
+        await result.current.applyEngineMove(vi.fn());
+      });
+      return useGameStore.getState().moveHistory.at(-1)?.uci;
+    };
+
+    try {
+      expect(await playedAt(600)).toBe("a7a6");
+      expect(await playedAt(2600)).toBe("d7d5");
+    } finally {
+      vi.mocked(Math.random).mockRestore();
+    }
+  });
+
   it("drops an engine result if the session changes during search", async () => {
     const chess = new Chess();
     const whiteMove = chess.move("e4");
@@ -451,7 +504,7 @@ describe("useChessGameController", () => {
       uci: `${whiteMove.from}${whiteMove.to}${whiteMove.promotion ?? ""}`,
     };
 
-    let resolveSearch!: (value: { move: string; raw: string }) => void;
+    let resolveSearch!: (value: EvaluationResult) => void;
     const { result, evaluatePosition, analyzeMove } = createSetup({
       chess,
       moveHistory: [previousMove],
@@ -469,7 +522,7 @@ describe("useChessGameController", () => {
     });
 
     useGameStore.getState().setSessionId("session-2");
-    resolveSearch({ move: "d7d5", raw: "bestmove d7d5" });
+    resolveSearch(completedSearch("d7d5"));
     await pending;
 
     const store = useGameStore.getState();
@@ -686,7 +739,7 @@ describe("useChessGameController", () => {
       chess,
       moveHistory: [previousMove],
     });
-    evaluatePosition.mockResolvedValueOnce({ move: "d7d5", raw: "bestmove d7d5" });
+    evaluatePosition.mockResolvedValueOnce(completedSearch("d7d5"));
     vi.mocked(playMoveSound).mockReset();
 
     await act(async () => {
