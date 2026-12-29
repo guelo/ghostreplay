@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import random
+import re
+import time
 from datetime import timedelta
 
 import pytest
@@ -184,18 +186,60 @@ def _relation_bytes(engine):
         return {name: int(conn.scalar(text('SELECT pg_total_relation_size(CAST(:name AS regclass))'), {'name': name})) for name in TABLES}
 
 
+@pytest.fixture
+def autovacuum_off(pg_engine):
+    """Keep autovacuum off the measured tables, whose size it changes.
+
+    It adds free-space and visibility maps, which pg_total_relation_size counts.
+    The schema outlives the test, so the setting is removed again.
+    """
+    options = ('autovacuum_enabled', 'toast.autovacuum_enabled')
+    with pg_engine.begin() as conn:
+        for name in TABLES:
+            conn.execute(text(f"ALTER TABLE {name} SET ({', '.join(f'{o} = false' for o in options)})"))
+    yield
+    with pg_engine.begin() as conn:
+        for name in TABLES:
+            conn.execute(text(f"ALTER TABLE {name} RESET ({', '.join(options)})"))
+
+
+def _vacuum_full(conn, name):
+    """Rewrite one table; return how many deleted rows the rewrite had to keep."""
+    details = []
+
+    def collect(diagnostic):
+        details.append(diagnostic.message_detail or '')
+
+    driver = conn.connection.driver_connection
+    driver.add_notice_handler(collect)
+    try:
+        conn.execute(text(f'VACUUM (FULL, ANALYZE, VERBOSE) {name}'))
+    finally:
+        driver.remove_notice_handler(collect)
+    kept = re.findall(r'(\d+) dead row versions cannot be removed yet', '\n'.join(details))
+    assert len(kept) == 1, (name, details)
+    return int(kept[0])
+
+
 def _packed_bytes(engine):
     # Only in this disposable synthetic test DB. Rewrites are measurement, never
     # an operational recommendation or a claim that ordinary DELETE shrinks disk.
+    #
+    # VACUUM FULL keeps recently deleted rows while any other snapshot is open in
+    # the database. Autovacuum workers open one even when they skip these tables,
+    # so repeat the rewrite until it keeps none.
+    deadline = time.monotonic() + 60
     with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as conn:
         for name in TABLES:
-            conn.execute(text(f'VACUUM FULL ANALYZE {name}'))
+            while kept := _vacuum_full(conn, name):
+                assert time.monotonic() < deadline, f'{name}: {kept} deleted rows still visible to another snapshot'
+                time.sleep(0.05)
     return _relation_bytes(engine)
 
 
 @pg_required
 def test_pg_two_turnovers_account_for_net_storage(
-    pg_engine, pg_session_factory, qualification_clock, tmp_path,
+    pg_engine, pg_session_factory, qualification_clock, tmp_path, autovacuum_off,
 ):
     now = qualification_clock
     reports = []
