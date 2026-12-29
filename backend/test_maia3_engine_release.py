@@ -6,7 +6,7 @@ state machine against fake engines; this checks it against the real one.
 
 When to run it: after changing the torch or maia3 pins, the torch version, the
 weights pins (app/maia3_pins.py) or the engine wrapper (app/maia3_client.py).
-The CI maia3-engine job runs it on every backend push (Linux). Locally:
+The CI maia3-engine job runs it on every landing (Linux). Locally:
 
     cd backend
     MAIA3_ENABLED=1 .venv/bin/python scripts/prepare_maia3_engine.py

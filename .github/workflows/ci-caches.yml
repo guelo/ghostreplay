@@ -1,0 +1,92 @@
+name: ci-caches
+
+# Keeps the download caches on master filled for gate.yml. A ci/ branch can restore only
+# its own caches and master's, and gate.yml does not run on master. Without this, every
+# new ci/ branch would download about 850 MB and save its own copy of it.
+#
+# Each job restores a cache under the key gate.yml uses, and downloads only if it is not
+# there; the action then saves it. The keys come from the setup steps, so change those
+# here and in gate.yml together.
+#
+# No path filter: the keys also hold the runner's Ubuntu and Python versions, which
+# change without a commit here, and GitHub deletes caches that go unused for 7 days.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - id: node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Download
+        if: steps.node.outputs.cache-hit != 'true'
+        run: npm ci
+
+  # For gate.yml's e2e and backend jobs, which share a key.
+  pip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - id: python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+            backend/requirements-dev.constraints.txt
+            backend/requirements.production.constraints.txt
+      - name: Download
+        if: steps.python.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt
+
+  maia3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - id: python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - id: weights
+        uses: actions/cache@v4
+        with:
+          path: backend/maia3_weights
+          key: maia3-weights-${{ hashFiles('backend/app/maia3_pins.py') }}
+      # Fetching the weights needs the packages too.
+      - name: Download packages
+        if: steps.python.outputs.cache-hit != 'true' || steps.weights.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt -r requirements-maia3.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt
+      - name: Download weights
+        if: steps.weights.outputs.cache-hit != 'true'
+        env:
+          # Without it, a failed download would exit 0.
+          MAIA3_ENABLED: '1'
+        run: python scripts/prepare_maia3_engine.py --no-smoke

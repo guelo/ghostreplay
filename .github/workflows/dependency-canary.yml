@@ -1,7 +1,7 @@
 name: dependency-canary
 
 # Early warning for the next bump of requirements.production.constraints.txt.
-# Everything else (Railway, backend-tests, dev venvs) installs with those pins, so
+# Everything else (Railway, gate.yml, dev venvs) installs with those pins, so
 # only this run sees newer upstream releases. It blocks nothing: a red run lists
 # what to fix before the pins can move, and a green one means they can. Rerun a red
 # run before blaming a package: some tests check live timings, and with warnings as
@@ -25,7 +25,7 @@ jobs:
     services:
       postgres:
         # Production's PostgreSQL. Keep it on the tag and digest that
-        # backend-tests.yml uses, so that a red run is about the Python packages.
+        # gate.yml uses, so that a red run is about the Python packages.
         image: postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
         env:
           POSTGRES_USER: postgres
@@ -39,7 +39,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      # The same three URLs as backend-tests.yml, which explains them.
+      # The same three URLs as gate.yml, which explains them.
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ghostreplay_test
       GHOSTREPLAY_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/ghostreplay_test
       GHOSTREPLAY_TEST_PG_MAINT_URL: postgresql://postgres:postgres@localhost:5432/postgres

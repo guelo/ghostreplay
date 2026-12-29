@@ -4,10 +4,13 @@ name: gate
 # commit to ci/<bead-id>, waits for this workflow, and pushes the same commit to
 # master if it is green.
 #
-# It covers what .githooks/pre-push, backend-tests.yml and frontend-tests.yml run.
-# There are no path filters on purpose: a required check that is filtered out stays
-# pending forever, and some tests read files outside their own directory (two backend
-# parity tests read src/).
+# It covers what .githooks/pre-push runs, plus PostgreSQL, the migrations and the real
+# Maia3 engine. There are no path filters on purpose: a required check that is filtered
+# out stays pending forever, and some tests read files outside their own directory (two
+# backend parity tests read src/).
+#
+# It does not run on master, where every commit has already passed it. ci-caches.yml runs
+# there instead, to fill the caches these jobs restore.
 
 on:
   workflow_dispatch:
@@ -30,6 +33,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
+          # Vite 7 requires Node 20.19+ or 22.12+.
           node-version: '22'
           cache: npm
       - run: npm ci
@@ -68,6 +72,9 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
+          # Only the files this job installs from, in the backend job too. The cache key
+          # has no job in it, so maia3-engine, which also hashes the maia3 files, gets a
+          # different key and neither restores the other's cache.
           cache-dependency-path: |
             backend/requirements.txt
             backend/requirements-dev.txt
@@ -108,12 +115,17 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        # Production's PostgreSQL. Keep it on the tag and digest that
-        # backend-tests.yml uses; its comment explains them.
+        # Production's PostgreSQL: same major, minor and Debian release (glibc
+        # collations) as `postgres --version` on Railway's Postgres service.
+        # Pinned by digest, so it moves only by editing this line. When
+        # production moves, change every copy to the same tag and digest:
+        # this one, dependency-canary.yml, and the deploy/vps compose file and
+        # smoke job once they exist (g-3ap0e).
         image: postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
+          # Creates the database that the first two URLs below name.
           POSTGRES_DB: ghostreplay_test
         ports:
           - 5432:5432
@@ -123,9 +135,13 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      # The same three URLs as backend-tests.yml, which explains them.
+      # DATABASE_URL drives Alembic (backend/alembic/env.py); GHOSTREPLAY_TEST_PG_URL
+      # drives the pytest pg_* fixtures. Both must point at the same database.
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ghostreplay_test
       GHOSTREPLAY_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/ghostreplay_test
+      # For pg_migration_db, which creates and drops the ghostreplay_mig_test_* databases
+      # that migration tests build from base. It names the `postgres` maintenance
+      # database, never the shared test one. Without it those tests fail in required mode.
       GHOSTREPLAY_TEST_PG_MAINT_URL: postgresql://postgres:postgres@localhost:5432/postgres
     defaults:
       run:
@@ -145,6 +161,8 @@ jobs:
             backend/requirements-dev.constraints.txt
             backend/requirements.production.constraints.txt
       # A venv at this path, because test_capture_launcher_isolation.py skips without it.
+      # The -c files hold every package at the version Railway installs; without them pip
+      # takes the newest. test_dependency_pins.py fails if the venv and the pins differ.
       - name: Create backend/.venv
         run: |
           python -m venv .venv
@@ -158,12 +176,17 @@ jobs:
           .venv/bin/alembic upgrade head
           .venv/bin/alembic downgrade -1
           .venv/bin/alembic upgrade head
-      # backend-tests.yml explains why only this exact comparison catches a stale file.
+      # Recomputes the edges of public/data/openings/eco.transpositions.json from the
+      # current graph and requires exactly that set. Nothing else catches a truncated or
+      # hand-edited file: its graph_topology_fingerprint says which graph it came from,
+      # not that every edge is there, and at runtime a bad file only turns off
+      # densification without an error.
       - name: Check transposition overlay is current
         run: .venv/bin/python scripts/densify_opening_graph.py --check
-      # One run in required mode replaces the two in backend-tests.yml: the required
-      # manifest is checked against whatever is collected, and here that is everything.
-      # A skipped pg_gate test fails. Serial, because the PostgreSQL tests share a database.
+      # Required mode turns on the guards of backend/pg_gate_plugin.py: a missing URL, or
+      # a pg_gate test that skips or xfails, fails the run, and so does a test on its
+      # required list that was deleted, renamed or left unmarked. Serial, because the
+      # PostgreSQL tests share a database.
       # No `-m "not release_seal"`: half of those tests run here, and the rest skip
       # because they need a database or engine weights this job does not have.
       - name: Backend tests
@@ -171,12 +194,16 @@ jobs:
           GHOSTREPLAY_REQUIRE_PG_TESTS: '1'
         run: .venv/bin/python -W error -m pytest -c pytest.ini -rs
 
-  # The real Maia3 engine, as in backend-tests.yml, which explains each step.
+  # The real Maia3 engine on Linux: torch, the pinned weights and the engine wrapper,
+  # which the backend job tests only against fake engines.
   maia3-engine:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
+      # The smoke test runs, and can fail the job, only when the engine is enabled.
       MAIA3_ENABLED: '1'
+      # A missing maia3 install or missing weights fails the tests instead of skipping
+      # them, so this job cannot pass without running the engine.
       GHOSTREPLAY_REQUIRE_MAIA3_TESTS: '1'
     defaults:
       run:
@@ -188,6 +215,8 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: backend/requirements*.txt
+      # Keyed on the pins, so a new revision or model downloads again.
+      # prepare_maia3_engine.py checks the size and sha256 of whatever is restored.
       - name: Cache Maia3 weights
         uses: actions/cache@v4
         with:
@@ -198,8 +227,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt -r requirements-maia3.txt -c requirements.production.constraints.txt -c requirements-dev.constraints.txt
           pip check
+      # On Linux the Maia3 pins must equal what requirements-maia3.txt installs.
       - name: Check dependency pins
         run: python -W error -m pytest -c pytest.ini test_dependency_pins.py -rs
+      # Starts the real engine, plays one move and stops it. --require-smoke fails the
+      # step if MAIA3_ENABLED=1 is ever dropped, instead of skipping the smoke test.
       - name: Prepare and smoke-test the engine
         run: python scripts/prepare_maia3_engine.py --require-smoke
       - name: Engine release test

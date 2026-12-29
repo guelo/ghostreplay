@@ -331,7 +331,7 @@ printf 'the Maia3 engine release test, and any case that reads host state such a
 printf 'dump or a private-store capture).\n'
 printf 'Run it when validating that release-only benchmark:\n  %s\n' "$release_seal_command"
 printf 'Run the Maia3 engine release test after changing the torch or maia3 pins, the weights\n'
-printf 'pins or app/maia3_client.py (CI maia3-engine job runs it on every backend push):\n  %s\n' \
+printf 'pins or app/maia3_client.py (CI maia3-engine job runs it on every landing):\n  %s\n' \
   "$maia3_release_command"
 
 if ((overall_status != 0)); then

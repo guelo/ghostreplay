@@ -33,7 +33,7 @@ Playwright will launch:
 
 See `e2e/README.md` for seeded account details and additional E2E commands.
 
-## Pre-push checks
+## Landing changes
 
 Enable the version-controlled Git hook once per clone:
 
@@ -41,7 +41,25 @@ Enable the version-controlled Git hook once per clone:
 git config core.hooksPath .githooks
 ```
 
-Before every push, the hook runs ESLint with zero warnings allowed, the
+`master` takes only commits that GitHub has tested. To land one, with the
+[GitHub CLI](https://cli.github.com) signed in:
+
+```bash
+scripts/land.sh <bead-id> <commit>
+```
+
+The script pushes the commit to `ci/<bead-id>`, waits for the `gate` workflow
+(`.github/workflows/gate.yml`), and pushes the same commit to `master` if every
+job is green. A GitHub ruleset rejects any other commit on `master`, and the hook
+refuses such a push before it starts. `AGENTS.md` ("Landing") says what to do
+when the gate is red.
+
+### Local checks
+
+Pushing a branch other than `master` or `ci/*` runs the checks on this machine.
+To run them without pushing, use `bash .githooks/pre-push`.
+
+The hook runs ESLint with zero warnings allowed, the
 TypeScript/production build, all Vitest tests, all non-screenshot Playwright
 tests, and the full backend pytest suite with Python warnings treated as
 errors. Every gate runs even if an earlier one fails. Combined stdout/stderr
