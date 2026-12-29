@@ -1,4 +1,4 @@
-"""The exact-boundary migration changes the delete guards' boundary and nothing else.
+"""Migrations that re-create a delete guard change what they say and nothing else.
 
 ``20261116_01`` re-creates both SRS delete-guard functions from one template. If
 the template drifted from ``20260919_05`` anywhere but the boundary, the upgrade
@@ -25,6 +25,7 @@ def _migration(filename: str):
 
 ORIGINAL = _migration("20260919_05_add_opportunity_lifecycle_guards.py")
 EXACT = _migration("20261116_01_exact_lifecycle_guard_boundary.py")
+IMPORTS = _migration("20261228_02_let_imported_sessions_be_deleted.py")
 PAIRS = [
     (EXACT._SESSION_GUARD, ORIGINAL.SESSION_GUARD),
     (EXACT._EVENT_GUARD, ORIGINAL.EVENT_GUARD),
@@ -43,3 +44,10 @@ def test_upgrade_changes_only_the_boundary_expression():
         assert upgraded == original.replace(EXACT.CALENDAR_BOUNDARY,
                                             EXACT.EXACT_BOUNDARY)
         assert upgraded != original
+
+
+def test_the_import_exemption_is_the_only_change_to_the_session_guard():
+    before = EXACT.render(EXACT._SESSION_GUARD, EXACT.EXACT_BOUNDARY)
+    assert IMPORTS.render("") == before
+    assert IMPORTS.IMPORT_EXEMPTION.strip()
+    assert IMPORTS.render(IMPORTS.IMPORT_EXEMPTION).replace(IMPORTS.IMPORT_EXEMPTION, "") == before

@@ -1,8 +1,17 @@
-import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   ApiError,
   fetchAnalysis,
+  type LichessRemoval,
   type SessionAnalysis,
   type OpeningLineageItem,
 } from "../utils/api";
@@ -11,7 +20,11 @@ import GameSelector from "../components/GameSelector";
 import GameReviewStats from "../components/GameReviewStats";
 import GameOpeningLineage from "../components/GameOpeningLineage";
 import LichessImportDialog from "../components/LichessImportDialog";
-import { IMPORT_PROBLEM_TEXT } from "../components/LichessImportDialog.helpers";
+import {
+  IMPORT_PROBLEM_TEXT,
+  removalNotice,
+  removalProblemText,
+} from "../components/LichessImportDialog.helpers";
 import LichessLink from "../components/LichessLink";
 import AccountBoundary from "../components/AccountBoundary";
 import AppNav from "../components/AppNav";
@@ -22,7 +35,12 @@ import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useOpeningStreakRecords } from "../hooks/useOpeningStreakRecords";
 import { useSessionOpenings } from "../hooks/useSessionOpenings";
 import { projectExactBest } from "../utils/projectExactBest";
-import type { LichessImportOutcome } from "../services/lichessImport";
+import {
+  problemOf,
+  removeLichessImports,
+  type LichessImportOutcome,
+  type LichessImportProblem,
+} from "../services/lichessImport";
 import { isSessionAnalysisProcessing } from "../utils/sessionAnalysisStatus";
 import { captureEvent } from "../analytics/posthog";
 import { lineageDrillSelection } from "../openings/lineageDrill";
@@ -36,16 +54,28 @@ const LoadingGames = () => (
   <p className="history-shell__placeholder">Loading games...</p>
 );
 
-type HistoryContentProps = {
+type AccountHistoryProps = {
   onImportStart: () => void;
   /** Called after this component is gone: the change of user has replaced it. */
   onImportAccountChanged: () => void;
 };
 
-/** One account's games. AccountBoundary remounts it when the user changes. */
+type HistoryContentProps = AccountHistoryProps & {
+  /** Imported games are being removed. No import can start, because the end remounts this. */
+  removing: boolean;
+  /** Answers why the removal failed, or null. */
+  onRemoveImports: (
+    userId: number,
+    username: string,
+  ) => Promise<LichessImportProblem | null>;
+};
+
+/** One account's games. It remounts when the user changes or removes imported games. */
 function HistoryContent({
   onImportStart,
   onImportAccountChanged,
+  removing,
+  onRemoveImports,
 }: HistoryContentProps) {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -205,7 +235,9 @@ function HistoryContent({
     }
   }, [selectedId, games, selectGame]);
 
-  const openImport = () => setImportOpen(true);
+  const openImport = () => {
+    if (!removing) setImportOpen(true);
+  };
   const handleImportStart = () => {
     setRunningImports((count) => count + 1);
     onImportStart();
@@ -239,7 +271,7 @@ function HistoryContent({
         hasOlder={history.hasOlder}
         olderStatus={history.olderStatus}
         onLoadOlder={history.loadOlder}
-        onImport={isNarrow ? openImport : undefined}
+        onImport={isNarrow && !removing ? openImport : undefined}
       />
       {selectedGame.external_url && <LichessLink href={selectedGame.external_url} />}
       <Link to={`/game?id=${selectedId}`} className="game-share-link" aria-label="Open game analysis link">
@@ -249,6 +281,8 @@ function HistoryContent({
         <button
           type="button"
           className="chess-button game-selector-row__import"
+          // Not disabled, because the closing dialog gives the focus back to it.
+          aria-disabled={removing}
           onClick={openImport}
         >
           Import from Lichess
@@ -456,12 +490,102 @@ function HistoryContent({
       {importOpen && user && (
         <LichessImportDialog
           userId={user.id}
+          importRunning={runningImports > 0}
           onStart={handleImportStart}
           onEnd={handleImportEnd}
           onAccountChanged={onImportAccountChanged}
+          onRemove={(username) => onRemoveImports(user.id, username)}
           onClose={closeImport}
         />
       )}
+    </>
+  );
+}
+
+type NoticeProps = {
+  ref?: Ref<HTMLDivElement>;
+  onDismiss?: () => void;
+  children: ReactNode;
+};
+
+const Notice = ({ ref, onDismiss, children }: NoticeProps) => (
+  <div ref={ref} className="history-shell__notice" role="status" tabIndex={-1}>
+    <span>{children}</span>
+    {onDismiss && (
+      <button type="button" className="chess-button" onClick={onDismiss}>
+        Dismiss
+      </button>
+    )}
+  </div>
+);
+
+type RemovalState =
+  | { name: "running" }
+  | { name: "done"; removal: LichessRemoval }
+  | { name: "failed"; problem: LichessImportProblem };
+
+const removalText = (state: RemovalState): string => {
+  switch (state.name) {
+    case "running":
+      return "Removing the imported games\u2026 You can import again when this is done.";
+    case "done":
+      return removalNotice(state.removal);
+    case "failed":
+      return removalProblemText(state.problem);
+  }
+};
+
+/**
+ * Removes imported games, and then loads everything anew: the selected game may be gone,
+ * and the list of games never drops one by itself. The removal belongs here and not to the
+ * dialog, which can be closed before the answer comes.
+ */
+function AccountHistory({ onImportStart, onImportAccountChanged }: AccountHistoryProps) {
+  const [revision, setRevision] = useState(0);
+  const [removal, setRemoval] = useState<RemovalState | null>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
+  const removing = removal?.name === "running";
+  const removed = removal?.name === "done";
+
+  // The button that opened the dialog is gone, and the focus with it.
+  useEffect(() => {
+    if (removed) noticeRef.current?.focus();
+  }, [removed]);
+
+  const removeImports = async (userId: number, username: string) => {
+    setRemoval({ name: "running" });
+    try {
+      const result = await removeLichessImports(userId, username);
+      setRemoval({ name: "done", removal: result });
+      setRevision((current) => current + 1);
+      return null;
+    } catch (error) {
+      const problem = problemOf(error);
+      setRemoval({ name: "failed", problem });
+      return problem;
+    }
+  };
+
+  return (
+    <>
+      {removal && (
+        <Notice
+          ref={noticeRef}
+          onDismiss={removing ? undefined : () => setRemoval(null)}
+        >
+          {removalText(removal)}
+        </Notice>
+      )}
+      <HistoryContent
+        key={revision}
+        onImportStart={() => {
+          setRemoval(null);
+          onImportStart();
+        }}
+        onImportAccountChanged={onImportAccountChanged}
+        removing={removing}
+        onRemoveImports={removeImports}
+      />
     </>
   );
 }
@@ -476,19 +600,12 @@ function HistoryPage() {
       <div className="constrained-content">
         <section className="history-shell">
           {importCutOff && (
-            <div className="history-shell__notice" role="status">
-              <span>{IMPORT_PROBLEM_TEXT.account_changed}</span>
-              <button
-                type="button"
-                className="chess-button"
-                onClick={() => setImportCutOff(false)}
-              >
-                Dismiss
-              </button>
-            </div>
+            <Notice onDismiss={() => setImportCutOff(false)}>
+              {IMPORT_PROBLEM_TEXT.account_changed}
+            </Notice>
           )}
           <AccountBoundary loading={<LoadingGames />}>
-            <HistoryContent
+            <AccountHistory
               onImportStart={() => setImportCutOff(false)}
               onImportAccountChanged={() => setImportCutOff(true)}
             />

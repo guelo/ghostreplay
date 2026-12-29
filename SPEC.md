@@ -461,6 +461,12 @@ played, so rating one [recalculates the player's history](backend/app/rating_cha
 in date order. An import without a rating row is picked up when the player's next
 import or rated game ends; reading a rating never changes it.
 
+From the same dialog a player can [remove the games](backend/app/import_removal.py)
+imported from one Lichess account, for good. Their Ghost targets go too, with the
+practice results, unless a remaining game recorded the same mistake or holds a failed
+review of it. So do the ghost moves that no remaining game contains, and the Elo and
+opening scores are then those of the remaining games. The games can be imported again.
+
 When a regular game ends, the play surface itself summarizes the outcome before
 the player leaves it: the banner gathers that rating change, the session
 accuracy once it resolves, and one line per opening whose score moved, above the

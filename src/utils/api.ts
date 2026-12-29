@@ -97,6 +97,8 @@ const API_ROUTE_TEMPLATES: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(`^/api/session/${UUID_SOURCE}/analysis$`, 'i'), '/api/session/{session_id}/analysis'],
   [new RegExp(`^/api/session/${UUID_SOURCE}/openings$`, 'i'), '/api/session/{session_id}/openings'],
   [new RegExp(`^/api/openings/score-delta/${UUID_SOURCE}$`, 'i'), '/api/openings/score-delta/{session_id}'],
+  // Analytics must not get the name.
+  [/^\/api\/imports\/lichess\/[^/]+$/i, '/api/imports/lichess/{username}'],
 ]
 
 /**
@@ -2326,9 +2328,16 @@ export const fetchHistory = async ({
   }
 }
 
+export interface LichessAccountImports {
+  username: string
+  games: number
+}
+
 export interface LichessImports {
   last_username: string | null
   external_ids: string[]
+  /** One per Lichess account, the last used first. Absent before the server's update. */
+  accounts?: LichessAccountImports[]
 }
 
 export type LichessSkipReason =
@@ -2357,16 +2366,27 @@ export interface LichessImportResponse {
   /** One per game, in request order. */
   results: LichessImportResult[]
   /** The Elo after a `final` request; null when there is none. */
-  rating: { rating: number; is_provisional: boolean; games_played: number } | null
+  rating: ImportRating | null
+}
+
+type ImportRating = { rating: number; is_provisional: boolean; games_played: number }
+
+export interface LichessRemoval {
+  removed_games: number
+  removed_targets: number
+  /** Targets that another game or a failed review still needs. */
+  kept_targets: number
+  /** The Elo from the remaining games; null without a rated game. */
+  rating: ImportRating | null
 }
 
 /**
  * An import belongs to the account it started with, even if another one signs in
  * meanwhile. So its requests carry the token they are given, never the stored one.
  */
-const importRequest = <T>(token: string, init: RequestInit): Promise<T> =>
+const importRequest = <T>(token: string, init: RequestInit, path = ''): Promise<T> =>
   requestJson<T>(
-    `${API_BASE_URL}/api/imports/lichess`,
+    `${API_BASE_URL}/api/imports/lichess${path}`,
     {
       ...init,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -2386,6 +2406,13 @@ export const postLichessImport = (
   body: { username: string; games: unknown[]; final: boolean },
 ): Promise<LichessImportResponse> =>
   importRequest(token, { method: 'POST', body: JSON.stringify(body) })
+
+/** Removes every game imported from this Lichess account, for good. */
+export const deleteLichessImports = (
+  token: string,
+  username: string,
+): Promise<LichessRemoval> =>
+  importRequest(token, { method: 'DELETE' }, `/${encodeURIComponent(username)}`)
 
 /**
  * Session analysis types

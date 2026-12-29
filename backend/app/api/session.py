@@ -12,7 +12,7 @@ from typing import Any, Literal
 import chess
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, tuple_
+from sqlalchemy import case, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError
@@ -86,7 +86,7 @@ from app.opening_roots import get_opening_roots, played_opening_chain_indexed
 from app.position_analysis_repo import resolve_trusted_positions
 from app.posthog_client import capture
 from app.ply_coordinates import ply_after
-from app.row_locks import for_no_key_update
+from app.row_locks import for_key_share, for_no_key_update
 from app.session_evidence_scheduler import enqueue_session_evidence
 from app.models import (
     AnalysisCache,
@@ -513,6 +513,28 @@ def _validate_unique_move_keys(moves: list[SessionMoveInput]) -> None:
                 ),
             )
         seen.add(key)
+
+
+def _existing_targets(
+    db: Session, user_id: int, moves: list[SessionMoveInput]
+) -> set[int]:
+    """The targets named by ``moves`` that this user still has, locked until commit.
+
+    A game can outlive its target, because removing Lichess imports deletes targets.
+    Storing a deleted one would break the foreign key and refuse the whole upload.
+    """
+    named = {move.target_blunder_id for move in moves} - {None}
+    if not named:
+        return set()
+    return set(
+        db.execute(
+            for_key_share(
+                select(Blunder.id)
+                .where(Blunder.id.in_(named), Blunder.user_id == user_id)
+                .order_by(Blunder.id)
+            )
+        ).scalars()
+    )
 
 
 def _reverse_ancestor_position_ids(
@@ -2069,6 +2091,7 @@ def upsert_session_moves(
             opening_delta_token=opening_delta_token,
         )
 
+    targets = _existing_targets(db, user.user_id, request.moves)
     values = [
         {
             "session_id": session_id,
@@ -2086,7 +2109,9 @@ def upsert_session_moves(
             "best_move_uci": move.best_move_uci,
             "best_line_uci": encode_uci_line(move.best_line_uci),
             "decision_source": move.decision_source.value if move.decision_source else None,
-            "target_blunder_id": move.target_blunder_id,
+            "target_blunder_id": (
+                move.target_blunder_id if move.target_blunder_id in targets else None
+            ),
             "segment": segment_for_move(game_session, move.move_number, move.color.value),
             "browser_provenance": _encoded_browser_provenance(move),
         }

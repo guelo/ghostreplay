@@ -224,7 +224,7 @@ def test_each_user_has_their_own_imports(client, auth_headers, db_session, post)
     def listed(user_id):
         return client.get(URL, headers=auth_headers(user_id=user_id)).json()
 
-    assert listed(USER_ID) == {"last_username": None, "external_ids": []}
+    assert listed(USER_ID) == {"last_username": None, "external_ids": [], "accounts": []}
     import_one(post, db_session, recent_game(1))
     # A chunk is written for the user in its own token.
     assert import_one(post, db_session, recent_game(1), user_id=456).user_id == 456
@@ -233,7 +233,26 @@ def test_each_user_has_their_own_imports(client, auth_headers, db_session, post)
     mine = listed(USER_ID)
     assert mine["last_username"] == "PLAYER_1"
     assert sorted(mine["external_ids"]) == ["game0001", "game0002"]
-    assert listed(456) == {"last_username": "Player_1", "external_ids": ["game0001"]}
+    assert mine["accounts"] == [{"username": "PLAYER_1", "games": 2}]
+    assert listed(456) == {
+        "last_username": "Player_1", "external_ids": ["game0001"],
+        "accounts": [{"username": "Player_1", "games": 1}],
+    }
+
+
+def test_accounts_are_listed_with_the_latest_import_first(
+    client, auth_headers, db_session, post
+):
+    for number, name in enumerate(("Player_1", "Player_2", "player_1", "Player_3")):
+        game = recent_game(number)
+        game["players"]["white"]["user"] = {"name": name, "id": name.lower()}
+        import_one(post, db_session, game, username=name)
+    listed = client.get(URL, headers=auth_headers(user_id=USER_ID)).json()
+    assert listed["accounts"] == [
+        {"username": "Player_3", "games": 1},
+        {"username": "player_1", "games": 2},
+        {"username": "Player_2", "games": 1},
+    ]
 
 
 def test_a_failed_game_leaves_nothing_and_does_not_stop_the_chunk(post, db_session, caplog):

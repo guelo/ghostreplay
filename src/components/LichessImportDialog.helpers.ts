@@ -3,7 +3,11 @@ import type {
   LichessImportPeriod,
   LichessImportProblem,
 } from "../services/lichessImport";
-import type { LichessSkipReason } from "../utils/api";
+import type {
+  LichessAccountImports,
+  LichessRemoval,
+  LichessSkipReason,
+} from "../utils/api";
 
 export const IMPORT_PROBLEM_TEXT: Record<LichessImportProblem, string> = {
   invalid_username:
@@ -43,7 +47,43 @@ const SKIP_REASON_TEXT: Record<LichessSkipReason, string> = {
   invalid_analysis: UNREADABLE,
 };
 
-const games = (count: number) => (count === 1 ? "1 game" : `${count} games`);
+/** Also shown without the dialog, so it has to say what failed. */
+export const removalProblemText = (problem: LichessImportProblem): string =>
+  problem === "signed_out"
+    ? "The games were not removed, because you were signed out. Sign in and try again."
+    : "Ghost Replay didn\u2019t confirm that the games were removed. Try again; nothing is " +
+      "removed twice.";
+
+export const games = (count: number) => (count === 1 ? "1 game" : `${count} games`);
+
+/** Such as "812 games from Player_1, 40 games from Other". */
+export const importedSoFar = (accounts: LichessAccountImports[]): string =>
+  accounts
+    .map((account) => `${games(account.games)} from ${account.username}`)
+    .join(", ");
+
+/** What a removal came to. */
+export function removalNotice(removal: LichessRemoval): string {
+  const { removed_games: removed, removed_targets: targets, kept_targets: kept } = removal;
+  const notes: string[] = [];
+  // An earlier try can have worked without its answer arriving.
+  if (removed === 0) notes.push("These games are already removed.");
+  else if (targets === 0) notes.push(`Removed ${games(removed)}.`);
+  else {
+    const ghosts = targets === 1 ? "1 ghost target" : `${targets} ghost targets`;
+    notes.push(`Removed ${games(removed)} and ${ghosts}.`);
+  }
+  if (removal.rating) notes.push(`Your Elo is ${removal.rating.rating}.`);
+  if (removed > 0) notes.push("Opening scores are being updated.");
+  if (kept > 0) {
+    notes.push(
+      `${kept === 1 ? "1 target stays" : `${kept} targets stay`}, because another game ` +
+        "recorded the same mistake or you failed a review of " +
+        `${kept === 1 ? "it" : "them"}.`,
+    );
+  }
+  return notes.join(" ");
+}
 
 /** One line per reason a person can tell apart, such as "2 games: not standard chess". */
 export function skippedLines({ skipReasons }: LichessImportOutcome): string[] {

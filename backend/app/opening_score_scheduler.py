@@ -125,6 +125,7 @@ class OpeningScoreTrigger(str, Enum):
     SRS_REVIEW = "srs_review"
     BASELINE_RECOVERY = "baseline_recovery"
     LICHESS_IMPORT = "lichess_import"
+    LICHESS_REMOVAL = "lichess_removal"
 
 
 class UnknownOpeningScoreTrigger(ValueError):

@@ -4,9 +4,12 @@ import uuid
 from unittest.mock import patch
 
 import chess
+import pytest
 
 from app.models import (
+    Blunder,
     GameSession,
+    Position,
     SessionMove,
     SessionUploadReceipt,
 )
@@ -455,3 +458,36 @@ def test_terminal_stale_acknowledged_revision_discards_the_foreign_branch(
     assert session.move_line_revision == 2
     assert session.terminal_line_reconciled is False
     assert db_session.query(SessionMove).count() == 0
+
+
+def _target(db, user_id: int) -> int:
+    position = Position(user_id=user_id, fen_hash="h", fen_raw="f", active_color="white")
+    db.add(position)
+    db.flush()
+    blunder = Blunder(
+        user_id=user_id, position_id=position.id, bad_move_san="h3", best_move_san="Bb5",
+        eval_loss_cp=80,
+    )
+    db.add(blunder)
+    db.commit()
+    return blunder.id
+
+
+@pytest.mark.parametrize("line_revision", [None, 0])
+def test_an_upload_naming_a_target_the_user_does_not_have_keeps_its_moves(
+    client, auth_headers, create_game_session, db_session, line_revision
+):
+    """Removing Lichess imports can delete a target while a game is steered at it."""
+    session_id = create_game_session(user_id=8110)
+    own, foreign = _target(db_session, 8110), _target(db_session, 8111)
+    moves = _line("e4", "e5", "Nf3", "Nc6")
+    for move, target in zip(moves, (own, 9999, foreign, None)):
+        move["target_blunder_id"] = target
+    response = _post_moves(
+        client, auth_headers(user_id=8110), session_id, moves, line_revision=line_revision
+    )
+    assert response.status_code == 200, response.text
+    rows = db_session.query(SessionMove).order_by(SessionMove.id).all()
+    assert [(row.move_san, row.target_blunder_id) for row in rows] == [
+        ("e4", own), ("e5", None), ("Nf3", None), ("Nc6", None)
+    ]

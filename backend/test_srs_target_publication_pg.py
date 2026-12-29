@@ -214,7 +214,7 @@ def test_pg_a_fold_is_skipped_while_a_publication_holds_the_share_lock(
         with pg_session_factory() as db:
             assert (
                 admit_target_publication(
-                    db, user_id=USER_ID, session_id=session_id
+                    db, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
                 )
                 is None
             )
@@ -260,7 +260,7 @@ def test_pg_a_skipped_fold_leaves_the_sweep_transaction_usable(
     """
     other_user = USER_ID + 1
     with pg_session_factory() as db:
-        session_id, _ = _seed(db)
+        session_id, blunder_id = _seed(db)
         db.add(User(id=other_user, username=None, is_anonymous=True))
         db.commit()
 
@@ -271,7 +271,7 @@ def test_pg_a_skipped_fold_leaves_the_sweep_transaction_usable(
         with pg_session_factory() as db:
             assert (
                 admit_target_publication(
-                    db, user_id=USER_ID, session_id=session_id
+                    db, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
                 )
                 is None
             )
@@ -319,7 +319,7 @@ def test_pg_publication_waits_for_a_short_fold_then_rechecks_the_prefix(
     publish a target against evidence that has just been deleted.
     """
     with pg_session_factory() as db:
-        session_id, _ = _seed(db)
+        session_id, blunder_id = _seed(db)
         started_at = db.get(GameSession, session_id).started_at
 
     holding, publisher_ready = threading.Event(), threading.Event()
@@ -351,7 +351,7 @@ def test_pg_publication_waits_for_a_short_fold_then_rechecks_the_prefix(
             publisher_ready.set()
             reasons.append(
                 admit_target_publication(
-                    db, user_id=USER_ID, session_id=session_id
+                    db, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
                 )
             )
             db.rollback()
@@ -391,7 +391,7 @@ def test_pg_a_long_fold_times_the_publication_out_and_leaks_no_lock(
             assert holding.wait(10)
             with caplog.at_level(logging.WARNING):
                 outcome["reason"] = admit_target_publication(
-                    db, user_id=USER_ID, session_id=session_id
+                    db, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
                 )
             # The timeout ABORTED this transaction: the caller must roll back
             # before any further SQL, which is what _record_decision does.
@@ -433,7 +433,7 @@ def test_pg_the_freeze_check_reads_the_clock_after_the_wait(
     blocked, which is exactly the hole ``clock_timestamp()`` exists to close.
     """
     with pg_session_factory() as db:
-        session_id, _ = _seed(db)
+        session_id, blunder_id = _seed(db)
 
     holding, publisher_ready = threading.Event(), threading.Event()
     publisher_pid: list[int] = []
@@ -459,7 +459,7 @@ def test_pg_the_freeze_check_reads_the_clock_after_the_wait(
             publisher_ready.set()
             reasons.append(
                 admit_target_publication(
-                    db, user_id=USER_ID, session_id=session_id
+                    db, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
                 )
             )
             db.rollback()
@@ -482,7 +482,9 @@ def test_pg_a_rolled_back_publication_publishes_nothing_and_frees_the_row(
 
     with pg_session_factory() as db:
         assert (
-            admit_target_publication(db, user_id=USER_ID, session_id=session_id)
+            admit_target_publication(
+                db, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
+            )
             is None
         )
         db.rollback()
@@ -524,7 +526,9 @@ def test_pg_a_suppressed_publication_replays_a_committed_targeted_winner(
 
     with pg_session_factory() as db:
         assert (
-            admit_target_publication(db, user_id=USER_ID, session_id=session_id)
+            admit_target_publication(
+                db, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
+            )
             == REASON_TARGETING_AFTER_FOLD
         )
         db.rollback()
@@ -582,7 +586,7 @@ def test_pg_two_publications_for_one_user_do_not_block_each_other(
         with pg_session_factory() as db:
             reasons.append(
                 admit_target_publication(
-                    db, user_id=USER_ID, session_id=session_id
+                    db, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
                 )
             )
             first_admitted.set()
@@ -593,7 +597,7 @@ def test_pg_two_publications_for_one_user_do_not_block_each_other(
             assert first_admitted.wait(10)
             reasons.append(
                 admit_target_publication(
-                    db, user_id=USER_ID, session_id=session_id
+                    db, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
                 )
             )
             _record_target(db, session_id, blunder_id, "second")
@@ -767,11 +771,14 @@ def test_pg_a_disconnected_publisher_holds_nothing(pg_session_factory):
     reap and nothing for the next fold to wait on.
     """
     with pg_session_factory() as db:
-        session_id, _ = _seed(db)
+        session_id, blunder_id = _seed(db)
 
     db = pg_session_factory()
     assert (
-        admit_target_publication(db, user_id=USER_ID, session_id=session_id) is None
+        admit_target_publication(
+            db, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
+        )
+        is None
     )
     # Kill the connection without committing, as a crashed process would.
     db.connection().invalidate()
@@ -798,12 +805,14 @@ def test_pg_an_idle_publication_is_terminated_and_frees_the_row(pg_session_facto
     spelled correctly.
     """
     with pg_session_factory() as db:
-        session_id, _ = _seed(db)
+        session_id, blunder_id = _seed(db)
 
     stalled = pg_session_factory()
     with patch.object(srs_target_admission, "PUBLICATION_IDLE_TIMEOUT", "500ms"):
         assert (
-            admit_target_publication(stalled, user_id=USER_ID, session_id=session_id)
+            admit_target_publication(
+                stalled, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
+            )
             is None
         )
     # Not one statement from here on. This is the stalled worker.
@@ -864,7 +873,7 @@ def test_pg_publication_does_not_contend_with_a_session_row_lock(pg_session_fact
         with pg_session_factory() as db:
             assert holder_ready.wait(10)
             outcome["reason"] = admit_target_publication(
-                db, user_id=USER_ID, session_id=session_id
+                db, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
             )
             outcome["served"] = _record_target(db, session_id, blunder_id)
             published.set()
@@ -919,7 +928,7 @@ def test_pg_a_first_publication_creates_the_row_and_a_racing_one_degrades(
         with pg_session_factory() as db:
             assert (
                 admit_target_publication(
-                    db, user_id=USER_ID, session_id=session_id
+                    db, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
                 )
                 is None
             )
@@ -933,7 +942,7 @@ def test_pg_a_first_publication_creates_the_row_and_a_racing_one_degrades(
             assert created.wait(10)
             loser_ready.set()
             outcome["reason"] = admit_target_publication(
-                db, user_id=USER_ID, session_id=session_id
+                db, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
             )
             db.rollback()
 

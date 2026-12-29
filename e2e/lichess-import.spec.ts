@@ -102,6 +102,34 @@ test('a new player imports games and sees them in History', async ({ page }) => 
   await expect(count('Already imported')).toHaveText('12')
 })
 
+test('imported games can be removed, and imported again', async ({ page }) => {
+  await mockLichess(page, [lichessGame(0), lichessGame(1)])
+  await page.goto('/history')
+  const dialog = page.getByRole('dialog')
+  const importGames = async () => {
+    await importButton(page).click()
+    await dialog.getByLabel('Lichess username').fill('player_1')
+    await dialog.getByRole('button', { name: 'Continue' }).click()
+    await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+    await expect(dialog.getByText(/^Your Elo is \d+\.$/)).toBeVisible()
+    await dialog.getByRole('button', { name: 'Done' }).click()
+    await expect(page.locator('.analysis-board')).toBeVisible()
+  }
+  await importGames()
+
+  await importButton(page).click()
+  await expect(dialog.getByText('Imported so far: 2 games from Player_1.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Remove imported games' }).click()
+  await dialog.getByRole('button', { name: 'Remove 2 games' }).click()
+
+  await expect(page.getByText(/^Removed 2 games and 1 ghost target\./)).toBeVisible()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('No games played yet')).toBeVisible()
+
+  await importGames()
+  await expect(page.getByText(/^Removed 2 games/)).toHaveCount(0)
+})
+
 test('the import button fits beside the selector, or into its popup', async ({ page }) => {
   await mockLichess(page, [lichessGame(0)])
   await page.goto('/history')

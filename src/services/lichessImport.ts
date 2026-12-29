@@ -4,13 +4,17 @@
  * The browser reads the games from Lichess and uploads them in small chunks. A run can
  * end early for many reasons, and importing again always completes it: the server knows
  * which games it has.
+ *
+ * Imported games can also be removed again, one Lichess account at a time.
  */
 import { AUTH_STORAGE_KEYS, readTokenPayload } from '../contexts/authStorage'
 import {
   ApiError,
+  deleteLichessImports,
   ensureFreshToken,
   postLichessImport,
   type LichessImportResult,
+  type LichessRemoval,
   type LichessSkipReason,
 } from '../utils/api'
 
@@ -95,6 +99,15 @@ export const asImportAccount = async <T>(
     readTokenOf(account.userId)
   }
 }
+
+/** Removes the games of one Lichess account from `userId`, who must be signed in. */
+export const removeLichessImports = async (
+  userId: number,
+  username: string,
+): Promise<LichessRemoval> =>
+  asImportAccount(await captureImportAccount(userId), (token) =>
+    deleteLichessImports(token, username),
+  )
 
 const fetchLichess = async (
   path: string,

@@ -116,6 +116,7 @@ class Blunder(Base):
         Index("idx_blunders_user", "user_id"),
         Index("idx_blunders_position_user", "position_id", "user_id"),
         Index("idx_blunders_due", "user_id", "pass_streak", "last_reviewed_at"),
+        Index("idx_blunders_source_session", "source_session_id"),
     )
 
     id: Mapped[int] = mapped_column(BIGINT_SQLITE, primary_key=True, autoincrement=True)
@@ -168,6 +169,7 @@ class BlunderReview(Base):
         # so autogenerate compares equal against the live index instead of emitting
         # a permanent spurious drop/create pair.
         Index("idx_blunder_reviews_blunder", "blunder_id", text("reviewed_at DESC")),
+        Index("idx_blunder_reviews_session", "session_id"),
         # Partial unique index: the WHERE clause excludes NULL keys from
         # uniqueness, so two keyless reviews of the same blunder are both
         # permitted while a supplied key dedupes retries.
@@ -1028,6 +1030,13 @@ class SessionMove(Base):
         UniqueConstraint("session_id", "move_number", "color", name="uq_session_moves_session_move_color"),
         Index("idx_session_moves_session", "session_id"),
         Index("idx_session_moves_session_segment", "session_id", "segment"),
+        # Deleting a target looks for the moves that still name it.
+        Index(
+            "idx_session_moves_target",
+            "target_blunder_id",
+            postgresql_where=text("target_blunder_id IS NOT NULL"),
+            sqlite_where=text("target_blunder_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(BIGINT_SQLITE, primary_key=True, autoincrement=True)
@@ -1236,14 +1245,20 @@ class OpponentDecision(Base):
     same-transaction no-op; the ghost/engine branches hold no lock at all and take
     ``KEY SHARE`` on ``game_sessions`` then ``blunders`` — FK-check order matches
     ``record_blunder``'s session-then-blunder order, and ``KEY SHARE`` conflicts only
-    with ``FOR UPDATE`` / key-column updates, of which this schema has none. The FK is
+    with ``FOR UPDATE``, deletes and key-column updates. On these two tables only the two
+    paths that delete targets (below) do that. They lock the user's retention state first,
+    and a targeted decision takes that row before its insert
+    (``app.srs_target_admission``), so the two meet there. The FK is
     load-bearing: retention is session-lifetime via ``ON DELETE CASCADE``, with no
     independent TTL (the 30-day p_reach window is a QUERY concern, not a storage one).
 
     ``target_blunder_id`` deliberately has no ``ondelete``, mirroring
-    ``session_moves.target_blunder_id``: no blunder-delete path exists, ``SET NULL``
-    would leave an extracted column disagreeing with its own ``response_payload``, and
-    ``CASCADE`` would delete decision rows that root confirmation still needs.
+    ``session_moves.target_blunder_id``: ``CASCADE`` would delete decision rows that root
+    confirmation still needs, and ``SET NULL`` would hide that a target was deleted. The
+    two paths that delete targets (``app.import_removal``, ``app.opportunity_purge``)
+    clear the column themselves. ``response_payload`` keeps the id it was served with, so
+    a replayed decision can name a target that is gone; its review then answers 404 and
+    the upload stores no target.
     """
 
     __tablename__ = "opponent_decisions"

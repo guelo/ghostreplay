@@ -21,11 +21,18 @@ import {
   type LichessImportProblem,
   type LichessImportRun,
 } from "../services/lichessImport";
-import { getLichessImports, type LichessImports } from "../utils/api";
+import {
+  getLichessImports,
+  type LichessAccountImports,
+  type LichessImports,
+} from "../utils/api";
 import { keepTabInside } from "../utils/keepTabInside";
 import {
   IMPORT_PROBLEM_TEXT,
+  games,
+  importedSoFar,
   outcomeNotes,
+  removalProblemText,
   skippedLines,
 } from "./LichessImportDialog.helpers";
 import "./LichessImportDialog.css";
@@ -33,11 +40,18 @@ import "./LichessImportDialog.css";
 interface LichessImportDialogProps {
   /** The signed-in user. The import writes to this account or stops. */
   userId: number;
+  /** An import that was closed still waits for its last upload. */
+  importRunning: boolean;
   onStart: () => void;
   /** The run is over. Called even after the dialog has unmounted. */
   onEnd: (outcome: LichessImportOutcome) => void;
   /** Someone else is signed in now. Called even after the dialog has unmounted. */
   onAccountChanged: () => void;
+  /**
+   * Removes the games of one Lichess account, and answers why that failed. After a
+   * success the page is loaded anew, without this dialog.
+   */
+  onRemove: (username: string) => Promise<LichessImportProblem | null>;
   /** Can come before `onEnd`: a stopped run waits for the upload on its way. */
   onClose: () => void;
 }
@@ -49,16 +63,27 @@ interface Plan {
   imports: LichessImports;
 }
 
+interface RemoveStep {
+  name: "remove";
+  /** Never empty. */
+  accounts: LichessAccountImports[];
+  chosen: LichessAccountImports;
+  removing: boolean;
+  problem: LichessImportProblem | null;
+}
+
 type Step =
   | { name: "form" }
   | { name: "confirm"; plan: Plan }
   | { name: "running"; counts: LichessImportCounts; stopping: boolean }
-  | { name: "summary"; outcome: LichessImportOutcome };
+  | { name: "summary"; outcome: LichessImportOutcome }
+  | RemoveStep;
 
 const TITLES: Record<Exclude<Step["name"], "confirm">, string> = {
   form: "Import from Lichess",
   running: "Importing games",
   summary: "Import from Lichess",
+  remove: "Remove imported games",
 };
 
 const PERIODS: { value: LichessImportPeriod; label: string }[] = [
@@ -126,20 +151,28 @@ function AccountFacts({ lichess }: { lichess: LichessAccount }) {
 }
 
 /**
- * Imports a player's Lichess games. While it runs, closing it stops the import and keeps
- * the dialog for the summary; closing it again does not wait for that.
+ * Imports a player's Lichess games, or removes them again. While an import runs, closing
+ * it stops the import and keeps the dialog for the summary; closing it again does not wait
+ * for that. A removal cannot be stopped, and goes on when the dialog closes.
+ *
+ * `ph-no-capture` keeps Lichess names out of the clicks that analytics records. It goes on
+ * every control or link that shows a name, and on any text with a name inside the form.
  */
 function LichessImportDialog({
   userId,
+  importRunning,
   onStart,
   onEnd,
   onAccountChanged,
+  onRemove,
   onClose,
 }: LichessImportDialogProps) {
   const [step, setStep] = useState<Step>({ name: "form" });
   // Null until typed in, so that the last-used name can arrive late.
   const [typedName, setTypedName] = useState<string | null>(null);
   const [lastUsername, setLastUsername] = useState<string | null>(null);
+  // The accounts with imported games. Empty until read, and after anything that changes them.
+  const [accounts, setAccounts] = useState<LichessAccountImports[]>([]);
   const [period, setPeriod] = useState<LichessImportPeriod>("year");
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState<LichessImportProblem | null>(null);
@@ -150,6 +183,7 @@ function LichessImportDialog({
   const checkRef = useRef<AbortController | null>(null);
   const runRef = useRef<LichessImportRun | null>(null);
   const username = typedName ?? lastUsername ?? "";
+  const onForm = step.name === "form";
 
   useEffect(() => {
     return () => {
@@ -158,16 +192,21 @@ function LichessImportDialog({
     };
   }, []);
 
+  // Read whenever the form shows, because an import or a removal may have come between.
   useEffect(() => {
+    if (!onForm) return;
     const controller = new AbortController();
     readImports(userId, controller.signal)
       .then(({ imports }) => {
-        if (!controller.signal.aborted) setLastUsername(imports.last_username);
+        if (controller.signal.aborted) return;
+        setLastUsername(imports.last_username);
+        setAccounts(imports.accounts ?? []);
       })
-      // Only the prefilled name is missing; submitting reads the imports again.
+      // Only the prefilled name and the way to remove games are missing; submitting
+      // reads the imports again.
       .catch(() => {});
     return () => controller.abort();
-  }, [userId]);
+  }, [userId, onForm, importRunning]);
 
   // The name can arrive just before the user types, who then means to replace it.
   useEffect(() => {
@@ -232,6 +271,18 @@ function LichessImportDialog({
     } finally {
       if (!controller.signal.aborted) setChecking(false);
     }
+  };
+
+  const showForm = () => {
+    setAccounts([]);
+    setStep({ name: "form" });
+  };
+
+  const remove = async (current: RemoveStep) => {
+    if (current.removing) return;
+    setStep({ ...current, removing: true, problem: null });
+    const problem = await onRemove(current.chosen.username);
+    if (problem) setStep({ ...current, removing: false, problem });
   };
 
   const requestClose = () => {
@@ -330,7 +381,87 @@ function LichessImportDialog({
                 {checking ? "Checking\u2026" : "Continue"}
               </button>
             </div>
+            {accounts.length > 0 && !importRunning && (
+              <div className="lichess-import__imported">
+                <p className="ph-no-capture">
+                  Imported so far: {importedSoFar(accounts)}.
+                </p>
+                <button
+                  type="button"
+                  className="chess-button"
+                  aria-disabled={checking}
+                  onClick={
+                    checking
+                      ? undefined
+                      : () =>
+                          setStep({
+                            name: "remove",
+                            accounts,
+                            chosen: accounts[0],
+                            removing: false,
+                            problem: null,
+                          })
+                  }
+                >
+                  Remove imported games
+                </button>
+              </div>
+            )}
           </form>
+        )}
+
+        {step.name === "remove" && (
+          <div className="lichess-import__body">
+            {step.accounts.length > 1 && (
+              <fieldset className="lichess-import__periods ph-no-capture">
+                <legend>Lichess account</legend>
+                {step.accounts.map((account) => (
+                  <label key={account.username}>
+                    <input
+                      type="radio"
+                      name={`${titleId}-account`}
+                      checked={step.chosen === account}
+                      disabled={step.removing}
+                      onChange={() => setStep({ ...step, chosen: account, problem: null })}
+                    />
+                    {account.username}
+                  </label>
+                ))}
+              </fieldset>
+            )}
+            <p>
+              This removes the {games(step.chosen.games)} imported from{" "}
+              {step.chosen.username}, the ghost targets they created with your practice
+              results, and their part in your Elo and opening scores.
+            </p>
+            <p>
+              Targets stay if another game recorded the same mistake, or if you failed a
+              review of them. You can import the games again, but not the practice results.
+            </p>
+            {step.problem && (
+              <p className="lichess-import__problem" role="alert">
+                {removalProblemText(step.problem)}
+              </p>
+            )}
+            <div className="lichess-import__actions">
+              <button
+                type="button"
+                className="chess-button"
+                aria-disabled={step.removing}
+                onClick={step.removing ? undefined : showForm}
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                className="chess-button danger"
+                aria-disabled={step.removing}
+                onClick={() => void remove(step)}
+              >
+                {step.removing ? "Removing\u2026" : `Remove ${games(step.chosen.games)}`}
+              </button>
+            </div>
+          </div>
         )}
 
         {step.name === "confirm" && (
@@ -338,6 +469,7 @@ function LichessImportDialog({
             <AccountFacts lichess={step.plan.lichess} />
             <p>
               <a
+                className="ph-no-capture"
                 href={step.plan.lichess.url}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -349,14 +481,13 @@ function LichessImportDialog({
               <p>Your last import was from {step.plan.imports.last_username}.</p>
             )}
             <p>
-              These games will count toward your Elo. You can{"\u2019"}t remove them
-              yet, so check that this is your account.
+              These games will count toward your Elo. Check that this is your account.
             </p>
             <div className="lichess-import__actions">
               <button
                 type="button"
                 className="chess-button"
-                onClick={() => setStep({ name: "form" })}
+                onClick={showForm}
               >
                 Change name
               </button>
@@ -424,7 +555,7 @@ function LichessImportDialog({
               <button
                 type="button"
                 className="chess-button"
-                onClick={() => setStep({ name: "form" })}
+                onClick={showForm}
               >
                 Import again
               </button>

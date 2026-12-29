@@ -121,7 +121,7 @@ intentionally exercise eviction instead of a pure L1 hit phase.
 `cached_score_reader_warm`, `cached_score_reader_cold`, `session_lineage_warm`,
 `session_lineage_cold`, `tree_reader_warm`, `tree_reader_bootstrap`,
 `tree_status_warm`, `tree_status_bootstrap`, `score_delta`, `session_evidence`, `srs_review`,
-`baseline_recovery`, `lichess_import`.
+`baseline_recovery`, `lichess_import`, `lichess_removal`.
 
 An unknown source is rejected at the enqueue boundary before any queue mutation, so no
 other value can appear here.

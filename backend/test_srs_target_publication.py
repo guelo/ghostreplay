@@ -38,6 +38,7 @@ from app.srs_target_admission import (
     REASON_MISSING_STATE,
     REASON_MUTATION_WINDOW_EXPIRED,
     REASON_SESSION_UNAVAILABLE,
+    REASON_TARGET_REMOVED,
     REASON_TARGETING_AFTER_FOLD,
     admit_target_publication,
 )
@@ -182,7 +183,8 @@ def test_admission_creates_the_interlock_row_for_a_user_without_one(
     db_session.commit()
 
     reason = admit_target_publication(
-        db_session, user_id=USER_ID, session_id=uuid.UUID(session_id)
+        db_session, user_id=USER_ID, session_id=uuid.UUID(session_id),
+        blunder_id=_seed_ghost_target(db_session),
     )
 
     assert reason is None
@@ -204,7 +206,8 @@ def test_admission_refuses_a_session_at_or_below_the_fold_prefix(
 
     with caplog.at_level(logging.ERROR):
         reason = admit_target_publication(
-            db_session, user_id=USER_ID, session_id=uuid.UUID(session_id)
+            db_session, user_id=USER_ID, session_id=uuid.UUID(session_id),
+            blunder_id=_seed_ghost_target(db_session),
         )
 
     assert reason == REASON_TARGETING_AFTER_FOLD
@@ -224,7 +227,8 @@ def test_admission_allows_a_session_newer_than_the_fold_prefix(
 
     assert (
         admit_target_publication(
-            db_session, user_id=USER_ID, session_id=uuid.UUID(session_id)
+            db_session, user_id=USER_ID, session_id=uuid.UUID(session_id),
+            blunder_id=_seed_ghost_target(db_session),
         )
         is None
     )
@@ -244,7 +248,8 @@ def test_admission_refuses_a_session_past_the_mutation_window(
 
     assert (
         admit_target_publication(
-            db_session, user_id=USER_ID, session_id=uuid.UUID(session_id)
+            db_session, user_id=USER_ID, session_id=uuid.UUID(session_id),
+            blunder_id=_seed_ghost_target(db_session),
         )
         == REASON_MUTATION_WINDOW_EXPIRED
     )
@@ -267,7 +272,8 @@ def test_admission_ignores_session_age_while_freezing_is_disabled(
 
     assert (
         admit_target_publication(
-            db_session, user_id=USER_ID, session_id=uuid.UUID(session_id)
+            db_session, user_id=USER_ID, session_id=uuid.UUID(session_id),
+            blunder_id=_seed_ghost_target(db_session),
         )
         is None
     )
@@ -288,7 +294,8 @@ def test_admission_refuses_when_the_policy_row_is_missing(
 
     assert (
         admit_target_publication(
-            db_session, user_id=USER_ID, session_id=uuid.UUID(session_id)
+            db_session, user_id=USER_ID, session_id=uuid.UUID(session_id),
+            blunder_id=_seed_ghost_target(db_session),
         )
         == REASON_MISSING_POLICY
     )
@@ -299,7 +306,8 @@ def test_admission_refuses_a_session_that_is_gone(create_game_session, db_sessio
 
     assert (
         admit_target_publication(
-            db_session, user_id=USER_ID, session_id=uuid.uuid4()
+            db_session, user_id=USER_ID, session_id=uuid.uuid4(),
+            blunder_id=_seed_ghost_target(db_session),
         )
         == REASON_SESSION_UNAVAILABLE
     )
@@ -314,10 +322,25 @@ def test_admission_refuses_a_session_owned_by_another_user(
 
     assert (
         admit_target_publication(
-            db_session, user_id=USER_ID, session_id=uuid.UUID(session_id)
+            db_session, user_id=USER_ID, session_id=uuid.UUID(session_id),
+            blunder_id=_seed_ghost_target(db_session),
         )
         == REASON_SESSION_UNAVAILABLE
     )
+
+
+def test_admission_refuses_a_target_the_user_does_not_have(
+    create_game_session, db_session
+):
+    session_id = uuid.UUID(create_game_session(user_id=USER_ID))
+    create_game_session(user_id=456)
+    for blunder_id in (_seed_ghost_target(db_session, user_id=456), 9999):
+        assert (
+            admit_target_publication(
+                db_session, user_id=USER_ID, session_id=session_id, blunder_id=blunder_id
+            )
+            == REASON_TARGET_REMOVED
+        )
 
 
 def test_admission_reports_a_state_row_it_cannot_create(db_session, caplog):
@@ -329,7 +352,7 @@ def test_admission_reports_a_state_row_it_cannot_create(db_session, caplog):
     """
     with caplog.at_level(logging.ERROR):
         reason = admit_target_publication(
-            db_session, user_id=999, session_id=uuid.uuid4()
+            db_session, user_id=999, session_id=uuid.uuid4(), blunder_id=1
         )
 
     assert reason == REASON_MISSING_STATE
@@ -422,6 +445,34 @@ def test_fold_racing_publication_persists_a_legal_untargeted_move(
         ).scalar_one()
         == 0
     )
+
+
+def test_a_target_removed_during_the_search_costs_only_the_target(
+    client, auth_headers, db_session, create_game_session, caplog
+):
+    """A Lichess removal can delete the target between the choice and the insert."""
+    session_id = create_game_session(user_id=USER_ID)
+    blunder_id = _seed_ghost_target(db_session)
+
+    def remove():
+        db_session.execute(text("DELETE FROM blunders"))
+        db_session.commit()
+
+    with (
+        patch(
+            "app.api.game.find_ghost_move",
+            side_effect=_racing_ghost(db_session, blunder_id, fold=remove),
+        ),
+        patch("app.opponent_move_controller.choose_move", return_value=MAIA_MOVE),
+        caplog.at_level(logging.WARNING),
+    ):
+        response = _post(client, auth_headers, session_id)
+
+    assert response.status_code == 200
+    assert response.json()["target_blunder_id"] is None
+    assert response.json()["move"]["uci"] == MAIA_MOVE.uci
+    assert REASON_TARGET_REMOVED in caplog.text
+    assert _decisions(db_session, session_id)[0].target_blunder_id is None
 
 
 def test_expired_mutation_window_racing_publication_degrades(

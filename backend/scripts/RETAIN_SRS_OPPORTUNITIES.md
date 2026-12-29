@@ -187,6 +187,7 @@ targeting fact, no retention HTTP error — and a legal move, recorded in
 | `missing_retention_policy` | policy row 1 is gone; there is no M to hold a target against | ERROR |
 | `missing_retention_state` | the state row could not even be created | ERROR |
 | `session_unavailable` | the session vanished mid-request | WARNING |
+| `target_removed` | the user removed the Lichess import that owned the target | WARNING |
 | `retention_counters_unavailable` | `load_opportunity_counters` raised (missing summary, stale review basis, discarded targeted history, frozen exclusion) | ERROR |
 
 `targeting_after_fold` is the one that is not an expected degradation. The prefix

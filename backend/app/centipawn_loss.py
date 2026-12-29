@@ -19,6 +19,11 @@ from sqlalchemy import case
 # risk; it is the sole backend CPL-cap constant, so there is no backend pair to drift.
 CENTIPAWN_LOSS_CAP_CP = 1000
 
+# The smallest loss that makes a move a mistake worth a target, inclusive. The browser
+# decides that when a game is played: RECORDABLE_FAILURE_THRESHOLD_CP in
+# src/workers/analysisUtils.ts, which this mirrors.
+RECORDABLE_FAILURE_THRESHOLD_CP = 50
+
 
 def centipawn_loss(eval_delta: int | None) -> int | None:
     """Return the NORMALIZED display/decision CPL from a raw eval delta.

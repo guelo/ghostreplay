@@ -93,6 +93,9 @@
     gap: 0.75rem;
     color: var(--text-secondary);
 }
+.history-shell__notice:focus {
+    outline: none;
+}
 .history-shell__back {
     align-self: flex-start;
 }
@@ -576,6 +579,10 @@
     margin-left: auto;
     padding: 0.35rem 0.9rem;
     font-size: 0.85rem;
+}
+.game-selector-row__import[aria-disabled="true"] {
+    opacity: 0.6;
+    cursor: default;
 }
 .game-share-link {
     flex: none;

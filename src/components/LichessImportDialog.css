@@ -36,6 +36,8 @@
     display: flex;
     flex-direction: column;
     gap: 0.85rem;
+    /* A username has up to 30 characters and no spaces. */
+    overflow-wrap: anywhere;
 }
 .lichess-import__body p {
     margin: 0;
@@ -104,6 +106,14 @@
     color: var(--text-primary);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+}
+.lichess-import__imported {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--border-color);
 }
 .lichess-import__skipped {
     margin: 0.25rem 0 0;

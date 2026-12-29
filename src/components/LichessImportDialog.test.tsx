@@ -5,7 +5,8 @@ import userEvent from "@testing-library/user-event";
 vi.mock("../analytics/posthog", () => ({ captureEvent: vi.fn() }));
 
 import { AUTH_STORAGE_KEYS } from "../contexts/authStorage";
-import { __resetAuthRenewalForTests } from "../utils/api";
+import type { LichessImportProblem } from "../services/lichessImport";
+import { __resetAuthRenewalForTests, type LichessImports } from "../utils/api";
 import {
   allImported,
   json,
@@ -15,8 +16,9 @@ import {
   type ImportRequest,
 } from "../test/lichess";
 import LichessImportDialog from "./LichessImportDialog";
+import { removalNotice } from "./LichessImportDialog.helpers";
 
-let imports: { last_username: string | null; external_ids: string[] };
+let imports: LichessImports;
 let lookup: () => Response;
 let exported: () => Response | Promise<Response>;
 let rating: number | null;
@@ -61,15 +63,22 @@ afterEach(() => {
   localStorage.removeItem(AUTH_STORAGE_KEYS.token);
 });
 
-const setup = () => {
+const setup = ({ importRunning = false } = {}) => {
   const props = {
     onStart: vi.fn(),
     onEnd: vi.fn(),
     onAccountChanged: vi.fn(),
+    onRemove: vi.fn<(username: string) => Promise<LichessImportProblem | null>>(
+      async () => null,
+    ),
     onClose: vi.fn(),
   };
   const user = userEvent.setup();
-  const view = render(<LichessImportDialog userId={1} {...props} />);
+  const dialog = (running: boolean) => (
+    <LichessImportDialog userId={1} importRunning={running} {...props} />
+  );
+  const view = render(dialog(importRunning));
+  const endOtherImport = () => view.rerender(dialog(false));
   const submit = async (name?: string) => {
     if (name !== undefined) {
       const field = screen.getByLabelText("Lichess username");
@@ -79,7 +88,7 @@ const setup = () => {
     await user.click(screen.getByRole("button", { name: "Continue" }));
   };
   const click = (name: string) => user.click(screen.getByRole("button", { name }));
-  return { ...props, user, view, submit, click };
+  return { ...props, user, view, endOtherImport, submit, click };
 };
 
 describe("LichessImportDialog", () => {
@@ -301,6 +310,130 @@ describe("LichessImportDialog", () => {
       await waitFor(() => expect(onAccountChanged).toHaveBeenCalledTimes(1));
       expect(posts).toEqual([]);
     });
+  });
+
+  describe("removing imported games", () => {
+    const REMOVAL = {
+      removed_games: 40,
+      removed_targets: 3,
+      kept_targets: 1,
+      rating: { rating: 1240, is_provisional: false, games_played: 9 },
+    };
+    const entry = () => screen.queryByRole("button", { name: "Remove imported games" });
+
+    beforeEach(() => {
+      imports = {
+        last_username: "Player_1",
+        external_ids: ["abcd0001"],
+        accounts: [
+          { username: "Player_1", games: 812 },
+          { username: "Other", games: 40 },
+        ],
+      };
+    });
+
+    it.each([
+      ["nothing is imported", []],
+      ["the server does not list the accounts", undefined],
+    ])("is not offered when %s", async (_, accounts) => {
+      imports = { ...imports, accounts };
+      setup();
+      await waitFor(() =>
+        expect(screen.getByLabelText("Lichess username")).toHaveValue("Player_1"),
+      );
+      expect(entry()).toBeNull();
+    });
+
+    it("is offered once a closed import has its last answer", async () => {
+      const { endOtherImport } = setup({ importRunning: true });
+      await waitFor(() =>
+        expect(screen.getByLabelText("Lichess username")).toHaveValue("Player_1"),
+      );
+      expect(entry()).toBeNull();
+      imports = { ...imports, accounts: [{ username: "Player_1", games: 822 }] };
+      endOtherImport();
+      expect(await screen.findByText(/822 games from Player_1/)).toBeInTheDocument();
+      expect(entry()).toBeInTheDocument();
+    });
+
+    it("counts the games again after an import", async () => {
+      const { submit, click } = setup();
+      await screen.findByText(/812 games from Player_1/);
+      await submit();
+      await screen.findByText("Your Elo is 1540.");
+      imports = { ...imports, accounts: [{ username: "Player_1", games: 814 }] };
+      await click("Import again");
+      expect(await screen.findByText(/814 games from Player_1/)).toBeInTheDocument();
+    });
+
+    it("removes the games of the chosen account", async () => {
+      const { user, click, onRemove } = setup();
+      await screen.findByText(/812 games from Player_1/);
+      await click("Remove imported games");
+      expect(screen.getByRole("radio", { name: "Player_1" })).toBeChecked();
+      await user.click(screen.getByRole("radio", { name: "Other" }));
+      expect(onRemove).not.toHaveBeenCalled();
+      await click("Remove 40 games");
+      expect(onRemove.mock.calls).toEqual([["Other"]]);
+    });
+
+    it("can be tried again after a failure", async () => {
+      const { click, onRemove } = setup();
+      onRemove.mockResolvedValueOnce("server_unavailable");
+      await screen.findByText(/812 games from Player_1/);
+      await click("Remove imported games");
+      await click("Remove 812 games");
+      expect(await screen.findByRole("alert")).toHaveTextContent(/nothing is removed twice/);
+      await click("Remove 812 games");
+      expect(onRemove).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("asks once, and can be closed before the answer", async () => {
+      const { user, click, onClose, onRemove } = setup();
+      onRemove.mockReturnValue(new Promise(() => {}));
+      await screen.findByText(/812 games from Player_1/);
+      await click("Remove imported games");
+      await click("Remove 812 games");
+      await user.click(screen.getByRole("button", { name: /^Removing/ }));
+      await click("Back");
+      expect(screen.getByRole("button", { name: /^Removing/ })).toBeInTheDocument();
+      expect(onRemove).toHaveBeenCalledTimes(1);
+      await user.keyboard("{Escape}");
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("tells what was removed, what stays and the Elo", () => {
+      expect(removalNotice(REMOVAL)).toBe(
+        "Removed 40 games and 3 ghost targets. Your Elo is 1240. Opening scores are " +
+          "being updated. 1 target stays, because another game recorded the same " +
+          "mistake or you failed a review of it.",
+      );
+      const nothing = { removed_games: 0, removed_targets: 0, kept_targets: 0, rating: null };
+      expect(removalNotice(nothing)).toBe("These games are already removed.");
+    });
+  });
+
+  // PostHog records clicks on links, on labels and their inputs, and on anything in a form.
+  it("keeps Lichess names out of recorded clicks", async () => {
+    imports = {
+      last_username: "Player_1",
+      external_ids: ["abcd0001"],
+      accounts: [
+        { username: "Player_1", games: 812 },
+        { username: "Other", games: 40 },
+      ],
+    };
+    lookup = () => json({ ...PLAYER, username: "Newname" });
+    const { click, submit } = setup();
+    const expectHidden = (element: HTMLElement) =>
+      expect(element.closest(".ph-no-capture")).not.toBeNull();
+    expectHidden(await screen.findByText(/812 games from Player_1/));
+    await click("Remove imported games");
+    screen.getAllByRole("radio").forEach(expectHidden);
+    await click("Back");
+    await submit("Newname");
+    expectHidden(await screen.findByRole("link", { name: /profile on Lichess/ }));
   });
 
   it("keeps key presses from the page behind it", async () => {

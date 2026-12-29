@@ -366,6 +366,10 @@ def _create_test_schema(conn) -> None:
             FOREIGN KEY (source_session_id) REFERENCES game_sessions(id)
         )
     """))
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS idx_blunders_source_session "
+        "ON blunders (source_session_id)"
+    ))
     conn.execute(text("""
         CREATE TABLE IF NOT EXISTS blunder_opportunity_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -510,6 +514,10 @@ def _create_test_schema(conn) -> None:
             CHECK (decision_source IS NULL OR decision_source IN ('ghost_path', 'backend_engine', 'local_fallback'))
         )
     """))
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS idx_session_moves_target "
+        "ON session_moves (target_blunder_id) WHERE target_blunder_id IS NOT NULL"
+    ))
     # g-upload-observe: durable final_full upload receipt. session_id is a PLAIN
     # column (NO FK) so the append-only insert takes no parent-row lock; mirrors
     # the ORM/Alembic definition so backend tests run the same schema.
@@ -831,6 +839,10 @@ def _create_test_schema(conn) -> None:
             UNIQUE(blunder_id, idempotency_key)
         )
     """))
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS idx_blunder_reviews_session "
+        "ON blunder_reviews (session_id)"
+    ))
     # g-ghost-target-server-record: authoritative, replayable opponent-decision log.
     # Mirrors the ORM/Alembic definition so backend tests run the same schema. The
     # UNIQUE is the replay key AND the concurrency arbiter (ON CONFLICT DO NOTHING);

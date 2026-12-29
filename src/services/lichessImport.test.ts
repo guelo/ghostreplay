@@ -15,6 +15,7 @@ import {
 import {
   captureImportAccount,
   lookUpLichessAccount,
+  removeLichessImports,
   startLichessImport,
   type LichessImportOutcome,
 } from './lichessImport'
@@ -408,6 +409,44 @@ describe('accounts', () => {
   it('does not start for a user who is no longer signed in', async () => {
     signInAs(2)
     await expect(captureImportAccount(1)).rejects.toMatchObject({
+      problem: 'account_changed',
+    })
+  })
+})
+
+describe('removing imported games', () => {
+  const removal = { removed_games: 2, removed_targets: 1, kept_targets: 0, rating: null }
+
+  it('asks once, with the token of the account that confirmed it', async () => {
+    const token = signInAs(1)
+    fetchMock.mockReset().mockImplementation(async () => {
+      signInAs(1, 'renewed')
+      return json(removal)
+    })
+    expect(await removeLichessImports(1, 'Player_1')).toEqual(removal)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toMatch(/\/api\/imports\/lichess\/Player_1$/)
+    expect(init?.method).toBe('DELETE')
+    expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`)
+  })
+
+  it('sends nothing for an account that is no longer signed in', async () => {
+    signInAs(2)
+    fetchMock.mockReset()
+    await expect(removeLichessImports(1, 'Player_1')).rejects.toMatchObject({
+      problem: 'account_changed',
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('does not report to an account that signed in meanwhile', async () => {
+    signInAs(1)
+    fetchMock.mockReset().mockImplementation(async () => {
+      signInAs(2)
+      return json(removal)
+    })
+    await expect(removeLichessImports(1, 'Player_1')).rejects.toMatchObject({
       problem: 'account_changed',
     })
   })

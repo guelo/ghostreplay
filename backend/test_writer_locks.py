@@ -8,13 +8,13 @@ import threading
 import uuid
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.models import Blunder, GameSession, Position
-from app.row_locks import for_no_key_update
+from app.row_locks import for_key_share, for_no_key_update
 from conftest import pg_required
 
 
@@ -57,6 +57,11 @@ def test_sanctioned_session_and_blunder_locks_compile_as_nku(db_session):
         sql = _compiled_lock(db_session, model)
         assert "FOR NO KEY UPDATE" in sql
         assert not sql.rstrip().endswith("FOR UPDATE")
+
+
+def test_the_delete_guard_lock_compiles_as_key_share():
+    sql = str(for_key_share(select(Blunder.id)).compile(dialect=postgresql.dialect()))
+    assert sql.rstrip().endswith("FOR KEY SHARE")
 
 
 def _function_calls(tree: ast.AST, function_name: str) -> set[str]:
@@ -112,8 +117,11 @@ def test_lock_modules_reject_non_nku_with_for_update_shapes():
             key_share_is_true = (
                 isinstance(key_share, ast.Constant) and key_share.value is True
             )
+            # FOR KEY SHARE conflicts with no sanctioned lock, but only for_key_share may
+            # write it: without key_share=True the same call is a blocking FOR SHARE.
             read_is_safe = read is None or (
-                isinstance(read, ast.Constant) and read.value is False
+                isinstance(read, ast.Constant)
+                and (read.value is False or name == "row_locks.py")
             )
             if not key_share_is_true or not read_is_safe:
                 violations.append(f"{name}:{node.lineno}")

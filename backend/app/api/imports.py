@@ -1,7 +1,8 @@
-"""Import games that Lichess has already analysed.
+"""Import games that Lichess has already analysed, and remove them again.
 
 The browser downloads the games and uploads them in chunks. Each game is written in its
-own transaction, so one that fails cannot take the others of its chunk with it.
+own transaction, so one that fails cannot take the others of its chunk with it. A removal
+takes all games of one Lichess account in a single transaction (app.import_removal).
 """
 
 from __future__ import annotations
@@ -10,9 +11,9 @@ import logging
 import uuid
 from dataclasses import asdict
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -24,6 +25,7 @@ from app.api.session import _upsert_session_position_graph, graph_moves_for_sour
 from app.db import get_db
 from app.fen import fen_hash
 from app.graph_write_lock import acquire_graph_write_lock
+from app.import_removal import remove_imported_games
 from app.lichess_import import (
     USERNAME_PATTERN,
     MappedGame,
@@ -54,9 +56,17 @@ _DUE_AT_ONCE = timedelta(hours=BASE_INTERVAL_HOURS, minutes=1)
 TargetOutcome = Literal["new", "existing", "none"]
 
 
+class LichessAccountImports(BaseModel):
+    username: str = Field(..., description="As written in the account's latest import.")
+    games: int
+
+
 class LichessImportsResponse(BaseModel):
     last_username: str | None
     external_ids: list[str]
+    accounts: list[LichessAccountImports] = Field(
+        ..., description="The accounts with imported games, latest import first."
+    )
 
 
 class LichessImportRequest(BaseModel):
@@ -94,12 +104,27 @@ class LichessImportResponse(BaseModel):
     )
 
 
+class LichessRemovalResponse(BaseModel):
+    removed_games: int
+    removed_targets: int
+    kept_targets: int = Field(
+        ...,
+        description=(
+            "Targets the account's games created that stay, because another game recorded "
+            "the same mistake or holds a failed review of it."
+        ),
+    )
+    rating: ImportRating | None = Field(
+        ..., description="The Elo from the remaining games; null without a rated game."
+    )
+
+
 @router.get("/lichess", response_model=LichessImportsResponse)
 def get_lichess_imports(
     db: Session = Depends(get_db),
     user: TokenPayload = Depends(get_current_user),
 ) -> LichessImportsResponse:
-    """The Lichess games this user already imported, and the account used last."""
+    """The Lichess games this user already imported, and the accounts they came from."""
     rows = (
         db.query(ImportedGame.external_id, ImportedGame.source_username)
         .filter(
@@ -109,9 +134,18 @@ def get_lichess_imports(
         .order_by(ImportedGame.imported_at.desc(), ImportedGame.session_id)
         .all()
     )
+    accounts: dict[str, LichessAccountImports] = {}
+    for row in rows:
+        # Lichess names do not differ by case alone. The latest spelling comes first.
+        account = accounts.setdefault(
+            row.source_username.lower(),
+            LichessAccountImports(username=row.source_username, games=0),
+        )
+        account.games += 1
     return LichessImportsResponse(
         last_username=rows[0].source_username if rows else None,
         external_ids=[row.external_id for row in rows],
+        accounts=list(accounts.values()),
     )
 
 
@@ -140,6 +174,35 @@ def import_lichess_games(
     return LichessImportResponse(
         results=results,
         rating=_finish_import(db, user.user_id) if request.final else None,
+    )
+
+
+@router.delete("/lichess/{username}", response_model=LichessRemovalResponse)
+def remove_lichess_games(
+    username: Annotated[str, Path(pattern=f"^{USERNAME_PATTERN}$")],
+    db: Session = Depends(get_db),
+    user: TokenPayload = Depends(get_current_user),
+) -> LichessRemovalResponse:
+    """Remove all games imported from one Lichess account, with what they created.
+
+    All or nothing. Repeating it is safe: with nothing left to remove, the counts are 0.
+    """
+    try:
+        removal = remove_imported_games(db, user_id=user.user_id, username=username)
+        rating = _current_rating(db, user.user_id)
+        db.commit()
+    except Exception as error:
+        db.rollback()
+        logger.exception("Removing Lichess games failed for user %s", user.user_id)
+        raise HTTPException(
+            status_code=500, detail="The imported games could not be removed"
+        ) from error
+    _request_recompute(user.user_id, OpeningScoreTrigger.LICHESS_REMOVAL)
+    return LichessRemovalResponse(
+        removed_games=removal.games,
+        removed_targets=removal.targets_removed,
+        kept_targets=removal.targets_kept,
+        rating=rating,
     )
 
 
@@ -291,12 +354,14 @@ def _finish_import(db: Session, user_id: int) -> ImportRating | None:
     except Exception:
         db.rollback()
         logger.exception("Rating imported games failed for user %s", user_id)
-    # Which colors the earlier chunks changed is not stored; an unchanged one is cheap.
-    for color in ("white", "black"):
-        opening_score_scheduler.request_recompute(
-            user_id, color, source=OpeningScoreTrigger.LICHESS_IMPORT
-        )
+    _request_recompute(user_id, OpeningScoreTrigger.LICHESS_IMPORT)
     return rating
+
+
+def _request_recompute(user_id: int, source: OpeningScoreTrigger) -> None:
+    # Which colors the games had is not stored; an unchanged one is cheap.
+    for color in ("white", "black"):
+        opening_score_scheduler.request_recompute(user_id, color, source=source)
 
 
 def _rate_imports(db: Session, user_id: int) -> ImportRating | None:
@@ -304,16 +369,20 @@ def _rate_imports(db: Session, user_id: int) -> ImportRating | None:
     if locked is None:
         raise RuntimeError("User record not found")
     rate_pending_imports(db, user_id)
+    rating = _current_rating(db, user_id)
+    db.commit()
+    return rating
+
+
+def _current_rating(db: Session, user_id: int) -> ImportRating | None:
     latest = (
         db.query(RatingHistory)
         .filter(RatingHistory.user_id == user_id)
         .order_by(*latest_rating_order())
         .first()
     )
-    rating = None if latest is None else ImportRating(
+    return None if latest is None else ImportRating(
         rating=latest.rating,
         is_provisional=latest.is_provisional,
         games_played=latest.games_played,
     )
-    db.commit()
-    return rating

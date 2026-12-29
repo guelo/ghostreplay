@@ -113,6 +113,13 @@ describe('normalizeApiPath', () => {
     )
   })
 
+  it('keeps the name of a Lichess account out of analytics', () => {
+    expect(normalizeApiPath('/api/imports/lichess/Player_1')).toBe(
+      '/api/imports/lichess/{username}',
+    )
+    expect(normalizeApiPath('/api/imports/lichess')).toBe('/api/imports/lichess')
+  })
+
   it('maps the analysis-evidence route to the exact template (not {id} fallback)', () => {
     expect(normalizeApiPath(`/api/session/${uuid}/analysis-evidence`)).toBe(
       '/api/session/{session_id}/analysis-evidence',

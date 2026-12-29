@@ -1099,6 +1099,8 @@ describe('HistoryPage', () => {
     );
     /** Answers the upload that is on its way. */
     let answerUpload: () => void;
+    /** Answers the removal that is on its way. */
+    let answerRemoval: (answer?: Response) => void;
 
     beforeEach(() => {
       signInAs(1);
@@ -1112,8 +1114,24 @@ describe('HistoryPage', () => {
           if (url.includes('lichess.org/api/games/')) {
             return new Response(ndjson(lichessGames(1)));
           }
+          if (init?.method === 'DELETE') {
+            return new Promise<Response>((resolve) => {
+              answerRemoval = (
+                answer = json({
+                  removed_games: 1,
+                  removed_targets: 0,
+                  kept_targets: 0,
+                  rating: { rating: 1240, is_provisional: false, games_played: 9 },
+                }),
+              ) => resolve(answer);
+            });
+          }
           if (init?.method !== 'POST') {
-            return json({ last_username: 'Player_1', external_ids: [] });
+            return json({
+              last_username: 'Player_1',
+              external_ids: [],
+              accounts: [{ username: 'Player_1', games: 1 }],
+            });
           }
           return new Promise<Response>((resolve) => {
             answerUpload = () => resolve(json(allImported(JSON.parse(String(init.body)))));
@@ -1260,6 +1278,93 @@ describe('HistoryPage', () => {
       expect(mockFetchHistory).not.toHaveBeenCalled();
       await user.click(screen.getByRole('button', { name: 'Dismiss' }));
       expect(screen.queryByText(/signed-in account changed/)).toBeNull();
+    });
+
+    const startRemoval = async (user: ReturnType<typeof userEvent.setup>) => {
+      answerRemoval = () => {};
+      mockFetchHistory.mockResolvedValue(
+        historyPage([IMPORTED_GAME, NEW], { has_imported_games: true }),
+      );
+      const view = render(ui());
+      expect(await screen.findByTestId('analysis-board')).toHaveAttribute(
+        'data-session-id',
+        'imp-1',
+      );
+      await user.click(screen.getByRole('button', { name: 'Import from Lichess' }));
+      await user.click(await screen.findByRole('button', { name: 'Remove imported games' }));
+      await user.click(screen.getByRole('button', { name: 'Remove 1 game' }));
+      const requests = vi.mocked(fetch).mock.calls;
+      await waitFor(() =>
+        expect(requests.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(1),
+      );
+      return view;
+    };
+
+    it('drops the removed games and says what was removed', async () => {
+      const user = userEvent.setup();
+      await startRemoval(user);
+      mockFetchHistory.mockResolvedValue(historyPage([NEW]));
+      await act(async () => answerRemoval());
+
+      const notice = await screen.findByText(/^Removed 1 game\. Your Elo is 1240\./);
+      expect(notice.closest('[role="status"]')).toHaveFocus();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(await screen.findByTestId('analysis-board')).toHaveAttribute(
+        'data-session-id',
+        'new',
+      );
+      await user.click(screen.getByRole('button', { name: 'Dismiss' }));
+      expect(screen.queryByText(/^Removed 1 game/)).toBeNull();
+    });
+
+    it('starts no import until a removal is answered, also with the dialog closed', async () => {
+      const user = userEvent.setup();
+      await startRemoval(user);
+      await user.keyboard('{Escape}');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.getByText(/You can import again when this is done/)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Import from Lichess' }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      await act(async () => answerRemoval());
+      await screen.findByText(/^Removed 1 game/);
+      await startImport(user);
+      await finishImport();
+      expect(screen.queryByText(/^Removed 1 game/)).toBeNull();
+    });
+
+    it('says that a removal failed after the dialog was closed', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const user = userEvent.setup();
+      await startRemoval(user);
+      await user.keyboard('{Escape}');
+      mockFetchHistory.mockClear();
+      await act(async () => answerRemoval(json({ detail: 'no' }, 500)));
+
+      expect(
+        await screen.findByText(/confirm that the games were removed\. Try again/),
+      ).toBeInTheDocument();
+      expect(mockFetchHistory).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: 'Import from Lichess' }));
+      expect(
+        await screen.findByRole('button', { name: 'Remove imported games' }),
+      ).toBeInTheDocument();
+    });
+
+    it('does not tell another account about a removal', async () => {
+      const user = userEvent.setup();
+      const { rerender } = await startRemoval(user);
+      signInAs(2);
+      auth.current = {
+        user: { id: 2, username: 'user_2', isAnonymous: true },
+        isLoading: false,
+      };
+      rerender(ui());
+      await screen.findByTestId('analysis-board');
+      mockFetchHistory.mockClear();
+      await act(async () => answerRemoval());
+      expect(screen.queryByText(/^Removed/)).toBeNull();
+      expect(mockFetchHistory).not.toHaveBeenCalled();
     });
 
     it('is offered in the selector popup on narrow screens', async () => {

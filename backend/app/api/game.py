@@ -1307,7 +1307,10 @@ def _record_decision(
         # Acquired BEFORE the row exists in any form and held through the commit
         # below, so no fold can slip between the freeze check and the INSERT.
         reason = admit_target_publication(
-            db, user_id=user_id, session_id=session_id
+            db,
+            user_id=user_id,
+            session_id=session_id,
+            blunder_id=response.target_blunder_id,
         )
         if reason is not None:
             # Release the share lock (or clear the transaction a lock timeout

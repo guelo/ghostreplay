@@ -50,11 +50,12 @@ from __future__ import annotations
 import logging
 import uuid
 
-from sqlalchemy import func, select, text
+from sqlalchemy import exists, func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.models import (
+    Blunder,
     GameSession,
     OpportunityRetentionPolicy,
     UserOpportunityRetentionState,
@@ -129,6 +130,9 @@ REASON_SESSION_UNAVAILABLE = "session_unavailable"
 REASON_TARGETING_AFTER_FOLD = "targeting_after_fold"
 REASON_MUTATION_WINDOW_EXPIRED = "mutation_window_expired"
 REASON_PUBLICATION_TIMEOUT = "publication_timeout"
+# The target was chosen before a Lichess removal deleted it (app.import_removal). The
+# removal holds the state row until it commits, so the check below cannot miss it.
+REASON_TARGET_REMOVED = "target_removed"
 # Raised by ``load_opportunity_counters`` (missing summary after readiness, a
 # lagging review basis, a targeted window reaching discarded history, or an
 # exclusion of a frozen session) and caught on the ghost-move path. The reader
@@ -297,9 +301,9 @@ def _acquire_state_share(db: Session, user_id: int) -> str | None:
 
 
 def admit_target_publication(
-    db: Session, *, user_id: int, session_id: uuid.UUID
+    db: Session, *, user_id: int, session_id: uuid.UUID, blunder_id: int
 ) -> str | None:
-    """Decide whether this session may publish a NEW target. None == admitted.
+    """Decide whether this session may publish ``blunder_id``. None == admitted.
 
     On admission the caller holds the state row FOR SHARE and MUST keep holding
     it through the decision INSERT and its COMMIT. Releasing early — an
@@ -347,7 +351,7 @@ def admit_target_publication(
         statement_timeout=PUBLICATION_STATEMENT_TIMEOUT,
     )
 
-    # ONE statement for policy, prefix, session and clock, read AFTER the lock.
+    # ONE statement for policy, prefix, session, target and clock, read AFTER the lock.
     # Fresh matters twice over: this transaction may have started long before the
     # ghost search finished, and it may have just woken from a wait during which
     # the compactor committed. READ COMMITTED gives this statement its own
@@ -364,6 +368,9 @@ def admit_target_publication(
             OpportunityRetentionPolicy.grace_seconds,
             OpportunityRetentionPolicy.version,
             OpportunityRetentionPolicy.freeze_enabled,
+            exists()
+            .where(Blunder.id == blunder_id, Blunder.user_id == user_id)
+            .label("target_exists"),
         )
         .select_from(GameSession)
         .outerjoin(
@@ -437,6 +444,8 @@ def admit_target_publication(
             user_id,
         )
         return REASON_MUTATION_WINDOW_EXPIRED
+    if not row.target_exists:
+        return REASON_TARGET_REMOVED
     return None
 
 
