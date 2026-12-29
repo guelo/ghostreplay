@@ -22,7 +22,8 @@
   ],
   "git": {
     "deploymentEnabled": {
-      "__dolt_remote_info__": false
+      "__dolt_remote_info__": false,
+      "ci/*": false
     }
   }
 }
