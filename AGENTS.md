@@ -59,11 +59,7 @@ This repo may be edited by multiple agents/users at the same time.
 
 ## Pushing
 
-Run a bare `git push`, with no environment variables in front of it. The pre-push gate (`.githooks/pre-push`) inherits your shell's environment, and the failures below look like repository problems but are not. Never answer them with `--no-verify`.
-
-- **`NO_COLOR` fails the gate even when every test passes.** Playwright sets `FORCE_COLOR`, Node warns that `NO_COLOR` is ignored, and the gate rejects any line containing `Warning:`. If your shell already exports `NO_COLOR`, push with `env -u NO_COLOR git push`. The logs are in `.test-results/pre-push/latest/`.
-- **An exported `DATABASE_URL` reaches the gate too, even a production one.** The backend test count must be the same with and without it. If it differs, fix the test that reads it.
-- **Exit 141 after `All pre-push checks passed.`, with no transport output, means nothing was pushed.** Git opens the ssh connection before the gate runs, and the remote closed it while it sat idle. Set `ServerAliveInterval 30` and `ServerAliveCountMax 40` for `github.com` in `~/.ssh/config`, then push again. See `bd show g-push-ssh-idle-141`.
+Run a bare `git push`, with no environment variables in front of it. The pre-push gate (`.githooks/pre-push`) inherits your shell's environment. Never answer them with `--no-verify`.
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:ca08a54f -->
 ## Beads Issue Tracker
