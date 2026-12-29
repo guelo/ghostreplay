@@ -53,14 +53,25 @@ This repo may be edited by multiple agents/users at the same time.
 - NEVER stash, reset, checkout, or revert files you didn't edit
 - Do not include unrelated files in commits.
 - Stage only files for your task (path-by-path `git add`)
-- If branch is ahead and push is requested, skip `git pull --rebase` unless explicitly told.
+- NEVER amend or rebase commits on local master, and don't run `git pull --rebase`. Other agents build on those commits, and a landing in progress names its commit by SHA.
 - If unexpected files appear, ignore them unless user asks to include them.
 - NEVER create git worktrees. Work in the local master. Commit via hunks if unrelated edits to the same file make it necessary. It's ok to push other commits along with your own. 
-- Before pushing check if another agent is already running the pre-push scripts and wait for it to finish to avoid running the push scripts in parallel and overloading the machine. 
+- Several agents can land at the same time, because the full test suites run on GitHub. Don't run the full suites on this machine: several agents doing that at once overload it.
 
-## Pushing
+## Landing
 
-Run a bare `git push`, with no environment variables in front of it. The pre-push gate (`.githooks/pre-push`) inherits your shell's environment. Never answer them with `--no-verify`.
+Commits reach `origin/master` only through `scripts/land.sh`. Don't run `git push` yourself. The script pushes your commit to `ci/<bead-id>`, waits for the GitHub gate (`.github/workflows/gate.yml`), and pushes the same commit to `master` if every job is green:
+
+    scripts/land.sh <bead-id> <your-commit>
+
+- **Run it in the background and wait for it to finish.** It takes about 15 minutes, longer than most tool timeouts. If it is interrupted, run the same command again.
+- **Name your commit.** The default is HEAD, which may be another agent's newer commit. Earlier commits that are not on `origin/master` yet land with yours.
+- **`LANDED: <sha>` (exit 0)** is the only result that means your work is on `master`.
+- **Exit 1: the gate was not green.** Read the failure with the `gh run view` command it prints, fix it in a new commit, and land that commit.
+  - If another agent's commit caused the failure, don't revert it. If its bead is still in progress, wait for the fix; otherwise fix it yourself. Your commit lands with the fix, and running the script again then prints `LANDED`.
+  - Use `gh run rerun <run-id> --failed`, then the script again, only when the log shows that the code is not at fault, such as a network error or a flaky test. File an issue for a flaky test.
+- **Exit 2: something else went wrong**, and the message says what. If `origin/master` has commits yours does not include, run `git merge origin/master` and land the merge commit.
+- **If GitHub cannot run the gate, tell the user and keep the session open.** Don't fall back to `git push`, and never use `--no-verify`.
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:ca08a54f -->
 ## Beads Issue Tracker
@@ -88,30 +99,27 @@ bd close <id>         # Complete work
 
 ## Session Completion
 
-**When ending a work session**, you MUST complete ALL steps below. Work is NOT complete until `git push` succeeds.
+**When ending a work session**, you MUST complete ALL steps below. Work is NOT complete until `scripts/land.sh` prints `LANDED`.
 
 **MANDATORY WORKFLOW:**
 
 1. **File issues for remaining work** - Create issues for anything that needs follow-up
 2. **living design document** - Update SPEC.md if the change is a large noteworthy architectural or feature change, or if it conflicts with existing descriptions.
-3. **Run quality gates** (if code changed) - Tests, linters, builds
-4. **Update issue status** - Close finished work, update in-progress items
-5. **PUSH TO REMOTE** - This is MANDATORY:
+3. **Check your change locally** (if code changed) - Lint, typecheck, and the tests for what you changed. GitHub runs the full suites.
+4. **LAND ON MASTER** - This is MANDATORY (see [Landing](#landing)):
    ```bash
-   git pull --rebase
-   bd dolt push
-   git push
-   git status  # MUST show "up to date with origin"
+   scripts/land.sh <bead-id> <your-commit>  # MUST print "LANDED: <sha>"
    ```
-6. **Clean up** - Clear stashes, prune remote branches
-7. **Verify** - All changes committed AND pushed
+5. **Update issue status** - Close finished work only after `LANDED`, update in-progress items, then run `bd dolt push`
+6. **Clean up** - Clear your own stashes. `land.sh` deletes its `ci/` branch; leave other agents' `ci/` branches alone
+7. **Verify** - All your changes are committed AND landed. `git status` may still say "ahead": newer commits from other agents stay local until they land
 8. **Hand off** - Provide context for next session
 
 **CRITICAL RULES:**
-- Work is NOT complete until `git push` succeeds
-- NEVER stop before pushing - that leaves work stranded locally
-- NEVER say "ready to push when you are" - YOU must push
-- If push fails, resolve and retry until it succeeds
+- Work is NOT complete until `scripts/land.sh` prints `LANDED`
+- NEVER stop before landing - that leaves work stranded locally
+- NEVER say "ready to land when you are" - YOU must land
+- If landing fails, resolve and retry until it succeeds
 <!-- END BEADS INTEGRATION -->
 
 **CRITICAL**: Use the `bd` CLI tool exclusively. Never read or modify files in the `.beads/` directory directly.
