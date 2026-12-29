@@ -565,6 +565,7 @@ REQUIRED_PG_GATE_TESTS = frozenset({
     "test_migration_guard.py::test_pg_acquisition_timeout_raises_concurrent_migration_error",
     "test_migration_guard.py::test_pg_guard_is_released_when_the_migration_fails",
     "test_migration_guard.py::test_pg_alembic_owns_the_migration_transaction",
+    "test_migration_guard.py::test_pg_statement_timeout_does_not_carry_into_the_next_revision",
     "test_migration_guard.py::test_pg_migration_application_name_is_visible_in_flight",
     # Frozen-cohort capture: the consistency fence + atomic publication
     # (g-p4ih-capture). The contract under test IS PostgreSQL REPEATABLE READ

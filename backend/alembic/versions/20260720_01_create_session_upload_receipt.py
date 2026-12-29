@@ -63,6 +63,15 @@ def _compile_statement_timestamp_postgresql(element, compiler, **kw) -> str:
 
 
 def upgrade() -> None:
+    # 20260719_01 leaves its 171 ms statement_timeout armed: SET LOCAL lasts until the
+    # TRANSACTION ends and a from-base upgrade runs the whole chain in one, so a slow
+    # host cancelled the CREATE TABLEs from here on. Reset here because that revision
+    # and env.py are frozen by the Phase 3 evidence (docs/release_b_runbook.md §10).
+    # lock_timeout is deliberately left alone: later revisions that set none would
+    # otherwise wait for locks indefinitely.
+    if op.get_bind().dialect.name == "postgresql":
+        op.execute("SET LOCAL statement_timeout TO DEFAULT")
+
     bigint_sqlite = sa.BigInteger().with_variant(sa.Integer(), "sqlite")
 
     op.create_table(

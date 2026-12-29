@@ -43,7 +43,8 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
 import pg_gate_plugin
@@ -792,6 +793,66 @@ def test_pg_alembic_owns_the_migration_transaction(pg_migration_db, monkeypatch)
             ).bindparams(i=str(sid))
         ).one() == (INTACT_ACCURACY, 1)
     eng.dispose()
+
+
+@pg_gate_plugin.pg_gate
+def test_pg_statement_timeout_does_not_carry_into_the_next_revision(
+    pg_migration_db, monkeypatch
+):
+    """In a from-base upgrade, no later revision's statement runs under the
+    statement_timeout 20260719_01 armed for its own scans.
+
+    The chain shares one transaction, so that revision's SET LOCAL outlives it: its
+    171 ms cap once cancelled later CREATE TABLEs on slow hosts. The database gets a
+    non-default statement_timeout so that "restored" is distinguishable from
+    "switched off". lock_timeout must carry over: later revisions that set none rely
+    on inheriting a bounded lock wait.
+    """
+    url = pg_migration_db
+    session_default = "10min"
+    eng = _engine_for(url)
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                f'ALTER DATABASE "{eng.url.database}" '
+                f"SET statement_timeout = '{session_default}'"
+            )
+        )
+    eng.dispose()
+
+    # (statement, statement_timeout, lock_timeout) for everything the upgrade runs,
+    # with the timeouts read on the same connection just before the statement.
+    trace: list[tuple[str, str, str]] = []
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        with cursor.connection.cursor() as probe:
+            probe.execute(
+                "SELECT current_setting('statement_timeout'), "
+                "current_setting('lock_timeout')"
+            )
+            trace.append((statement, *probe.fetchone()))
+
+    monkeypatch.setenv("DATABASE_URL", url)
+    event.listen(Engine, "before_cursor_execute", _record)
+    try:
+        command.upgrade(_alembic_config(), "head")
+    finally:
+        event.remove(Engine, "before_cursor_execute", _record)
+
+    [stamp] = [
+        i for i, (statement, _, _) in enumerate(trace)
+        if f"SET version_num='{REVISION}'" in statement
+    ]
+    _, armed_statement, armed_lock = trace[stamp]
+    # Not vacuous: 20260719_01 does leave its own timeouts armed.
+    assert armed_statement != session_default
+    assert armed_lock != "0"
+
+    later = [row for row in trace[stamp + 1:] if "SET LOCAL" not in row[0]]
+    assert [row for row in later if row[1] == armed_statement] == []
+    # The first statement after it is back at the session's own value, not at 0, and
+    # still has the bounded lock wait.
+    assert later[0][1:] == (session_default, armed_lock)
 
 
 @pg_gate_plugin.pg_gate
