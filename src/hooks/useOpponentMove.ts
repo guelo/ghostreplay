@@ -228,6 +228,8 @@ export const useOpponentMove = ({
 
   return {
     opponentPresentation,
+    /** True from a committed local-engine move until the backend supplies one. */
+    isLocalFallback: lastCommittedDecision?.decisionSource === "local_fallback",
     applyOpponentMove,
     resetPresentation,
   };

@@ -15,7 +15,8 @@ export type ResolvedReview = {
 export type BoardNotice =
   | { kind: "review-warning"; nonce: number }
   | { kind: "review-result"; result: "pass" | "fail"; nonce: number }
-  | { kind: "rehook"; nonce: number };
+  | { kind: "rehook"; nonce: number }
+  | { kind: "local-fallback"; nonce: number };
 
 export type CopyPositionNotice = {
   kind: "success" | "error";

@@ -9,6 +9,7 @@ const baseArgs: Args = {
   isReviewMomentActive: false,
   resolvedReview: null,
   showRehookNotice: false,
+  isLocalFallback: false,
   isViewingLive: true,
 };
 
@@ -205,6 +206,55 @@ describe("useBoardNotice", () => {
       vi.advanceTimersByTime(1);
     });
     expect(result.current).toBeNull();
+  });
+
+  it("announces the local fallback once per takeover", () => {
+    const { result, rerender } = renderHook((args: Args) => useBoardNotice(args), {
+      initialProps: baseArgs,
+    });
+
+    rerender({ ...baseArgs, isLocalFallback: true });
+    expect(result.current?.kind).toBe("local-fallback");
+    act(() => {
+      vi.runOnlyPendingTimers();
+    });
+    expect(result.current).toBeNull();
+
+    // Scrubbing away and back during the same takeover does not repeat it.
+    rerender({ ...baseArgs, isLocalFallback: true, isViewingLive: false });
+    rerender({ ...baseArgs, isLocalFallback: true });
+    expect(result.current).toBeNull();
+
+    // The backend answers again, which ends the takeover; then it fails anew.
+    rerender(baseArgs);
+    rerender({ ...baseArgs, isLocalFallback: true });
+    expect(result.current?.kind).toBe("local-fallback");
+    rerender(baseArgs);
+    expect(result.current).toBeNull();
+  });
+
+  it("holds the local fallback notice until a review result clears", () => {
+    const { result, rerender } = renderHook((args: Args) => useBoardNotice(args), {
+      initialProps: baseArgs,
+    });
+
+    rerender({ ...baseArgs, resolvedReview: pass("a1"), isLocalFallback: true });
+    expect(result.current?.kind).toBe("review-result");
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(result.current?.kind).toBe("local-fallback");
+  });
+
+  it("gives way to a rehook when the backend returns with a ghost move", () => {
+    const { result, rerender } = renderHook((args: Args) => useBoardNotice(args), {
+      initialProps: baseArgs,
+    });
+
+    rerender({ ...baseArgs, isLocalFallback: true });
+    expect(result.current?.kind).toBe("local-fallback");
+    rerender({ ...baseArgs, showRehookNotice: true });
+    expect(result.current?.kind).toBe("rehook");
   });
 
   it("never shows a result graded while scrubbed, even after returning to live", () => {

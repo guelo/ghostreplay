@@ -4,7 +4,10 @@ import {
   determineOpponentMove,
   useOpponentMove,
 } from "./useOpponentMove";
-import type { OpponentMoveCommittedObserver } from "../components/chess-game/domain/opponentPresentation";
+import type {
+  ApplyOpponentMoveOutcome,
+  OpponentMoveCommittedObserver,
+} from "../components/chess-game/domain/opponentPresentation";
 
 const getNextOpponentMoveMock = vi.fn();
 const nonCommit = { committed: false, reason: "inactive" } as const;
@@ -115,6 +118,35 @@ describe("useOpponentMove", () => {
       expect(onApplyLocalFallback).not.toHaveBeenCalled();
       expect(onBackendFailure).toHaveBeenCalledWith(failure);
     }
+  });
+
+  it("reports the local fallback from its committed move until a backend move", async () => {
+    getNextOpponentMoveMock
+      .mockRejectedValueOnce(new Error("Network error"))
+      .mockRejectedValueOnce(new Error("Network error"))
+      .mockResolvedValueOnce(backendResponse("engine", "e4"));
+    const commit = async (
+      onCommitted: OpponentMoveCommittedObserver,
+    ): Promise<ApplyOpponentMoveOutcome> => {
+      onCommitted({ drill: null });
+      return { committed: true };
+    };
+    const onApplyLocalFallback = vi
+      .fn(commit)
+      .mockResolvedValueOnce(nonCommit);
+    const { result } = renderHook(() => useOpponentMove({
+      sessionId: "session",
+      onApplyBackendMove: async (...args) => commit(args[7]),
+      onApplyLocalFallback,
+    }));
+    const reply = () => act(async () => { await result.current.applyOpponentMove("fen"); });
+
+    await reply();
+    expect(result.current.isLocalFallback).toBe(false);
+    await reply();
+    expect(result.current.isLocalFallback).toBe(true);
+    await reply();
+    expect(result.current.isLocalFallback).toBe(false);
   });
 
   it("ignores late errors when the session or position guard rejects the response", async () => {

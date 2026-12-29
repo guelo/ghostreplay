@@ -11,6 +11,8 @@ type UseBoardNoticeArgs = {
    * transition into a concrete target-backed Ghost presentation.
    */
   showRehookNotice: boolean;
+  /** True for as long as the local engine is standing in for the backend. */
+  isLocalFallback: boolean;
   /** False while scrubbing history; no notice should linger off-live. */
   isViewingLive: boolean;
 };
@@ -20,6 +22,7 @@ const DISMISS_MS: Record<BoardNotice["kind"], number> = {
   "review-warning": 4000, // "a few seconds"
   "review-result": 2000, // "shorter amount of time"
   rehook: 3000, // matches the prior toast behaviour
+  "local-fallback": 5000, // two sentences, shown once per outage
 };
 
 /**
@@ -29,12 +32,15 @@ const DISMISS_MS: Record<BoardNotice["kind"], number> = {
  *   - A pass/fail result shows once (never replays), even when the SRS-fail
  *     spotlight scrubs the board in the same commit that grades the move.
  *   - The rehook notice never stomps a review notice (lowest priority).
+ *   - The local-fallback notice shows once each time the local engine takes
+ *     over. It waits for a review notice to clear, and replaces a rehook one.
  * Each notice auto-dismisses on its own timer so it gets out of the player's way.
  */
 export function useBoardNotice({
   isReviewMomentActive,
   resolvedReview,
   showRehookNotice,
+  isLocalFallback,
   isViewingLive,
 }: UseBoardNoticeArgs): BoardNotice | null {
   const [notice, setNotice] = useState<BoardNotice | null>(null);
@@ -99,6 +105,31 @@ export function useBoardNotice({
     }
   }, [showRehookNotice]);
 
+  // local-fallback — the player hears of a takeover once, however many moves it
+  // lasts. A blocked announcement stays due, unlike rehook: a review result often
+  // lands with the first fallback move, and nothing later would repeat the news.
+  const fallbackAnnouncedRef = useRef(false);
+  useEffect(() => {
+    if (!isLocalFallback) return;
+    return () => {
+      fallbackAnnouncedRef.current = false;
+      setNotice((p) => (p?.kind === "local-fallback" ? null : p));
+    };
+  }, [isLocalFallback]);
+  useEffect(() => {
+    if (notice?.kind === "local-fallback") {
+      fallbackAnnouncedRef.current = true;
+    } else if (isLocalFallback && isViewingLive && !fallbackAnnouncedRef.current) {
+      nonceRef.current += 1;
+      const nonce = nonceRef.current;
+      setNotice((current) =>
+        current && current.kind !== "rehook"
+          ? current
+          : { kind: "local-fallback", nonce },
+      );
+    }
+  }, [isLocalFallback, isViewingLive, notice]);
+
   // Auto-dismiss — clear only if the same notice is still showing.
   useEffect(() => {
     if (!notice) return;
@@ -114,7 +145,7 @@ export function useBoardNotice({
     prevIsViewingLiveRef.current = isViewingLive;
   });
 
-  // Hide a warning/rehook notice while scrubbing history (don't store the clear
+  // Hide every other notice while scrubbing history (don't store the clear
   // in state — it's purely view-derived). A review result keeps showing: the
   // SRS-fail spotlight scrubs the board as part of *showing* the ✗ box.
   if (!isViewingLive && notice?.kind !== "review-result") {

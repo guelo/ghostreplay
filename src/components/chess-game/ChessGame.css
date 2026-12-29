@@ -759,6 +759,11 @@
     color: var(--eval-blunder);
 }
 
+.board-notice--local-fallback {
+    border: 1px solid var(--warning);
+    background: var(--card-bg);
+}
+
 .board-notice--rehook {
     border: 1px solid color-mix(in srgb, var(--status-ghost) 45%, transparent 55%);
     background: color-mix(in srgb, var(--status-ghost) 12%, var(--overlay-bg));

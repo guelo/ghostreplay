@@ -480,7 +480,8 @@ contract. Its detailed release and operational mechanics live in
 If FastAPI cannot provide an opponent decision, the browser may continue with a
 local-engine move labeled as a local fallback, played at
 [roughly the strength of the chosen bot](src/components/chess-game/domain/fallbackStrength.ts).
-The board remains playable, but Ghost steering is not available for that move.
+The board remains playable, but Ghost steering is not available for that move. The
+player is told once, when the local engine takes over.
 
 Opponent replay and drill route proofs have a configurable, immutable session
 deadline. Enforcement is off by default in code and on in production, seven days

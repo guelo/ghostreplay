@@ -74,7 +74,7 @@ type BoardStageProps = {
   streakToast: { type: "milestone" | "record"; streak: number } | null;
   /** A drill's run has just passed the player's earlier best for its target. */
   runToast?: number | null;
-  // Single board-anchored notice (review warning / result / rehook), top-left.
+  // Single board-anchored notice (see BoardNotice), top-left.
   boardNotice: BoardNotice | null;
   // Clipboard result lives in its own bottom-left slot so it cannot displace
   // gameplay notices from the single-slot boardNotice arbiter.
@@ -331,6 +331,17 @@ const BoardStage = ({
                   </span>
                   <span className="board-notice__detail">
                     Ghost is replaying moves to your old blunder.
+                  </span>
+                </>
+              )}
+              {boardNotice.kind === "local-fallback" && (
+                <>
+                  <span className="board-notice__label">
+                    Backup engine playing
+                  </span>
+                  <span className="board-notice__detail">
+                    The bot isn't available. Stockfish is playing at about the
+                    same level, without ghost moves.
                   </span>
                 </>
               )}

@@ -1220,6 +1220,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
 
   const {
     opponentPresentation,
+    isLocalFallback,
     applyOpponentMove,
     resetPresentation: resetOpponentPresentation,
   } = useOpponentMove({
@@ -1294,6 +1295,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     isReviewMomentActive,
     resolvedReview,
     showRehookNotice,
+    isLocalFallback: isGameActive && isLocalFallback,
     isViewingLive,
   });
 
