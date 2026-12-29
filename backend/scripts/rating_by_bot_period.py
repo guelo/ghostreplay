@@ -5,6 +5,10 @@ fewer than MIN_PLAYERS players. The rating formula treats the bot's label as its
 strength, so "scored minus predicted" shows where the label is off for that player's
 app rating. Players choose their level and improve over time: association, not cause.
 
+Imported Lichess games are steps in the rating and are never counted. An import
+recalculates the rating after every later game, so "predicted" changes for games that
+were already played, and an earlier report cannot be reproduced for those players.
+
     set -a; . ~/.ghostreplay-scorecard.env; set +a
     railway run --service Postgres -- \
       sh -c 'DATABASE_URL="$DATABASE_PUBLIC_URL" exec python scripts/rating_by_bot_period.py'
@@ -35,19 +39,19 @@ from sqlalchemy import case, func, select, text  # noqa: E402
 from sqlalchemy.exc import SQLAlchemyError  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
-from app.models import GameSession, RatingHistory, SessionMove  # noqa: E402
+from app.models import GameSession, ImportedGame, RatingHistory, SessionMove  # noqa: E402
 from app.rating import (  # noqa: E402
     DEFAULT_RATING,
     RESULT_SCORES,
     compute_new_rating,
     expected_score,
 )
+from app.session_contracts import PLAYED_SESSION_SOURCE  # noqa: E402
 from app.srs_math import as_utc  # noqa: E402
 from scripts.cohort_scorecard import (  # noqa: E402
     EXCLUDE_ENV,
     ScorecardError,
     _excluded_ids,
-    _refuse_imports,
 )
 
 ACCOUNT_ENV = "GHOSTREPLAY_RATING_ACCOUNT"
@@ -74,6 +78,7 @@ CURRENT = "local Maia, curve"
 UNKNOWN = "source not recorded"
 PERIODS = (REMOTE, FALLBACK, FLAT, CURRENT, UNKNOWN)
 SPANS = "spans a deployment"
+IMPORTED = "imported"  # not played against a bot, so not one of PERIODS
 
 # Elo by which top-move play beat the current bot in full games
 # (docs/analysis/bot-strength-full-games-2026-12-27.md; 1800 from the pilot).
@@ -123,8 +128,10 @@ def period_of(
 def load_games(
     db: Session, names: set[str], *, only: bool = False
 ) -> tuple[list[Game], Counter[str]]:
-    """Rated games of everyone except the named accounts, or of only those accounts."""
-    _refuse_imports(db)
+    """Rated games of everyone except the named accounts, or of only those accounts.
+
+    Each player's games are in the order they were rated, with imports (IMPORTED) between.
+    """
     named = _excluded_ids(db, names)
 
     def wanted(column):
@@ -145,6 +152,7 @@ def load_games(
             .join(RatingHistory, RatingHistory.game_session_id == GameSession.id)
             .where(
                 SessionMove.color != GameSession.player_color,
+                GameSession.source == PLAYED_SESSION_SOURCE,
                 wanted(GameSession.user_id),
             )
             .group_by(SessionMove.session_id)
@@ -159,8 +167,10 @@ def load_games(
             GameSession.id, GameSession.engine_elo, GameSession.result,
             GameSession.session_mode, GameSession.started_at, GameSession.ended_at,
             RatingHistory.recorded_at,
+            ImportedGame.session_id.label("import_id"), ImportedGame.opponent_rating,
         )
         .join(GameSession, GameSession.id == RatingHistory.game_session_id)
+        .outerjoin(ImportedGame, ImportedGame.session_id == GameSession.id)
         .where(wanted(RatingHistory.user_id))
         .order_by(
             RatingHistory.user_id, RatingHistory.games_played,
@@ -172,10 +182,18 @@ def load_games(
         if row.result not in RESULT_SCORES:
             notes["rated row without a rated result"] += 1
             continue
+        started = as_utc(row.started_at)
+        if row.import_id is not None:
+            games.append(Game(
+                user_id=row.user_id, level=row.opponent_rating, period=IMPORTED,
+                converted=False, result=row.result, before=before, after=row.rating,
+                played=played, started_at=started, fallback=False, ghost_moves=0,
+                opponent_moves=0,
+            ))
+            continue
         if compute_new_rating(before, row.engine_elo, row.result, played)[0] != row.rating:
             notes["stored rating differs from today's formula"] += 1
         total, fallback, ghost, unknown = moves.get(row.id, (0, 0, 0, 0))
-        started = as_utc(row.started_at)
         games.append(Game(
             user_id=row.user_id, level=row.engine_elo,
             period=period_of(
@@ -250,7 +268,9 @@ def gap_at(level: int) -> float:
 
 def what_if(games: list[Game]) -> list[int]:
     """Per player: final rating as scored, minus final rating had the current bots been
-    credited at label minus measured gap. Starts at the first game on the curve."""
+    credited at label minus measured gap. Starts at the first game on the curve.
+
+    ``games`` must include the imports: they move the rating in both versions."""
     chains: dict[int, list[Game]] = defaultdict(list)
     for game in games:
         if game.period == CURRENT or chains.get(game.user_id):
@@ -268,12 +288,25 @@ def what_if(games: list[Game]) -> list[int]:
     return extra
 
 
-def render(games: list[Game], notes: Counter[str], excluded: int) -> str:
+def played_here(chain: list[Game]) -> list[Game]:
+    return [game for game in chain if game.period != IMPORTED]
+
+
+def render(chain: list[Game], notes: Counter[str], excluded: int) -> str:
+    games = played_here(chain)
+    importers = {g.user_id for g in chain if g.period == IMPORTED} & {g.user_id for g in games}
+    if not importers:
+        with_imports = "none"
+    elif len(importers) < MIN_PLAYERS:
+        with_imports = f"fewer than {MIN_PLAYERS}"
+    else:
+        with_imports = str(len(importers))
     out = [
         "Scores against each bot, by period",
         f"Rated games: {len(games)}, players: {players(games)}, accounts left out by name: {excluded}",
         "'Difference' is scored minus predicted from the bot's label, in points per 100 games.",
         f"Rows with fewer than {MIN_PLAYERS} players are hidden.",
+        f"Players with imported games in their rating (never counted as games): {with_imports}",
         "",
         f"Left out, {SPANS}: {sum(g.period == SPANS for g in games)}",
         *(f"Check, {name}: {count}" for name, count in sorted(notes.items())),
@@ -305,7 +338,7 @@ def render(games: list[Game], notes: Counter[str], excluded: int) -> str:
         )
         out.append(f"  {month}  {share}")
 
-    extra = what_if(games)
+    extra = what_if(chain)
     out += ["", "What if the current bots were credited at label minus the measured gap?"]
     if len(extra) < MIN_PLAYERS:
         out.append("  too few players")
@@ -317,11 +350,13 @@ def render(games: list[Game], notes: Counter[str], excluded: int) -> str:
     return "\n".join(out)
 
 
-def render_account(games: list[Game], notes: Counter[str]) -> str:
-    """One account, nothing hidden. ``games`` are in the order they were rated."""
+def render_account(chain: list[Game], notes: Counter[str]) -> str:
+    """One account, nothing hidden. ``chain`` is in the order it was rated."""
+    games = played_here(chain)
     out = [
         "One account: scores against each bot, by period",
         f"Rated games: {len(games)}. Left out, {SPANS}: {sum(g.period == SPANS for g in games)}",
+        f"Imported games in the rating (never counted as games): {len(chain) - len(games)}",
         *(f"Check, {name}: {count}" for name, count in sorted(notes.items())),
     ]
     for title, converted in (("Normal games", False), ("Converted drills", True)):
@@ -350,12 +385,12 @@ def render_account(games: list[Game], notes: Counter[str]) -> str:
     months: dict[str, list[Game]] = defaultdict(list)
     for game in games:
         months[game.started_at.strftime("%Y-%m")].append(game)
-    out += ["", "By month (UTC): games, with a browser Stockfish move, rating at the end"]
+    out += ["", "By month (UTC): games, with a browser Stockfish move, rating after the last one"]
     for month, chosen in sorted(months.items()):
         out.append(
             f"  {month}{len(chosen):>6}{sum(g.fallback for g in chosen):>6}{chosen[-1].after:>7}"
         )
-    for extra in what_if(games):
+    for extra in what_if(chain):
         out += ["", "What if the current bots were credited at label minus the measured gap?",
                 f"  The Elo rating now is {extra:+d} compared with that."]
     return "\n".join(out)

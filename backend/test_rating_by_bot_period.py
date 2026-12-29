@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import text
 
-from app.models import GameSession, RatingHistory, SessionMove
+from app.models import GameSession, ImportedGame, RatingHistory, SessionMove
 from app.rating import compute_new_rating
 from conftest import pg_gate
 from scripts import rating_by_bot_period as report
@@ -48,12 +48,34 @@ class World:
                     session_id=session.id, move_number=number, color=color, move_san="e4",
                     fen_after="fen", decision_source=value,
                 ))
+        self.rate(user, session, level, rating)
+
+    def imported(self, user, started, *, rating=1500, result="win"):
+        """A Lichess game against a ``rating`` opponent, as the importer stores it."""
+        session = GameSession(
+            id=uuid.uuid4(), user_id=user, started_at=started, status="ended", source="lichess",
+            ended_at=started + timedelta(minutes=10), result=result, engine_elo=None,
+            player_color="white", is_rated=True,
+        )
+        self.db.add(session)
+        self.db.flush()
+        self.db.add(ImportedGame(
+            session_id=session.id, user_id=user, source="lichess",
+            external_id=session.id.hex[:8], source_username="me", opponent_name="them",
+            opponent_rating=rating, speed="rapid", termination="time",
+        ))
+        self.db.add(SessionMove(
+            session_id=session.id, move_number=1, color="black", move_san="e4", fen_after="fen",
+        ))
+        self.rate(user, session, rating)
+
+    def rate(self, user, session, level, rating=None):
         before, played = self.heads.get(user, (1200, 0))
-        after = rating or compute_new_rating(before, level, result, played)[0]
+        after = rating or compute_new_rating(before, level, session.result, played)[0]
         self.heads[user] = (after, played + 1)
         self.db.add(RatingHistory(
             user_id=user, game_session_id=session.id, rating=after, is_provisional=True,
-            games_played=played + 1, recorded_at=ended,
+            games_played=played + 1, recorded_at=session.ended_at,
         ))
         self.db.flush()
 
@@ -154,6 +176,62 @@ def test_what_if_only_discounts_games_against_the_current_bots(world):
     )
     assert expected > 0
     assert report.what_if(load(world)[0]) == [expected]
+
+
+def test_an_import_moves_the_rating_but_is_not_a_counted_game(world):
+    user = world.user("a")
+    world.play(user, NOW)
+    world.imported(user, NOW + timedelta(days=1), rating=1500)
+    world.play(user, NOW + timedelta(days=2), level=1500, result="resign")
+    chain, notes = load(world)
+    first, second = report.played_here(chain)
+    after_import = compute_new_rating(first.after, 1500, "win", 1)[0]
+    assert (second.before, second.played) == (after_import, 2)
+    assert not notes  # no "differs from today's formula"
+
+    lines = report.render_account(chain, notes).splitlines()
+    assert lines[1].startswith("Rated games: 2.")
+    assert lines[2].endswith(": 1")
+    months = lines[next(i for i, x in enumerate(lines) if x.startswith("By month")) + 1:]
+    assert months[0].split() == ["2026-12", "2", "0", str(second.after)]
+    assert "Rated games: 2, players: 1" in report.render(chain, notes, 0)
+
+
+def test_what_if_applies_imports_at_their_real_rating_in_both_versions(world):
+    for name in "abcde":
+        user = world.user(name)
+        world.play(user, NOW, level=1500)
+        world.imported(user, NOW + timedelta(days=1), rating=1700)
+        world.play(user, NOW + timedelta(days=2), level=1500, result="resign")
+        world.imported(user, NOW + timedelta(days=3), rating=1300, result="loss")
+    label = lower = 1200
+    for number, (level, credited, result) in enumerate((
+        (1500, 1254, "checkmate_win"), (1700, 1700, "win"),
+        (1500, 1254, "resign"), (1300, 1300, "loss"),
+    )):
+        label = compute_new_rating(label, level, result, number)[0]
+        lower = compute_new_rating(lower, credited, result, number)[0]
+    chain, notes = load(world)
+    assert report.what_if(chain) == [label - lower] * 5
+    assert f"higher than that by {label - lower} in the median" in report.render(chain, notes, 0)
+    mine = [game for game in chain if game.user_id == chain[0].user_id]
+    assert f"is {label - lower:+d} compared with that" in report.render_account(mine, notes)
+
+
+@pytest.mark.parametrize(("importers", "shown"), [(0, "none"), (1, "fewer than 5"), (5, "5")])
+def test_the_header_says_how_many_players_have_imports(world, importers, shown):
+    for number in range(6):
+        user = world.user(f"player{number}")
+        world.play(user, NOW)
+        if number < importers:
+            world.imported(user, NOW + timedelta(days=1))
+    # No counted game, so this one's imports are in no reported rating.
+    world.imported(world.user("only-imports"), NOW)
+    chain, notes = load(world)
+    text_ = report.render(chain, notes, 0)
+    assert "Rated games: 6, players: 6" in text_
+    (header,) = [x for x in text_.splitlines() if x.startswith("Players with imported games")]
+    assert header.endswith(f": {shown}")
 
 
 def test_cli_needs_an_exclusion_list(monkeypatch, capsys):
