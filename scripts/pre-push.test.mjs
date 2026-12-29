@@ -171,6 +171,44 @@ it.each([
   expect((result.stdout + result.stderr).includes(tempRoot)).toBe(failure === 'backend')
 }, 30_000)
 
+// What `gh run list` reports for the pushed commit; `error` stands for no answer.
+const MASTER = 'HEAD:refs/heads/master'
+const CI = 'HEAD:refs/heads/ci/g-example'
+it.each([
+  { push: 'a ci/ branch', refs: [CI], gate: 'error', runs: false },
+  { push: 'master, gate green', refs: [MASTER], gate: 'success', runs: false },
+  { push: 'both, gate green', refs: [CI, MASTER], gate: 'success', runs: false },
+  { push: 'master, gate red', refs: [MASTER], gate: 'failure', runs: true },
+  { push: 'master, gate unfinished', refs: [MASTER], gate: '', runs: true },
+  { push: 'master, no gate run', refs: [MASTER], gate: 'null', runs: true },
+  { push: 'master, GitHub unreachable', refs: [MASTER], gate: 'error', runs: true },
+  { push: 'master, only its parent green', refs: [MASTER], gate: 'success', gateFor: 'HEAD~1', runs: true },
+  { push: 'a ci/ branch and master, gate red', refs: [CI, MASTER], gate: 'failure', runs: true },
+  { push: 'a ci/ branch and another branch', refs: [CI, 'HEAD:refs/heads/other'], gate: 'success', runs: true },
+  { push: 'master, gate green, and another branch', refs: [MASTER, 'HEAD:refs/heads/other'], gate: 'success', runs: true },
+  { push: 'a ci/ branch on another remote', to: 'elsewhere', refs: [CI], gate: 'success', runs: true },
+])('runs the local gate unless GitHub checks the push: $push', ({ to = 'origin', refs, gate, gateFor = 'HEAD', runs }) => {
+  const { main, remote, record, gateEnv } = setup()
+  git(main, 'remote', 'add', to, remote)
+  git(main, 'commit', '-qm', 'second')
+  const gh = path.join(scratch, 'bin/gh')
+  fs.writeFileSync(gh, `#!/bin/sh
+cat >/dev/null
+[ "$GATE" = error ] && exit 1
+case "$*" in *"--commit $GATE_SHA "*) echo "$GATE" ;; *) echo null ;; esac
+`)
+  fs.chmodSync(gh, 0o755)
+  const result = spawnSync('git', ['push', to, ...refs], {
+    cwd: main,
+    env: { ...gateEnv, GATE: gate, GATE_SHA: git(main, 'rev-parse', gateFor) },
+    encoding: 'utf8',
+    timeout: 30_000,
+  })
+  expect(result.status, result.stdout + result.stderr).toBe(0)
+  const gates = fs.existsSync(record) ? fs.readFileSync(record, 'utf8').trim().split('\n').length : 0
+  expect(gates).toBe(runs ? 7 : 0)
+}, 30_000)
+
 it('removes only the backend temp roots that earlier gates left over a day ago', () => {
   const { linked, temp, gateEnv } = setup()
   const hoursAgo = { 'ghostreplay-pre-push.old': 25, 'ghostreplay-pre-push.recent': 23, 'other.old': 25 }

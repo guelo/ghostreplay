@@ -13,6 +13,34 @@ while IFS= read -r git_env_var; do
   unset "$git_env_var"
 done <<< "$git_local_env_vars"
 
+# scripts/land.sh has GitHub run these checks instead, on exactly the commit being
+# landed (.github/workflows/gate.yml). Skip them here only if every ref in this push is
+# a ci/ branch, which lands nothing, or is master at a commit whose newest gate run
+# passed. Anything else, or no answer from GitHub, runs them here.
+#
+# Git gives the hook the remote's name and URL, and one line per ref on stdin.
+checked_on_github() {
+  local local_oid remote_ref conclusion refs=0
+  while read -r _ local_oid remote_ref _; do
+    refs=$((refs + 1))
+    case $remote_ref in
+      refs/heads/ci/*) ;;
+      refs/heads/master)
+        # Without /dev/null, gh could read the remaining refs.
+        conclusion=$(gh run list --commit "$local_oid" --json workflowName,conclusion \
+          --jq 'map(select(.workflowName == "gate"))[0].conclusion' </dev/null) || return 1
+        [[ $conclusion == success ]] || return 1
+        ;;
+      *) return 1 ;;
+    esac
+  done
+  ((refs > 0))
+}
+if (($# == 2)) && [[ $1 == origin ]] && checked_on_github; then
+  printf 'GitHub CI checks this push, so the local gate is skipped.\n'
+  exit 0
+fi
+
 # Turn Node deprecations and rejected promises into hard failures. ESLint and
 # pytest have their own warning-as-error flags below.
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--throw-deprecation --unhandled-rejections=strict"
