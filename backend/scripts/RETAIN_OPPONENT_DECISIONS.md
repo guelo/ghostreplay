@@ -766,10 +766,10 @@ What must be set on the service, and why each one:
 /opt/venv/bin/python scripts/retain_opponent_decisions.py --apply
 ```
 
-Without an explicit start command nothing starts this job correctly. With root
-directory `/backend`, as on the API service, the root `nixpacks.toml` is outside
-the build context and is not read, and `backend/` has no `Procfile` or `main.py`.
-The API's start command is set on the API service and does not apply here.
+Without an explicit start command nothing starts this job correctly. The root
+directory is `/backend`, as on the API service, and `backend/` has no
+`nixpacks.toml`, `Procfile` or `main.py` to supply one. The API's start command
+is set on the API service and does not apply here.
 
 **Cron Schedule** `0 * * * *`. Railway skips a scheduled execution while the
 previous one is still running, which is safe here: the remaining rows are the
