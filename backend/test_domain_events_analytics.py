@@ -190,6 +190,9 @@ def test_opponent_move_served_engine_fallback(client, auth_headers, captured):
         # Additive (g-srs-target-publish): null on every serve that retention did
         # not degrade, which is every ordinary one.
         "retention_suppression": None,
+        # Null unless Maia3 chose a drill's first reply (g-drill-offbook).
+        "drill_first_reply_draws": None,
+        "drill_first_reply_repeat": None,
     }
 
 
@@ -221,6 +224,9 @@ def test_opponent_move_served_marks_a_replayed_decision(client, auth_headers, ca
         "has_target_blunder": False,
         "replayed": True,
         "retention_suppression": None,
+        # Null unless Maia3 chose a drill's first reply (g-drill-offbook).
+        "drill_first_reply_draws": None,
+        "drill_first_reply_repeat": None,
     }
 
 
@@ -427,6 +433,9 @@ def test_opponent_move_served_drill_route_ghost(client, auth_headers, captured):
         "has_target_blunder": False,
         "replayed": False,
         "retention_suppression": None,
+        # Null unless Maia3 chose a drill's first reply (g-drill-offbook).
+        "drill_first_reply_draws": None,
+        "drill_first_reply_repeat": None,
     }
 
 
@@ -471,6 +480,9 @@ def test_opponent_move_served_ghost_with_target_blunder(
         "has_target_blunder": True,
         "replayed": False,
         "retention_suppression": None,
+        # Null unless Maia3 chose a drill's first reply (g-drill-offbook).
+        "drill_first_reply_draws": None,
+        "drill_first_reply_repeat": None,
     }
 
 

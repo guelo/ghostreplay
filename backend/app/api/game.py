@@ -20,6 +20,12 @@ from sqlalchemy.orm import Session
 from app.accuracy import recompute_session_accuracy
 from app.centipawn_loss import centipawn_loss
 from app.db import get_db
+from app.drill_first_reply import (
+    FirstReply,
+    choose_first_reply,
+    first_reply_applies,
+    recent_first_replies,
+)
 from app.drill_scheduler import route_map_for_session
 from app.drill_steering import (
     post_root_structural_moves,
@@ -30,6 +36,7 @@ from app.drill_steering import (
     opponent_route_move,
 )
 from app.fen import fen_hash, active_color, normalize_fen
+from app.maia3_client import Maia3Error
 from app.models import (
     DrillAssignment,
     GameSession,
@@ -59,6 +66,7 @@ from app.opening_score_delta import (
     compute_opening_score_delta,
 )
 from app.posthog_client import capture
+from app.opponent_move_controller import ControllerMove
 from app.opponent_target_facts import publish_target_fact
 from app.opportunity_retention import RetentionInvariantError
 from app.opponent_retention import check_deadline, initialize_deadline, insert_decision
@@ -1423,11 +1431,13 @@ def get_next_opponent_move(
     Flow:
     1. Validate session ownership and FEN input
     2. For a retried root-reached drill, replay the retried drill's own reply
-    3. For a registered root-reached drill, identify the preferred score-relevant
+    3. For the first reply of a drill whose opening has no book reply, let the engine
+       choose, avoiding recent replies
+    4. For a registered root-reached drill, identify the preferred score-relevant
        opening tier at the live position
-    4. Attempt ghost-path traversal, constrained to that tier when it exists
-    5. Return a compatible Ghost, otherwise a stable structural drill move
-    6. Outside structural drill topology, fall back to backend engine inference
+    5. Attempt ghost-path traversal, constrained to that tier when it exists
+    6. Return a compatible Ghost, otherwise a stable structural drill move
+    7. Outside structural drill topology, fall back to backend engine inference
     """
     request_started = time.perf_counter()
     ghost_search_ms = 0.0
@@ -1458,6 +1468,7 @@ def get_next_opponent_move(
         *,
         replayed: bool = False,
         retention_suppression: str | None = None,
+        first_reply: FirstReply | None = None,
     ) -> None:
         capture(
             str(user.user_id),
@@ -1474,6 +1485,9 @@ def get_next_opponent_move(
                 # decision_source or response field: the client is served an
                 # ordinary non-targeted move and must not branch on why.
                 "retention_suppression": retention_suppression,
+                # Null unless the engine chose a drill's first reply just now.
+                "drill_first_reply_draws": first_reply.draws if first_reply else None,
+                "drill_first_reply_repeat": first_reply.repeat if first_reply else None,
             },
         )
 
@@ -1482,6 +1496,7 @@ def get_next_opponent_move(
         replayed: bool,
         *,
         retention_suppression: str | None = None,
+        first_reply: FirstReply | None = None,
     ) -> NextOpponentMoveResponse:
         has_target = served.target_blunder_id is not None
         _emit_served(
@@ -1489,6 +1504,8 @@ def get_next_opponent_move(
             has_target,
             replayed=replayed,
             retention_suppression=retention_suppression,
+            # A lost race serves the winner's move, which these draws did not choose.
+            first_reply=None if replayed else first_reply,
         )
         _log_slow(served.mode, served.decision_source, has_target)
         if is_active_drill:
@@ -1498,6 +1515,58 @@ def get_next_opponent_move(
             if reply is not None:
                 return served.model_copy(update={"book_reply_fen": reply.resulting_fen})
         return served
+
+    def _serve_engine_move(
+        controller_move: ControllerMove,
+        *,
+        retention_suppression: str | None = None,
+        first_reply: FirstReply | None = None,
+    ) -> NextOpponentMoveResponse:
+        import chess
+
+        engine_resulting_fen: str | None = None
+        try:
+            engine_board = chess.Board(request.fen)
+            engine_board.push_uci(controller_move.uci)
+            engine_resulting_fen = engine_board.fen()
+        except (ValueError, chess.IllegalMoveError, chess.InvalidMoveError) as e:
+            # Nothing validates the controller's move today, and this record must not
+            # start rejecting engine responses. Engine decisions are never root decisions,
+            # so no consumer reads this NULL.
+            logger.warning(
+                "Failed to apply engine move %r for request session_id=%s: %s",
+                controller_move.uci,
+                request.session_id,
+                e,
+            )
+
+        served, was_replayed = _record_decision(
+            db,
+            session_id=request.session_id,
+            request_fingerprint=request_fingerprint,
+            request_fen_hash=fen_hash(request.fen),
+            uci_history=_encode_uci_history(request.moves),
+            ply_before=len(request.moves),
+            response=NextOpponentMoveResponse(
+                mode=OpponentMoveMode.ENGINE,
+                move=MoveDetails(
+                    uci=controller_move.uci,
+                    san=controller_move.san,
+                ),
+                # Every target-only field is already absent from this branch, and
+                # stays that way for a suppressed request: the decision pins nothing
+                # and must never read back as a steer.
+                target_blunder_id=None,
+                decision_source=DecisionSource.BACKEND_ENGINE,
+            ),
+            resulting_fen=engine_resulting_fen,
+        )
+        return _serve(
+            served,
+            was_replayed,
+            retention_suppression=retention_suppression,
+            first_reply=first_reply,
+        )
 
     # Fetch and validate session
     session = db.query(GameSession).filter(GameSession.id == request.session_id).first()
@@ -1526,6 +1595,7 @@ def get_next_opponent_move(
         and session.drill_state == "root_reached"
     )
     drill_opening_key = session.drill_opening_key
+    drill_root_reached_ply = session.drill_root_reached_ply
     drill_replay_line = session.drill_replay_line
     if (
         session.session_mode == DRILL_SESSION_MODE
@@ -1602,6 +1672,7 @@ def get_next_opponent_move(
                 and session.drill_state == "root_reached"
             )
             drill_opening_key = session.drill_opening_key
+            drill_root_reached_ply = session.drill_root_reached_ply
             db.rollback()
         else:
             if not session.drill_opening_key:
@@ -1722,6 +1793,45 @@ def get_next_opponent_move(
                 resulting_fen=replayed_move.resulting_fen,
             )
             return _serve(served, was_replayed)
+
+    # The opening has no book reply, so nothing was scheduled. Maia3 chooses this one
+    # reply, ahead of steering and of a due Ghost target, which would otherwise answer
+    # first every time. From the second reply on the order below applies again.
+    first_reply_error: Maia3Error | ValueError | None = None
+    if (
+        should_steer_post_root
+        and drill_opening_key
+        and first_reply_applies(
+            db, request.session_id, drill_root_reached_ply, len(request.moves)
+        )
+    ):
+        recent = recent_first_replies(
+            db,
+            session_id=request.session_id,
+            user_id=user.user_id,
+            player_color=player_color,
+            opening_key=drill_opening_key,
+            fen=request.fen,
+            plies_after_opening=len(request.moves) - drill_root_reached_ply,
+        )
+        # No transaction may stay open while the engine runs.
+        db.rollback()
+        first_reply_started = time.perf_counter()
+        try:
+            first_reply = choose_first_reply(
+                fen=request.fen,
+                moves=request.moves,
+                target_elo=engine_elo,
+                recent=recent,
+            )
+        except (Maia3Error, ValueError) as e:
+            # Nothing was drawn. Go on as if this step did not exist, and keep the
+            # error so the engine step does not wait for the same engine again.
+            first_reply_error = e
+            engine_ms = _elapsed_ms(first_reply_started)
+        else:
+            engine_ms = _elapsed_ms(first_reply_started)
+            return _serve_engine_move(first_reply.move, first_reply=first_reply)
 
     # Set by any SRS-retention condition that forbids publishing a NEW target.
     # It never fails the request: it routes this request to a target-free move that
@@ -1949,7 +2059,6 @@ def get_next_opponent_move(
     # as it would be for any untargeted move; the retention locks were released
     # before this point, so its latency costs the interlock nothing.
     try:
-        from app.maia3_client import Maia3Error
         from app.opponent_move_controller import choose_move
 
         # The engine call can wait up to MAIA3_MOVE_TIMEOUT_S (readiness, the
@@ -1958,6 +2067,9 @@ def get_next_opponent_move(
         # waiting on the engine.
         # engine_elo was copied at entry (immutable), so no row read is needed here.
         db.rollback()
+
+        if first_reply_error is not None:
+            raise first_reply_error
 
         engine_started = time.perf_counter()
         controller_move = choose_move(
@@ -2025,45 +2137,6 @@ def get_next_opponent_move(
     # swept up by the engine handler and answered as a 400, or quietly degraded to
     # the local floor, with a move already chosen. Out here it propagates, so the endpoint
     # fails closed rather than serving a move no decision records.
-    import chess
-
-    engine_resulting_fen: str | None = None
-    try:
-        engine_board = chess.Board(request.fen)
-        engine_board.push_uci(controller_move.uci)
-        engine_resulting_fen = engine_board.fen()
-    except (ValueError, chess.IllegalMoveError, chess.InvalidMoveError) as e:
-        # Nothing validates the controller's move today, and this record must not
-        # start rejecting engine responses. Engine decisions are never root decisions,
-        # so no consumer reads this NULL.
-        logger.warning(
-            "Failed to apply engine move %r for request session_id=%s: %s",
-            controller_move.uci,
-            request.session_id,
-            e,
-        )
-
-    served, was_replayed = _record_decision(
-        db,
-        session_id=request.session_id,
-        request_fingerprint=request_fingerprint,
-        request_fen_hash=fen_hash(request.fen),
-        uci_history=_encode_uci_history(request.moves),
-        ply_before=len(request.moves),
-        response=NextOpponentMoveResponse(
-            mode=OpponentMoveMode.ENGINE,
-            move=MoveDetails(
-                uci=controller_move.uci,
-                san=controller_move.san,
-            ),
-            # Every target-only field is already absent from this branch, and
-            # stays that way for a suppressed request: the decision pins nothing
-            # and must never read back as a steer.
-            target_blunder_id=None,
-            decision_source=DecisionSource.BACKEND_ENGINE,
-        ),
-        resulting_fen=engine_resulting_fen,
-    )
-    return _serve(
-        served, was_replayed, retention_suppression=retention_suppression
+    return _serve_engine_move(
+        controller_move, retention_suppression=retention_suppression
     )

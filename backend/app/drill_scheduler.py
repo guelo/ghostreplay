@@ -38,8 +38,9 @@ from app.models import DrillAssignment, GameSession, decode_uci_line, encode_uci
 from app.opening_densify import RoutingView
 
 # Bump when the pool, the weights or the draw rules change, so telemetry can tell apart
-# the drills each version chose.
-SCHEDULER_VERSION = 1
+# the drills each version chose. In version 2 Maia3 began to choose the first reply where
+# the book has none (drill_first_reply.py). Book replies are drawn as in version 1.
+SCHEDULER_VERSION = 2
 
 # --- starting values, to be tuned from the drill variety report -----------------------
 # A first reply never cleared. Kept larger than MISS_WEIGHT: breadth comes first.
@@ -48,7 +49,7 @@ MISS_WEIGHT = 2.0
 RECENCY_FLOOR = 0.25
 RECENCY_CAP = 2.0
 NEED_FLOOR = 0.25
-# Every book reply counts the same until replies seen outside the book are added.
+# Every book reply counts the same.
 RELEVANCE_WEIGHT = 1.0
 # Targets left out because they were assigned most recently.
 RECENT_TARGETS = 3

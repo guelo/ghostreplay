@@ -5,18 +5,28 @@ from datetime import timedelta
 
 import pytest
 
-from app.models import DrillAssignment
+from app.fen import fen_hash
+from app.models import Blunder, DrillAssignment, Position, SessionMove
+from app.ply_coordinates import ply_after
 from scripts.report_drill_variety import (
     BEFORE,
+    GHOST,
+    LINE_CLEAR_LIVE,
+    LOCAL,
+    MAIA,
     NOTHING,
     RETRY,
     SCHEDULED,
     SINGLE,
+    STEERED,
     UNFACED,
+    UNKNOWN,
     UNREACHED,
     load_drills,
+    load_first_replies,
     measure,
     render,
+    render_first_replies,
 )
 from test_drill_scheduler import LINE, NAJDORF, T0, USER, _fen, _routing, _save, _ucis
 
@@ -138,3 +148,147 @@ def test_report_prints_counts_only(db_session):
     assert "different first replies per 10   5.0" in output
     assert "missed before a clear" in output
     assert str(USER) not in output and _fen(NAJDORF) not in output
+
+
+# --- the first reply, whoever chose it (g-drill-offbook) ------------------------------
+
+# In the book, with no book reply after it.
+END = _ucis("e4", "d5", "exd5", "Nf6", "Bc4", "Bg4")
+
+
+def _target(db, line: list[str]) -> int:
+    fen = _fen(line)
+    position = Position(user_id=USER, fen_hash=fen_hash(fen), fen_raw=fen, active_color="black")
+    db.add(position)
+    db.flush()
+    blunder = Blunder(
+        user_id=USER, position_id=position.id, bad_move_san="bad", best_move_san="good",
+        eval_loss_cp=100, created_at=T0,
+    )
+    db.add(blunder)
+    db.commit()
+    return blunder.id
+
+
+def _chosen(db, session, choices: dict[int, tuple[str | None, int | None]]):
+    """Who chose the opponent's move at each ply."""
+    for move in db.query(SessionMove).filter_by(session_id=session.id):
+        source, target = choices.get(ply_after(move.move_number, move.color), (None, None))
+        move.decision_source, move.target_blunder_id = source, target
+    db.commit()
+    return session
+
+
+def _end(db, *sans, hours, source="backend_engine", target=None, version=None, **kwargs):
+    """A drill of ``END`` as Black, with White's first reply chosen by ``source``."""
+    line = _ucis("e4", "d5", "exd5", "Nf6", "Bc4", "Bg4", *sans)
+    session = _save(db, line, hours=hours, **{"root": 6, "target": _fen(END), **kwargs})
+    if version is not None:
+        db.add(DrillAssignment(
+            session_id=session.id, user_id=USER, player_color="black", kind="next",
+            draw="fallback", fallback_reason="no_book_replies", anchor_fen=_fen(END),
+            anchor_route_mode="auto", scheduler_version=version, created_at=session.started_at,
+        ))
+    return _chosen(db, session, {7: (source, target)})
+
+
+def _replies(db):
+    return load_first_replies(db, _routing(), since=T0 - timedelta(days=1))
+
+
+def test_the_first_reply_names_who_chose_it(db_session):
+    first, second = _target(db_session, LINE[:1]), _target(db_session, LINE[:3])
+    ghost = _end(db_session, "f3", "Bh5", "g4", "Bg6", "Nc3", hours=0)
+    # The same target twice, then another: one review on the first reply, one later.
+    _chosen(db_session, ghost, {
+        7: ("ghost_path", first), 9: ("ghost_path", first), 11: ("ghost_path", second),
+    })
+    for hours, source in enumerate(("ghost_path", "backend_engine", "local_fallback", None), 1):
+        _end(db_session, "Be2", hours=hours, source=source)
+    _end(db_session, hours=5)  # Left before the reply.
+    replies = _replies(db_session)
+    assert [r.source for r in replies] == [GHOST, STEERED, MAIA, LOCAL, UNKNOWN, None]
+    assert [r.later_targets for r in replies] == [1, 0, 0, 0, 0, 0]
+    assert replies[0].reply == _fen(_ucis("e4", "d5", "exd5", "Nf6", "Bc4", "Bg4", "f3"))
+    assert not any(r.in_book for r in replies)
+
+
+def test_a_scheduled_drills_first_reply_is_the_one_after_the_chosen_opening(db_session):
+    """The target lies two replies past the opening, so its own ply would miss the first."""
+    deep = _save(db_session, LINE[:13], root=13, target=_fen(LINE[:13]))
+    db_session.add(DrillAssignment(
+        session_id=deep.id, user_id=USER, player_color="black", kind="next", draw="weighted",
+        anchor_fen=_fen(NAJDORF), anchor_route_mode="auto", parent_fen=_fen(LINE[:12]),
+        reply_uci=LINE[12], position_fen=_fen(LINE[:13]), scheduler_version=2,
+        created_at=deep.started_at,
+    ))
+    _chosen(db_session, deep, {11: ("ghost_path", None), 13: ("backend_engine", None)})
+    (reply,) = _replies(db_session)
+    assert (reply.reply, reply.source, reply.in_book) == (_fen(LINE[:11]), STEERED, True)
+    assert reply.group == (USER, "black", _fen(NAJDORF))
+
+
+def test_with_the_player_to_move_the_first_reply_answers_their_move(db_session):
+    line = _ucis("e4", "d5", "exd5", "Nf6", "Bc4", "Bg4", "f3", "Bh5")
+    _save(db_session, line, root=6, target=_fen(END), color="white")
+    _save(db_session, line[:7], hours=1, root=6, target=_fen(END), color="white")
+    assert [r.reply for r in _replies(db_session)] == [_fen(line), None]
+
+
+def test_the_new_period_starts_at_the_first_version_2_assignment(db_session):
+    _end(db_session, "f3", hours=0)
+    _end(db_session, "f3", hours=1, version=1)
+    assert [r.after for r in _replies(db_session)] == [False, False]
+    _end(db_session, "Be2", hours=2, version=2)
+    _end(db_session, "f3", hours=3)
+    assert [r.after for r in _replies(db_session)] == [False, False, True, True]
+
+
+def test_retries_are_left_out_and_early_clears_are_unknown(db_session):
+    retry = _end(db_session, "f3", hours=0, version=2)
+    db_session.get(DrillAssignment, retry.id).kind = "retry"
+    db_session.get(DrillAssignment, retry.id).draw = None
+    saved_line = _end(db_session, "f3", hours=1)
+    saved_line.drill_replay_line = " ".join(END)
+    early = _end(db_session, "f3", hours=2)
+    cleared = _end(db_session, "f3", hours=3)
+    cleared.started_at = LINE_CLEAR_LIVE + timedelta(hours=1)
+    cleared.drill_cleared_at = cleared.started_at
+    db_session.commit()
+    assert early.started_at.replace(tzinfo=T0.tzinfo) < LINE_CLEAR_LIVE
+    assert [r.cleared for r in _replies(db_session)] == [None, True]
+
+
+def _section(output: str, title: str, label: str) -> dict[str, list[str]]:
+    """One table of the output: each figure's before and after columns."""
+    table = output.split(title)[1].split(f"  {label}")[1].splitlines()[1:]
+    rows = {}
+    for line in table:
+        if not line.startswith("    "):
+            break
+        rows[line[4:36].strip()] = [line[36:56].strip(), line[56:].strip()]
+    return rows
+
+
+def test_the_table_compares_periods_without_pooling(db_session):
+    # Before: one reply every time. After: two in turn, and one opening is new.
+    for index in range(12):
+        _end(db_session, "f3", hours=index, source="ghost_path")
+        _end(db_session, ("f3", "Be2")[index % 2], hours=100 + index, version=2)
+    other = _ucis("e4", "d5", "exd5", "Nf6", "Bc4")
+    _save(db_session, other, hours=120, root=5, target=_fen(other), color="white")
+    _unscheduled(db_session, "Bg5", 0)
+    output = render_first_replies(_replies(db_session))
+
+    everything = _section(output, "no book reply", "all openings")
+    matched = _section(output, "no book reply", "drilled in both periods (1)")
+    assert everything["drills"] == ["12", "13"]
+    assert matched["drills"] == ["12", "12"]
+    assert matched["different replies per 10"] == ["1.0 (3 windows)", "2.0 (3 windows)"]
+    assert matched["same reply as last drill"] == ["11/11 (100%)", "0/11 (0%)"]
+    assert matched[f"chosen by: {MAIA}"] == ["0/12 (0%)", "12/12 (100%)"]
+    assert "most new drills of one opening drilled before too: 12" in output
+    # The opening with book replies has its own table, and only one period.
+    assert _section(output, "with book replies", "all openings")["drills"] == ["1", "0"]
+    assert "drilled in both periods (0): no drills" in output
+    assert str(USER) not in output and _fen(END) not in output

@@ -117,8 +117,10 @@ pipeline. Structural guidance uses the existing Ghost response mode, so the boar
 transposition back into structural topology can therefore produce the existing “The haunting
 resumes” presentation.
 
-A retried drill replaces that choice after the target: see
-[Clearing a line](#clearing-a-line).
+Two drills replace that choice after the target. A retried one follows its saved line: see
+[Clearing a line](#clearing-a-line). Where the book has no reply below the chosen opening,
+or the opening is outside the book, Maia3 chooses the first opponent reply: see
+[When the book has no reply](#when-the-book-has-no-reply).
 
 ## Choosing the reply to practise
 
@@ -153,6 +155,27 @@ stops at the target.
 
 **Retry this line** copies the source drill's anchor, focus, edge and route, or the reason
 it had no edge.
+
+### When the book has no reply
+
+An anchor past the end of the book or outside it (`no_book_replies`, `anchor_off_book`) has
+nothing to schedule. Left to the usual order, a due Ghost target or the only steering move
+would answer first in every drill. So Maia3 chooses the **first opponent reply** there, at
+the drill's own rating. This comes before steering and before Ghost, even when either has a
+move, and the drill may leave the lines that count toward the opening score. From the second
+reply on the usual order applies: a due Ghost target, then steering while the position is in
+the book, then Maia3. The other fallback reasons keep the usual order throughout.
+
+Plausibility comes before novelty. Maia3 draws up to five times, with its least likely moves
+left out, and the first draw that is not one of the last three different replies the player got
+in that position is played. If every draw is recent, the least recent of them is. A reply
+Maia3 did not draw is never put in. Earlier drills count by position, so another move order
+to the same opening does not hide a repeat. Redraws stop 1.5 seconds after the first draw
+began. If Maia3 cannot answer at all, the drill goes on in the usual order and does not wait
+for it twice.
+
+Clears, bests and the retry flag stay on the anchor, because such a reply is not a target. It
+has a history of its own only when it happens to be a book reply.
 
 ## Clearing a line
 
@@ -196,7 +219,8 @@ played, at the same strength, limit and route. The server copies that line to th
 session, so later pruning cannot change it. A retry that stops partway through its line
 passes the whole line on to the next retry. Replayed moves carry no Ghost target: an
 immediate repeat is not a spaced review. Leaving the saved line with another accepted move
-returns the opponent to normal selection, and routing before the target is unchanged. Retry
+returns the opponent to normal selection, including Maia3's first reply where the book has
+none, and routing before the target is unchanged. Retry
 leads after a miss before the clear, **Next variation** after one. Neither off-route stops nor
 servers that predate this feature offer Retry.
 
@@ -311,9 +335,10 @@ off-route failure starts no reconciliation and remains immediately repeatable.
 Settings, analysis, ordinary new-game actions, and other departures are not gated.
 
 The gate applies to **Next variation** and its natural-end equivalent. The button reads
-**Again** when another drill can only be the same one: past the end of the book, outside
-it, or on a server that does not schedule. Retry this line bypasses it,
-because it is about the moves just missed rather than the score.
+**Again** when no book reply is scheduled for the next drill: past the end of the book,
+outside it, or on a server that does not schedule. In the first two cases Maia3 may still
+choose a different first reply. Retry this line bypasses the gate, because it is about the
+moves just missed rather than the score.
 
 The accepted repeat gate uses the full reconciliation lifetime.
 The exact attempt, timeout, failure, accessibility, and telemetry mechanics live in
@@ -350,6 +375,8 @@ The `20261228_01` migration for scheduled replies only adds a table. The backend
 first: an older server ignores the request and drills the chosen opening, as before. An
 older browser never asks. Judge the effect with `backend/scripts/report_drill_variety.py`,
 which counts the replies really played in both periods. Never compare assigned targets.
+Its last section compares first replies before and after Maia3 began to choose them where
+the book has none, which needed no migration and no browser change.
 
 ## Authorities
 
@@ -361,6 +388,8 @@ which counts the replies really played in both periods. Never compare assigned t
 - Which replies can be picked, and how:
   [backend/app/drill_scheduler.py](../../backend/app/drill_scheduler.py) and
   [backend/app/drill_practice.py](../../backend/app/drill_practice.py).
+- Maia3's first reply where the book has none:
+  [backend/app/drill_first_reply.py](../../backend/app/drill_first_reply.py).
 - Clears, runs and the retried line:
   [backend/app/drill_progress.py](../../backend/app/drill_progress.py) and
   [src/services/drillClear.ts](../../src/services/drillClear.ts).

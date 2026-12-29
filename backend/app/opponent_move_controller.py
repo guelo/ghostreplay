@@ -22,7 +22,13 @@ class ControllerMove:
     method: str
 
 
-def choose_move(fen: str, target_elo: int, moves: list[str] | None = None) -> ControllerMove:
+def choose_move(
+    fen: str,
+    target_elo: int,
+    moves: list[str] | None = None,
+    top_p: float | None = None,
+    timeout_s: float | None = None,
+) -> ControllerMove:
     """
     Select an opponent move for the given position and target ELO
     from the local Maia3 engine.
@@ -31,13 +37,17 @@ def choose_move(fen: str, target_elo: int, moves: list[str] | None = None) -> Co
         fen: Current board position FEN.
         target_elo: Target ELO for move selection.
         moves: UCI move history from game start.
+        top_p: Leave out moves less plausible than this, below the configured limit.
+        timeout_s: Wait at most this long, below the configured limit.
 
     Raises:
         Maia3Error: If the Maia3 engine is unavailable.
         ValueError: If the position is malformed or over, or the engine
             returned a move that is illegal in it (an engine defect).
     """
-    result = maia3_get_move(fen=fen, moves=moves or [], target_elo=target_elo)
+    result = maia3_get_move(
+        fen=fen, moves=moves or [], target_elo=target_elo, top_p=top_p, timeout_s=timeout_s
+    )
 
     board = chess.Board(fen)
     uci_move = chess.Move.from_uci(result.uci)

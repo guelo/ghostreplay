@@ -47,6 +47,11 @@ every move:
 - **`MAIA3_TEMPERATURE`** sets one temperature (0 to 2) for every rating and
   wins over any curve. `MAIA3_TEMPERATURE=1` turns the curve off.
 
+`MAIA3_TOP_P` (above 0, at most 1; default 1, which is off) leaves out the least likely
+moves after the temperature is applied. Upstream also drops the move that crosses the limit,
+so it is stricter than Top-P usually is. It is a ceiling: a drill's first reply where the
+book has none is drawn at 0.95 (`app/drill_first_reply.py`) or at this value if it is lower.
+
 An unusable value stops the API at startup. The `maia3 engine ready` log line
 names the temperature in force and where it came from.
 

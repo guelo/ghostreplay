@@ -87,16 +87,20 @@ def test_choose_move_still_calls_maia_and_converts_the_result():
         engine.return_value = Maia3Move(uci="e7e5")
         move = choose_move(AFTER_E4_FEN, target_elo=1500, moves=["e2e4"])
 
-    engine.assert_called_once_with(fen=AFTER_E4_FEN, moves=["e2e4"], target_elo=1500)
+    engine.assert_called_once_with(
+        fen=AFTER_E4_FEN, moves=["e2e4"], target_elo=1500, top_p=None, timeout_s=None
+    )
     assert move == ControllerMove(uci="e7e5", san="e5", method="maia3_local")
 
 
-def test_choose_move_sends_an_empty_history_when_moves_is_none():
+def test_choose_move_passes_its_limits_on_and_an_empty_history_for_none():
     with patch("app.opponent_move_controller.maia3_get_move") as engine:
         engine.return_value = Maia3Move(uci="e7e5")
-        choose_move(AFTER_E4_FEN, target_elo=800, moves=None)
+        choose_move(AFTER_E4_FEN, target_elo=800, moves=None, top_p=0.9, timeout_s=1.5)
 
-    engine.assert_called_once_with(fen=AFTER_E4_FEN, moves=[], target_elo=800)
+    engine.assert_called_once_with(
+        fen=AFTER_E4_FEN, moves=[], target_elo=800, top_p=0.9, timeout_s=1.5
+    )
 
 
 def test_choose_move_propagates_an_unavailable_engine():

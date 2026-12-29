@@ -645,7 +645,8 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     isActiveDrill && drillState === "active"
       ? remainingGuide(drillGuides, moveHistory, STARTING_FEN)
       : null;
-  // Without a schedule, or past the end of the book, another drill is the same one again.
+  // Without a schedule, or past the end of the book, no reply is assigned when this is
+  // pressed. Past the book Maia3 may still choose a different first reply.
   const nextDrillLabel =
     drillAssignment &&
     drillAssignment.fallback_reason !== "no_book_replies" &&

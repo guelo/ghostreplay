@@ -123,6 +123,8 @@ class FakeHandle:
         self.plays: list[tuple[int, list[str], str]] = []  # request moves only
         self.temperatures: list[float] = []  # request moves only
         self.warmup_temperature: float | None = None
+        self.top_ps: list[float | None] = []  # request moves only
+        self.warmup_top_p: float | None = None
 
     async def ping(self) -> None:
         self.engine.events.append("ping")
@@ -130,7 +132,11 @@ class FakeHandle:
             await self.engine.on_ping(self)
 
     async def play(
-        self, board: chess.Board, elo: int, temperature: float
+        self,
+        board: chess.Board,
+        elo: int,
+        temperature: float,
+        top_p: float | None = None,
     ) -> chess.Move | None:
         if self.exited.done():
             raise chess.engine.EngineTerminatedError("engine process dead")
@@ -138,12 +144,14 @@ class FakeHandle:
         if not self.warmed:
             self.warmed = True
             self.warmup_temperature = temperature
+            self.warmup_top_p = top_p
             self.engine.events.append(("warmup", elo, stack))
             self.engine.warmup_started.set()
             behavior = self.engine.on_warmup
         else:
             self.plays.append((elo, stack, board.fen()))
             self.temperatures.append(temperature)
+            self.top_ps.append(top_p)
             self.engine.events.append(("move", elo))
             self.engine.move_started.set()
             behavior = self.engine.on_move
@@ -1550,12 +1558,75 @@ def test_a_flat_temperature_reaches_the_warm_up_and_every_request(make_service):
     assert handle.warmup_temperature == 0.0
 
 
-def test_the_probes_latency_wrapper_passes_the_temperature_through(
+def test_a_request_can_only_lower_the_configured_top_p(make_service):
+    engine = FakeEngine()
+    svc = make_service(engine, top_p=0.95)
+    handle = ready(svc)
+
+    for top_p in (None, 0.9, 1.0, None):
+        svc.play(after_e4(), 1500, top_p=top_p)
+
+    assert handle.warmup_top_p == 0.95
+    assert handle.top_ps == [0.95, 0.9, 0.95, 0.95]
+
+
+def test_a_request_can_only_shorten_its_time_limit(make_service, caplog):
+    engine = FakeEngine()
+    svc = make_service(engine, move_timeout_s=0.3)
+    handle = ready(svc)
+    gate = Gate()
+    engine.on_move = block_on(gate)
+
+    for asked, limit_ms in ((0.05, 50), (30.0, 300)):
+        caplog.clear()
+        started = time.monotonic()
+        with caplog.at_level(logging.INFO, logger="app.maia3_client"):
+            with pytest.raises(Maia3Error, match="abandoned"):
+                svc.play(after_e4(), 1500, timeout_s=asked)
+        assert limit_ms / 1000 <= time.monotonic() - started < 2.0
+        assert f"abandoned after {limit_ms} ms" in caplog.text
+        # The abandoned move still finishes, and frees the engine for the next one.
+        gate.open()
+        assert wait_until(lambda: not svc.play_lock.locked())
+        gate = Gate()
+        engine.on_move = block_on(gate)
+
+    engine.on_move = None
+    assert svc.play(after_e4(), 1500)
+    assert svc.handle is handle and handle.kills == 0
+
+
+def test_a_request_with_too_little_time_left_never_reaches_the_engine(make_service):
+    engine = FakeEngine()
+    svc = make_service(engine, min_play_budget_s=0.5)
+    handle = ready(svc)
+
+    with pytest.raises(Maia3Error, match="busy"):
+        svc.play(after_e4(), 1500, timeout_s=0.4)
+
+    assert handle.plays == []
+    assert not svc.play_lock.locked()
+
+
+def test_get_move_passes_both_limits_on(make_service, monkeypatch):
+    engine = FakeEngine()
+    svc = make_service(engine, min_play_budget_s=0.5)
+    monkeypatch.setenv("MAIA3_ENABLED", "1")
+    monkeypatch.setattr(mc, "_get_service", lambda: svc)
+
+    get_move(AFTER_E4_FEN, ["e2e4"], 1500, top_p=0.9, timeout_s=1.0)
+    with pytest.raises(Maia3Error, match="busy"):
+        get_move(AFTER_E4_FEN, ["e2e4"], 1500, timeout_s=0.4)
+
+    assert engine.handles[0].top_ps == [0.9]
+
+
+def test_the_probes_latency_wrapper_passes_the_sampling_through(
     weights_dir, tmp_path, monkeypatch
 ):
     """``probe_maia3.py --latency`` wraps every handle the service opens.
 
-    A wrapper whose ``play`` lacks the temperature stops the warm-up, and the
+    A wrapper whose ``play`` lacks an argument stops the warm-up, and the
     engine never starts. This fails when the service and the probe's wrapper
     are not changed in the same commit.
     """
@@ -1565,7 +1636,7 @@ def test_the_probes_latency_wrapper_passes_the_temperature_through(
     monkeypatch.setattr(probe, "open_uci", engine.opener)
     timing = probe.SpawnTiming()
     svc = Maia3EngineService(
-        fast_settings(weights_dir, temperature=0.4),
+        fast_settings(weights_dir, temperature=0.4, top_p=0.95),
         opener=timing.opener,
         proc_root=tmp_path / "no-proc",
     )
@@ -1577,6 +1648,8 @@ def test_the_probes_latency_wrapper_passes_the_temperature_through(
 
     assert engine.handles[0].warmup_temperature == 0.4
     assert engine.handles[0].temperatures == [0.4]
+    assert engine.handles[0].warmup_top_p == 0.95
+    assert engine.handles[0].top_ps == [0.95]
     assert {"spawn", "uciok", "readyok", "warmup"} <= set(timing.marks)
 
 

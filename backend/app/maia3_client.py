@@ -26,6 +26,8 @@ Shape of the service (``Maia3EngineService``):
   the engine back without waiting for a request.
 * Every move sets its own sampling temperature, the UCI ``Temperature`` option,
   read from the settings' curve at the move's Elo (``temperature_for``).
+* Every move sets its own ``TopP`` too. A caller may lower it, and shorten the
+  move's time limit, for one move. It can never raise either.
 
 ``MAIA3_ENABLED`` defaults to 0. Disabled, ``get_move`` raises at once and
 nothing spawns, so the endpoint answers 503 and the browser plays its local
@@ -458,8 +460,14 @@ class EngineHandle(Protocol):
     async def ping(self) -> None: ...
 
     async def play(
-        self, board: chess.Board, elo: int, temperature: float
-    ) -> chess.Move | None: ...
+        self,
+        board: chess.Board,
+        elo: int,
+        temperature: float,
+        top_p: float | None = None,
+    ) -> chess.Move | None:
+        """``top_p=None`` plays at the value the child was started with."""
+        ...
 
     async def quit(self) -> None: ...
 
@@ -487,17 +495,26 @@ class _UciHandle:
         await self._protocol.ping()
 
     async def play(
-        self, board: chess.Board, elo: int, temperature: float
+        self,
+        board: chess.Board,
+        elo: int,
+        temperature: float,
+        top_p: float | None = None,
     ) -> chess.Move | None:
         # The keys must be spelled exactly as upstream advertises them. After
         # these options python-chess re-applies every advertised default whose
         # name is not among them, and that comparison is case-sensitive:
         # "temperature" would be followed by the default in the same pass. A
         # line is sent only when the value differs from the previous move's.
+        # Without a TopP that same pass restores the child's own --top-p, which
+        # upstream advertises as the default.
+        options: dict[str, str | int] = {
+            "Elo": elo, "Temperature": repr(float(temperature)),
+        }
+        if top_p is not None:
+            options["TopP"] = repr(float(top_p))
         result = await self._protocol.play(
-            board,
-            chess.engine.Limit(nodes=1),
-            options={"Elo": elo, "Temperature": repr(float(temperature))},
+            board, chess.engine.Limit(nodes=1), options=options
         )
         return result.move
 
@@ -742,7 +759,10 @@ class Maia3EngineService:
             warmup = chess.Board()
             warmup.push_uci("e2e4")
             move = await handle.play(
-                warmup, WARMUP_ELO, settings.temperature_for(WARMUP_ELO)
+                warmup,
+                WARMUP_ELO,
+                settings.temperature_for(WARMUP_ELO),
+                settings.top_p,
             )
             if not move:
                 raise Maia3Error("warm-up returned no move")
@@ -835,15 +855,29 @@ class Maia3EngineService:
 
     # -- moves --------------------------------------------------------------
 
-    def play(self, board: chess.Board, elo: int) -> chess.Move:
+    def play(
+        self,
+        board: chess.Board,
+        elo: int,
+        *,
+        top_p: float | None = None,
+        timeout_s: float | None = None,
+    ) -> chess.Move:
         """One engine move within ``MAIA3_MOVE_TIMEOUT_S``. Request threads.
+
+        ``top_p`` and ``timeout_s`` tighten the configured limits for this move;
+        a value above the configured one has no effect.
 
         Raises:
             Maia3Error: whenever the engine cannot answer in time.
         """
         settings = self.settings
-        deadline = time.monotonic() + settings.move_timeout_s
+        limit_s = settings.move_timeout_s
+        if timeout_s is not None:
+            limit_s = min(limit_s, timeout_s)
+        deadline = time.monotonic() + limit_s
         temperature = settings.temperature_for(elo)
+        top_p = settings.top_p if top_p is None else min(settings.top_p, top_p)
         with self._cond:
             if self.closed:
                 raise Maia3Error("engine shut down")
@@ -878,7 +912,7 @@ class Maia3EngineService:
                 loop = self.loop
             if deadline - time.monotonic() < settings.min_play_budget_s:
                 raise Maia3Error("engine busy")
-            coro = self._play_on_loop(handle, board, elo, temperature, req)
+            coro = self._play_on_loop(handle, board, elo, temperature, top_p, req)
             try:
                 fut = asyncio.run_coroutine_threadsafe(coro, loop)
             except RuntimeError as exc:
@@ -903,7 +937,7 @@ class Maia3EngineService:
                     req.abandoned = True
                     logger.info(
                         "maia3 move abandoned after %.0f ms elo=%d plies=%d",
-                        settings.move_timeout_s * 1000,
+                        limit_s * 1000,
                         elo,
                         board.ply(),
                     )
@@ -926,6 +960,7 @@ class Maia3EngineService:
         board: chess.Board,
         elo: int,
         temperature: float,
+        top_p: float,
         req: _MoveRequest,
     ) -> chess.Move | None:
         """Loop only. Never cancelled: shutdown ends a move by killing the engine.
@@ -937,7 +972,8 @@ class Maia3EngineService:
         started = time.monotonic()
         try:
             move = await asyncio.wait_for(
-                handle.play(board, elo, temperature), self.settings.infer_timeout_s
+                handle.play(board, elo, temperature, top_p),
+                self.settings.infer_timeout_s,
             )
         except BaseException as exc:
             # Respawns on the retry timer after the backoff, not immediately.
@@ -1150,8 +1186,16 @@ def shutdown_engine() -> None:
         service.shutdown()
 
 
-def get_move(fen: str, moves: list[str], target_elo: int) -> Maia3Move:
+def get_move(
+    fen: str,
+    moves: list[str],
+    target_elo: int,
+    top_p: float | None = None,
+    timeout_s: float | None = None,
+) -> Maia3Move:
     """Ask the local Maia3 engine for a move in ``fen``.
+
+    ``top_p`` and ``timeout_s`` can only tighten the configured limits.
 
     Raises:
         Maia3Error: the engine is disabled, missing its weights, or cannot
@@ -1164,5 +1208,7 @@ def get_move(fen: str, moves: list[str], target_elo: int) -> Maia3Move:
     if _boot_weights_error is not None:
         raise Maia3Error("Maia3 weights missing")
     board, _history_used = position_for(fen, moves)
-    move = _get_service().play(board, clamp_elo(target_elo))
+    move = _get_service().play(
+        board, clamp_elo(target_elo), top_p=top_p, timeout_s=timeout_s
+    )
     return Maia3Move(move.uci())

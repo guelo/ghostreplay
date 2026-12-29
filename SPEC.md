@@ -231,7 +231,9 @@ moves locally and asks FastAPI for every opponent decision. FastAPI first looks
 for a reachable, due target in that player's Ghost Move Library; when none is
 available, it asks Maia3 for an engine move. The same check on every player
 move means Ghost steering can resume when a transposition returns to a known
-position.
+position. Drills steer more closely; where the opening book has no reply to practise,
+[Maia3 chooses the first one](docs/features/drill-mode.md#when-the-book-has-no-reply)
+and avoids recent replies.
 
 Opponent decisions preserve their served move, target, and SRS snapshot on retry.
 Legacy snapshots are projected to the current response schema, omitting only the

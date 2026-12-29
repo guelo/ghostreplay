@@ -16,8 +16,8 @@ fails here most of the time.
 
 The second test runs the service against a stub engine that speaks UCI and logs
 what it receives: spawn, a move, a SIGKILL, the respawn, another move and
-shutdown. The third reads from that log which ``Temperature`` was in force at
-each ``go``.
+shutdown. The others read from that log which ``Temperature`` and ``TopP`` were
+in force at each ``go``.
 
 Warnings are recorded explicitly, so neither test depends on the gate's
 ``-W error``.
@@ -55,7 +55,8 @@ CHILD = [sys.executable, "-c", "import time; time.sleep(60)"]
 
 # A UCI engine in a dozen lines: it answers the handshake, declares the options
 # the service sets as upstream declares them, plays the first legal move in UCI
-# order, and logs "<pid> <line>" for every line it receives.
+# order, and logs "<pid> <line>" for every line it receives. Like upstream, it
+# advertises the --top-p it was started with as the default.
 STUB_ENGINE = """\
 import os
 import sys
@@ -80,7 +81,7 @@ for raw in sys.stdin:
             "id name StubMaia3",
             "option name Elo type spin default 1500 min 600 max 2600",
             "option name Temperature type string default 1.0",
-            "option name TopP type string default 1.0",
+            f"option name TopP type string default {float(sys.argv[2])}",
             "uciok",
         )
     elif line == "isready":
@@ -195,6 +196,20 @@ def _lines_by_pid(log: Path) -> dict[int, list[str]]:
     return received
 
 
+def _in_force_at_each_go(log: Path, option: str, default: float) -> tuple[list[float], int]:
+    """The option's value at every ``go`` of the only child, and how often it was sent."""
+    (lines,) = _lines_by_pid(log).values()
+    prefix = f"setoption name {option} value "
+    in_force = default  # what the child advertises
+    at_each_go = []
+    for line in lines:
+        if line.startswith(prefix):
+            in_force = float(line.removeprefix(prefix))
+        elif line.startswith("go"):
+            at_each_go.append(in_force)
+    return at_each_go, sum(line.startswith(prefix) for line in lines)
+
+
 def _first_legal(board: chess.Board) -> chess.Move:
     return min(board.legal_moves, key=lambda move: move.uci())
 
@@ -233,7 +248,8 @@ def _stub_opener(tmp_path: Path):
     log.touch()
 
     async def opener(argv: list[str], env: dict[str, str]):
-        return await open_uci([sys.executable, str(script), str(log)], env)
+        top_p = argv[argv.index("--top-p") + 1]
+        return await open_uci([sys.executable, str(script), str(log), top_p], env)
 
     return opener, log
 
@@ -309,16 +325,32 @@ def test_each_go_reaches_the_child_at_its_elos_temperature(tmp_path, stub_settin
     finally:
         svc.shutdown()
 
-    (lines,) = _lines_by_pid(log).values()
-    prefix = "setoption name Temperature value "
-    in_force = 1.0  # the default the child advertises
-    at_each_go = []
-    for line in lines:
-        if line.startswith(prefix):
-            in_force = float(line.removeprefix(prefix))
-        elif line.startswith("go"):
-            at_each_go.append(in_force)
+    at_each_go, sent = _in_force_at_each_go(log, "Temperature", default=1.0)
     assert at_each_go == [0.5875, 0.25, 1.0, 0.25, 0.25]
     # One line per change: none when the value repeats, and none putting the
     # advertised default back after ours.
-    assert sum(line.startswith(prefix) for line in lines) == 4
+    assert sent == 4
+
+
+def test_a_moves_top_p_applies_to_that_move_only(tmp_path, stub_settings):
+    opener, log = _stub_opener(tmp_path)
+    settings = dataclasses.replace(stub_settings, top_p=0.95)
+    svc = Maia3EngineService(settings, opener=opener, proc_root=tmp_path / "no-proc")
+    board = chess.Board()
+    board.push_uci("e2e4")
+
+    try:
+        assert svc.wait_ready(10.0)  # the warm-up move, at the configured value
+        for top_p in (0.9, None, 0.9, 1.0):
+            svc.play(board.copy(), 1500, top_p=top_p)
+        # The probe scripts call the handle without a Top-P, here right after a
+        # move that lowered it.
+        svc.play(board.copy(), 1500, top_p=0.9)
+        asyncio.run_coroutine_threadsafe(
+            svc.handle.play(board.copy(), 1500, 1.0), svc.loop
+        ).result(timeout=5)
+    finally:
+        svc.shutdown()
+
+    at_each_go, _sent = _in_force_at_each_go(log, "TopP", default=0.95)
+    assert at_each_go == [0.95, 0.9, 0.95, 0.9, 0.95, 0.9, 0.95]
