@@ -1,0 +1,97 @@
+name: dependency-canary
+
+# Early warning for the next bump of requirements.production.constraints.txt.
+# Everything else (Railway, backend-tests, dev venvs) installs with those pins, so
+# only this run sees newer upstream releases. It blocks nothing: a red run lists
+# what to fix before the pins can move, and a green one means they can. Rerun a red
+# run before blaming a package: some tests check live timings, and with warnings as
+# errors one failure can make an unrelated test fail too. The run summary has the
+# versions it tested; backend/README.md ("Bumping the pins") has the procedure.
+#
+# A scheduled workflow runs from the default branch only, and GitHub mails its
+# failures to whoever last edited the cron line.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 9 * * 1' # Mondays, 09:23 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  newest-releases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        # Production's PostgreSQL. Keep it on the tag and digest that
+        # backend-tests.yml uses, so that a red run is about the Python packages.
+        image: postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ghostreplay_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ghostreplay_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      # The same three URLs as backend-tests.yml, which explains them.
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ghostreplay_test
+      GHOSTREPLAY_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/ghostreplay_test
+      GHOSTREPLAY_TEST_PG_MAINT_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      # Full history: test_opening_score_qualification_release.py reads old commits.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # No -c requirements.production.constraints.txt: that is the point of this job.
+      # The runtime closure is installed and frozen on its own first, then held while
+      # the test tools go in, so the summary lists exactly what the tests ran against.
+      - name: Install the newest releases requirements.txt allows
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip freeze > "$RUNNER_TEMP/runtime.txt"
+          pip install -r requirements-dev.txt -c "$RUNNER_TEMP/runtime.txt"
+          pip check
+      - name: Summarize the versions under test
+        run: |
+          export LC_ALL=C
+          grep -v '^#' requirements.production.constraints.txt | sort -f > "$RUNNER_TEMP/pins.txt"
+          sort -f "$RUNNER_TEMP/runtime.txt" > "$RUNNER_TEMP/newest.txt"
+          {
+            echo '### Production pins (-) and the newest releases tested here (+)'
+            echo '```diff'
+            { diff "$RUNNER_TEMP/pins.txt" "$RUNNER_TEMP/newest.txt" || true; } | sed -n 's/^< /-/p; s/^> /+/p'
+            echo '```'
+            echo '<details><summary>Full list, for requirements.production.constraints.txt</summary>'
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/newest.txt"
+            echo '```'
+            echo '</details>'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Alembic upgrade head
+        run: python -W error -m alembic upgrade head
+      # Warnings are errors, as in the pre-push gate: a deprecation is the notice that
+      # comes before the breakage. test_dependency_pins.py is left out because it fails
+      # by design whenever the installed versions are not the pins. Required mode turns a
+      # skipped pg_gate test into a failure; the PostgreSQL tests without that marker
+      # only need the URL. test_capture_launcher_isolation.py skips here because it needs
+      # backend/.venv; the pre-push gate runs it.
+      - name: Run the backend suite
+        env:
+          GHOSTREPLAY_REQUIRE_PG_TESTS: '1'
+        run: >-
+          python -W error -m pytest -c pytest.ini -rs
+          -m "not release_seal" --ignore=test_dependency_pins.py

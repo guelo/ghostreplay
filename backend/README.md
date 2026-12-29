@@ -84,12 +84,39 @@ passes the same `-c`). Always install with those constraints so tests run the
 libraries production runs. When the constraints file changes, rerun the install
 above in every existing venv: `test_dependency_pins.py` fails the suite (and so
 the pre-push gate and CI) when the venv's runtime versions differ from the pins,
-or when a runtime dependency has no pin. To bump a dependency, change its pin,
-reinstall, and run the full suite under `-W error` before deploying. A venv
+or when a runtime dependency has no pin. A venv
 with `requirements-maia3.txt` installed is also held to
 `requirements-maia3.constraints.txt` and to the torch pin. After changing either,
 run the Maia3 engine release test (`test_maia3_engine_release.py`; its docstring
 gives the command).
+
+### Bumping the pins
+
+The `dependency-canary` workflow installs the newest releases `requirements.txt`
+allows, without the constraints, and runs the suite under `-W error` every Monday.
+It blocks nothing. Its run summary lists the versions it tested against the pins.
+While it is red, its failures are what to fix before a bump, but rerun it first: some
+tests check live timings, and one failure can make an unrelated test fail too. Once it
+is green:
+
+1. Replace all the pins in `requirements.production.constraints.txt` with the full list
+   from the run summary, and update the file's header, which says when and where its
+   versions were observed. The list comes from Linux, so it is the closure production
+   installs. Replacing all of it also removes the pins of packages that are gone, which
+   fail `test_dependency_pins.py` in CI but not on macOS.
+2. Rerun the install in every venv, and run the full suite under `-W error`.
+3. Push, then check in the Railway build logs of **both** services that the new versions
+   were installed: `ghostreplay` (the API) and `decision-cleanup`. The second builds from
+   the same folder with an install command of its own, and it permanently deletes data
+   (`scripts/RETAIN_OPPONENT_DECISIONS.md`, section 6).
+
+To bump a single package, for a security fix for example, change its pin and follow steps
+2 and 3; there is no need to wait for the canary. If the new release brings in a package
+that has no pin, `test_dependency_pins.py` names it.
+
+`gh workflow run dependency-canary.yml` starts a run at any time. The canary does not
+cover what `requirements.txt` itself holds back (`chess`, `posthog<4`) or the Maia3
+engine's requirements.
 
 ## Testing
 
