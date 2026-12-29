@@ -24,11 +24,14 @@ interface GameReviewStatsProps {
   accuracy: number | null;
   /** True while analysis is still processing and accuracy is not yet available. */
   accuracyPending?: boolean;
+  /** The opponent of an imported game. Absent for a game played here. */
+  opponentName?: string | null;
   onStatHover: (sel: StatSelection) => void;
   onStatClick: (sel: StatSelection) => void;
 }
 
-function GameReviewStats({ sideStats, activeStat, pinnedStat, totalMoves, accuracy, accuracyPending = false, onStatHover, onStatClick }: GameReviewStatsProps) {
+function GameReviewStats({ sideStats, activeStat, pinnedStat, totalMoves, accuracy, accuracyPending = false, opponentName, onStatHover, onStatClick }: GameReviewStatsProps) {
+  const opponentLabel = opponentName ?? 'Ghost';
   const [infoOpen, setInfoOpen] = useState(false);
   const infoRef = useRef<HTMLDivElement>(null);
 
@@ -53,21 +56,23 @@ function GameReviewStats({ sideStats, activeStat, pinnedStat, totalMoves, accura
   return (
     <div className="history-stats-pane">
       <div className="history-stats-pane__grid">
-        {/* Header row — You/Ghost headers highlight all of that side's dots */}
+        {/* Header row — You/opponent headers highlight all of that side's dots */}
         <div className="history-stats-pane__header" />
         {(['player', 'opponent'] as const).map((side) => {
           const headerSel = { side, cls: 'all' as const };
           const isActive = activeStat?.side === side && activeStat?.cls === 'all';
           const isPressed = pinnedStat?.side === side && pinnedStat?.cls === 'all';
-          const text = side === 'player' ? 'You' : 'Ghost';
+          const text = side === 'player' ? 'You' : opponentLabel;
           const ariaLabel =
             side === 'player'
               ? 'All of your blunders, mistakes, and inaccuracies'
-              : "All of Ghost's blunders, mistakes, and inaccuracies";
+              : `All of ${opponentLabel}'s blunders, mistakes, and inaccuracies`;
+          const isName = side === 'opponent' && !!opponentName;
           return (
             <button
               key={`header-${side}`}
               type="button"
+              title={isName ? opponentName : undefined}
               aria-label={ariaLabel}
               aria-pressed={isPressed}
               className={`history-stats-pane__header history-stats-pane__header--interactive${isActive ? ' history-stats-pane__header--active' : ''}`}
@@ -75,7 +80,7 @@ function GameReviewStats({ sideStats, activeStat, pinnedStat, totalMoves, accura
               onMouseLeave={() => onStatHover(null)}
               onClick={() => onStatClick(headerSel)}
             >
-              {text}
+              {isName ? <span className="history-stats-pane__name">{text}</span> : text}
             </button>
           );
         })}
@@ -120,7 +125,7 @@ function GameReviewStats({ sideStats, activeStat, pinnedStat, totalMoves, accura
               const sel = { side, cls };
               const isActive = activeStat?.side === side && activeStat?.cls === cls;
               const isPressed = pinnedStat?.side === side && pinnedStat?.cls === cls;
-              const sideLabel = side === 'player' ? 'Your' : 'Ghost';
+              const sideLabel = side === 'player' ? 'Your' : opponentLabel;
               return (
                 <button
                   key={`${cls}-${side}`}

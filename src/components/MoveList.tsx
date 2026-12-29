@@ -31,6 +31,8 @@ export type MoveListProps = {
   freshlyResolvedIndices?: ReadonlySet<number>;
   onFreshAnimationDone?: (index: number) => void;
   playerColor?: "white" | "black";
+  /** Heads the opponent's column for an imported game; otherwise it says "Engine". */
+  opponentName?: string | null;
   /** Called when user clicks the srs-fail animated icon to reveal arrows */
   onRevealSrsFail?: (detail: SrsFailDetail, moveIndex: number) => void;
   /** Move index of the currently revealed srs-fail (icon stops animating) */
@@ -144,6 +146,7 @@ const MoveList = ({
   freshlyResolvedIndices,
   onFreshAnimationDone,
   playerColor = "white",
+  opponentName,
   onRevealSrsFail,
   revealedSrsFailIndex = null,
   onResign,
@@ -446,6 +449,13 @@ const MoveList = ({
        (moves[effectiveIndex]?.eval != null || moves[effectiveIndex]?.evalMate != null)
         ? formatWhiteEval(moves[effectiveIndex].eval, moves[effectiveIndex].evalMate)
         : "");
+  const opponentHeader = opponentName ? (
+    <span className="move-list-header__name" title={opponentName}>
+      {opponentName}
+    </span>
+  ) : (
+    "Engine"
+  );
 
   return (
     <div className="move-list-container">
@@ -458,10 +468,10 @@ const MoveList = ({
               {headerEval}
             </span>
             <span className={`move-list-header${playerColor === "white" ? " move-list-header--you" : ""}`}>
-              {playerColor === "white" ? "You" : "Engine"}
+              {playerColor === "white" ? "You" : opponentHeader}
             </span>
             <span className={`move-list-header${playerColor === "black" ? " move-list-header--you" : ""}`}>
-              {playerColor === "black" ? "You" : "Engine"}
+              {playerColor === "black" ? "You" : opponentHeader}
             </span>
             {displayRows.map(item => {
               if (item.type === "variation-line") {

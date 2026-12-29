@@ -29,6 +29,28 @@ describe('AnalysisGraph — y-axis', () => {
     expect(cpToWinningChances(3000)).toBeCloseTo(cpToWinningChances(1000), 8)
   })
 
+  it.each(['white', 'black'] as const)(
+    "names an imported game's opponent on their side when the player is %s",
+    (playerColor) => {
+      const { container } = render(
+        <AnalysisGraph
+          evals={[0, 50]}
+          currentIndex={1}
+          onSelectMove={onSelectMove}
+          playerColor={playerColor}
+          opponentName="some_opponent"
+        />,
+      )
+      const labels = [...container.querySelectorAll('.analysis-graph__y-label')].map(
+        (label) => label.textContent,
+      )
+      // White is on top.
+      expect(labels).toEqual(
+        playerColor === 'white' ? ['You', 'some_opponent'] : ['some_opponent', 'You'],
+      )
+    },
+  )
+
   it('renders a mate code (M3) when evalMate is set', () => {
     const { container } = render(
       <AnalysisGraph

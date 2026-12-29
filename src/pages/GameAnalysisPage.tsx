@@ -281,6 +281,7 @@ function GameAnalysisPage() {
                   ref={boardRef}
                   moves={projectedMoves}
                   boardOrientation={playerColor}
+                  opponentName={analysis.opponent_name}
                   sessionId={id ?? undefined}
                   initialMoveIndex={projectedMoves.length > 0 ? 0 : undefined}
                   positionAnalysis={analysis.position_analysis}
@@ -297,6 +298,7 @@ function GameAnalysisPage() {
                         totalMoves={analysis.moves.length}
                         accuracy={analysis.summary.accuracy}
                         accuracyPending={processing}
+                        opponentName={analysis.opponent_name}
                         onStatHover={handleStatHover}
                         onStatClick={handleStatClick}
                       />

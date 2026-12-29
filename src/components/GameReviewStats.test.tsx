@@ -192,6 +192,26 @@ describe('GameReviewStats side headers', () => {
     expect(ghost).toHaveTextContent('Ghost');
   });
 
+  it('names the opponent of an imported game', () => {
+    render(
+      <GameReviewStats
+        sideStats={sides}
+        activeStat={null}
+        pinnedStat={null}
+        totalMoves={10}
+        accuracy={80}
+        opponentName="some_opponent"
+        onStatHover={vi.fn()}
+        onStatClick={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole('button', { name: /all of some_opponent's blunders/i }),
+    ).toHaveTextContent('some_opponent');
+    expect(screen.getByRole('button', { name: /^some_opponent Blunders:/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /ghost/i })).toBeNull();
+  });
+
   it('reports an all-class selection on hover and clears it on leave', async () => {
     const user = userEvent.setup();
     const { onStatHover } = renderHeaders();

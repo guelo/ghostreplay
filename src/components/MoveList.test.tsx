@@ -187,6 +187,25 @@ describe('MoveList position actions', () => {
   })
 })
 
+describe('MoveList opponent header', () => {
+  it.each(['white', 'black'] as const)(
+    'names the opponent of an imported game when the player is %s',
+    (playerColor) => {
+      const { getByText, queryByText } = render(
+        <MoveList
+          moves={[{ san: 'e4' }]}
+          currentIndex={0}
+          onNavigate={noop}
+          playerColor={playerColor}
+          opponentName="some_opponent"
+        />,
+      )
+      expect(getByText('some_opponent')).toBeInTheDocument()
+      expect(queryByText('Engine')).toBeNull()
+    },
+  )
+})
+
 describe('MoveList move evals', () => {
   it('shows the resulting eval for each move', () => {
     const evals = renderAndGetEvals([

@@ -75,6 +75,7 @@ vi.mock('../components/AnalysisBoard', () => ({
         footer,
         mobileToolbar,
         sessionId,
+        opponentName,
         moves,
         onDisplayedMainlineIndexChange,
       }: {
@@ -83,6 +84,7 @@ vi.mock('../components/AnalysisBoard', () => ({
         footer?: React.ReactNode;
         mobileToolbar?: React.ReactNode;
         sessionId?: string;
+        opponentName?: string | null;
         moves: AnalysisMove[];
         onDisplayedMainlineIndexChange?: (index: number | null) => void;
       },
@@ -98,6 +100,7 @@ vi.mock('../components/AnalysisBoard', () => ({
           data-orientation={boardOrientation}
           data-initial-move={initialMoveIndex}
           data-session-id={sessionId}
+          data-opponent-name={opponentName ?? undefined}
         >
           {moves?.map((move, index) => (
             <span
@@ -1051,6 +1054,25 @@ describe('HistoryPage', () => {
       expect(
         await screen.findByRole('link', { name: 'View this game on Lichess' }),
       ).toHaveAttribute('href', IMPORTED_GAME.external_url);
+    });
+
+    it('names the opponent of an imported game on the board and in the stats', async () => {
+      mockFetchHistory.mockResolvedValue(
+        historyPage([IMPORTED_GAME], { has_imported_games: true }),
+      );
+      mockFetchAnalysis.mockResolvedValue({
+        ...ANALYSIS_RESPONSE,
+        session_id: IMPORTED_GAME.session_id,
+        opponent_name: 'some_opponent',
+      });
+      renderPage();
+      expect(await screen.findByTestId('analysis-board')).toHaveAttribute(
+        'data-opponent-name',
+        'some_opponent',
+      );
+      expect(
+        screen.getByRole('button', { name: /all of some_opponent's/i }),
+      ).toBeInTheDocument();
     });
   });
 

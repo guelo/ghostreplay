@@ -35,6 +35,7 @@ const payload = (
     player_color: "white",
     source: "ghostreplay",
     external_url: null,
+    opponent_name: null,
   }) as SessionAnalysis;
 
 beforeEach(() => {

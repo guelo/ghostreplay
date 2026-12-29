@@ -49,11 +49,12 @@ const ENGINE_EVALUATION_DEBOUNCE_MS = 120;
 // Narrow viewports sit both material displays on one row, so each needs a label
 // to say whose captures they are; wider layouts hide these (CSS).
 const PLAYER_MATERIAL_LABEL = "You:";
-const OPPONENT_MATERIAL_LABEL = "Ghost:";
 
 type AnalysisBoardProps = {
   moves: AnalysisMove[];
   boardOrientation: "white" | "black";
+  /** The opponent of an imported game. Absent for a game played here. */
+  opponentName?: string | null;
   startingFen?: string;
   initialMoveIndex?: number;
   footer?: React.ReactNode;
@@ -219,6 +220,7 @@ export interface AnalysisBoardRef {
 const AnalysisBoard = forwardRef<AnalysisBoardRef, AnalysisBoardProps>(({
   moves,
   boardOrientation,
+  opponentName,
   startingFen = STARTING_FEN,
   initialMoveIndex,
   footer,
@@ -1699,7 +1701,7 @@ const AnalysisBoard = forwardRef<AnalysisBoardRef, AnalysisBoardProps>(({
             <MaterialDisplay
               fen={displayedFen}
               perspective={opponentColor}
-              label={OPPONENT_MATERIAL_LABEL}
+              label={`${opponentName ?? "Ghost"}:`}
             />
           </div>
           {(() => {
@@ -1710,6 +1712,7 @@ const AnalysisBoard = forwardRef<AnalysisBoardRef, AnalysisBoardProps>(({
                 currentIndex={currentIndex}
                 onNavigate={handleNavigate}
                 playerColor={boardOrientation}
+                opponentName={opponentName}
                 variationTree={tree}
                 selectedVarNodeId={selectedVarNodeId}
                 onVarSelect={handleVarSelect}
@@ -1807,6 +1810,7 @@ const AnalysisBoard = forwardRef<AnalysisBoardRef, AnalysisBoardProps>(({
             }
             onSelectMove={handleGraphSelect}
             playerColor={boardOrientation}
+            opponentName={opponentName}
             highlightedMoves={highlightedMoves}
             evalCp={
               isInVariation

@@ -388,6 +388,7 @@ function HistoryContent({
                 key={selectedGame.session_id}
                 moves={projectedMoves}
                 boardOrientation={playerColor}
+                opponentName={analysis.opponent_name}
                 sessionId={selectedGame.session_id}
                 initialMoveIndex={analysis.moves.length > 0 ? 0 : undefined}
                 positionAnalysis={analysis.position_analysis}
@@ -404,6 +405,7 @@ function HistoryContent({
                       totalMoves={analysis.moves.length}
                       accuracy={analysis.summary.accuracy}
                       accuracyPending={analysisProcessing}
+                      opponentName={analysis.opponent_name}
                       onStatHover={handleStatHover}
                       onStatClick={handleStatClick}
                     />

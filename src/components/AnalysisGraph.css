@@ -171,6 +171,20 @@
     min-height: 0;
     overflow: hidden;
 }
+/* An imported opponent's name: as written, on up to two lines of the narrow axis */
+.analysis-graph__y-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    flex-shrink: 0;
+    max-width: 100%;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    line-height: 1.15;
+    text-align: center;
+    text-transform: none;
+    letter-spacing: normal;
+}
 .analysis-graph__y-eval {
     position: absolute;
     left: 0.3rem;

@@ -515,6 +515,7 @@ function BlundersPage() {
                           key={selected.id}
                           moves={analysis.moves}
                           boardOrientation={boardOrientation}
+                          opponentName={analysis.opponent_name}
                           sessionId={selectedAnalysisSessionId ?? undefined}
                           initialMoveIndex={blunderMoveIndex}
                           positionAnalysis={analysis.position_analysis}

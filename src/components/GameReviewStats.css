@@ -42,6 +42,20 @@
     outline: 2px solid var(--text-primary);
     outline-offset: 1px;
 }
+/* An imported opponent's name: as written, on up to two lines, and cut rather than
+   widening the pane. A span, because WebKit ignores line-clamp on a <button>. */
+.history-stats-pane__name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    max-width: 8rem;
+    margin-inline: auto;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    line-height: 1.15;
+    text-transform: none;
+    letter-spacing: normal;
+}
 .history-stats-pane__header--active {
     background: color-mix(in srgb, var(--text-primary) 12%, transparent);
 }

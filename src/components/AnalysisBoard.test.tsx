@@ -344,6 +344,18 @@ describe('AnalysisBoard — MaterialDisplays', () => {
     ])
   })
 
+  it('names the opponent of an imported game in every label', () => {
+    render(
+      <AnalysisBoard moves={moves} boardOrientation="black" opponentName="some_opponent" />,
+    )
+
+    expect(capturedMaterialDisplays[0]).toEqual(
+      expect.objectContaining({ perspective: 'white', label: 'some_opponent:' }),
+    )
+    expect(capturedMoveListProps.opponentName).toBe('some_opponent')
+    expect(capturedGraphProps.opponentName).toBe('some_opponent')
+  })
+
   it('passes displayedFen to both displays for latest move', () => {
     render(<AnalysisBoard moves={moves} boardOrientation="black" />)
 

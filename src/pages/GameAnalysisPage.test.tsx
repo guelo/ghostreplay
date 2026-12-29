@@ -167,27 +167,33 @@ describe('GameAnalysisPage', () => {
     mockFetchOpeningStreakRecords.mockResolvedValue({ player_color: 'black', records: {} });
   });
 
-  it('links to Lichess for an imported game only', async () => {
+  it('links to Lichess and names the opponent for an imported game only', async () => {
     const url = 'https://lichess.org/game/abcd1234/black';
     mockFetchAnalysis.mockResolvedValue({
       ...ANALYSIS_RESPONSE,
       source: 'lichess',
       external_url: url,
+      opponent_name: 'some_opponent',
     });
     const { unmount } = renderPage('/game?id=abc-123');
     expect(
       await screen.findByRole('link', { name: 'View this game on Lichess' }),
     ).toHaveAttribute('href', url);
+    expect(
+      screen.getByRole('button', { name: /all of some_opponent's/i }),
+    ).toBeInTheDocument();
     unmount();
 
     mockFetchAnalysis.mockResolvedValue({
       ...ANALYSIS_RESPONSE,
       source: 'ghostreplay',
       external_url: null,
+      opponent_name: null,
     });
     renderPage('/game?id=abc-123');
     await screen.findByTestId('analysis-board');
     expect(screen.queryByRole('link', { name: 'View this game on Lichess' })).toBeNull();
+    expect(screen.getByRole('button', { name: /all of ghost's/i })).toBeInTheDocument();
   });
 
   it('redirects to /play when no id param is present', () => {

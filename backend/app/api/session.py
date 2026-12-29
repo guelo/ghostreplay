@@ -360,6 +360,8 @@ class SessionAnalysisResponse(BaseModel):
     # Where the game comes from and its page there; see HistoryGame.
     source: str
     external_url: str | None = None
+    # None for a game played here.
+    opponent_name: str | None = None
     moves: list[SessionAnalysisMove]
     summary: SessionAnalysisSummary
     position_analysis: dict[str, PositionAnalysis] = {}
@@ -2503,15 +2505,16 @@ def get_session_analysis(
             if upgrade is not None:
                 upgrade_by_key[key] = upgrade
 
+    imported = db.get(ImportedGame, session_id)
+
     return SessionAnalysisResponse(
         session_id=game_session.id,
         pgn=game_session.pgn,
         result=game_session.result,
         player_color=game_session.player_color,
         source=game_session.source,
-        external_url=external_game_url(
-            db.get(ImportedGame, session_id), game_session.player_color
-        ),
+        external_url=external_game_url(imported, game_session.player_color),
+        opponent_name=imported.opponent_name if imported else None,
         moves=[
             SessionAnalysisMove(
                 move_number=move.move_number,

@@ -253,7 +253,7 @@ def test_has_imported_games_is_per_user(client, auth_headers, db_session):
 
 
 @pytest.mark.parametrize("color", ["white", "black"])
-def test_an_import_links_to_its_lichess_page(client, auth_headers, db_session, color):
+def test_an_import_names_its_opponent_and_lichess_page(client, auth_headers, db_session, color):
     headers = auth_headers(user_id=USER_ID)
     imported = add_import(db_session)
     imported.player_color = color
@@ -261,15 +261,18 @@ def test_an_import_links_to_its_lichess_page(client, auth_headers, db_session, c
     db_session.commit()
     external_id = db_session.get(ImportedGame, imported.id).external_id
     expected = {
-        str(imported.id): ("lichess", f"https://lichess.org/game/{external_id}/{color}"),
-        str(played.id): ("ghostreplay", None),
+        str(imported.id): (
+            "lichess", f"https://lichess.org/game/{external_id}/{color}", "opponent"
+        ),
+        str(played.id): ("ghostreplay", None, None),
     }
 
     games = client.get("/api/history", headers=headers).json()["games"]
-    assert {g["session_id"]: (g["source"], g["external_url"]) for g in games} == expected
+    keys = ("source", "external_url", "opponent_name")
+    assert {g["session_id"]: tuple(g[key] for key in keys) for g in games} == expected
     for session_id, fields in expected.items():
         body = client.get(f"/api/session/{session_id}/analysis", headers=headers).json()
-        assert (body["source"], body["external_url"]) == fields
+        assert tuple(body[key] for key in keys) == fields
 
 
 @pytest.mark.parametrize("view", ["analysis", "openings"])

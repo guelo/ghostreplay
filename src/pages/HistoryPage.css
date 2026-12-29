@@ -313,7 +313,7 @@
         gap: 0.25rem;
     }
     /* Placed by player/opponent, not by colour, so the row always reads You then
-       Ghost regardless of which side the player had. */
+       the opponent regardless of which side the player had. */
     .history-page .analysis-board__material--player {
         grid-column: 1;
         grid-row: 2;
@@ -332,6 +332,14 @@
     }
     .history-page .analysis-board__material .material-label {
         display: inline;
+    }
+    /* The name of an imported opponent shares the row with the pieces and the engine
+       toggle, so on the smallest screens it is about as wide as "Ghost:". */
+    .history-page .analysis-board__material--opponent .material-label {
+        max-width: clamp(2.3rem, 12vw, 4rem);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
     .history-page .analysis-board__engine-panel {
         grid-column: 3;
@@ -413,6 +421,10 @@
     .history-page:not(.drill-analysis-page)
         .analysis-board:has(.analysis-board__mobile-toolbar) {
         --board-fit: max(var(--board-floor), calc(100dvh - 35.15rem));
+    }
+    /* The columns are wide here, and a second line would exceed the tail above. */
+    .history-page:not(.drill-analysis-page) .history-stats-pane__name {
+        -webkit-line-clamp: 1;
     }
 }
 /*
@@ -541,6 +553,11 @@
     .history-page:not(.drill-analysis-page) .history-stats-pane__header {
         font-size: 0.55rem;
         letter-spacing: 0.02em;
+    }
+    /* The columns are content-sized here, so a long name would take its width from the
+       graph. It gets about the width of "Ghost". */
+    .history-page:not(.drill-analysis-page) .history-stats-pane__name {
+        max-width: 2.2rem;
     }
     .history-page:not(.drill-analysis-page) .history-stats-pane__value {
         font-size: 0.8rem;

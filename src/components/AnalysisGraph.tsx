@@ -11,6 +11,8 @@ type AnalysisGraphProps = {
   currentIndex: number | null;
   onSelectMove: (index: number) => void;
   playerColor?: "white" | "black";
+  /** Names the opponent's side for an imported game; otherwise it says "Ghost". */
+  opponentName?: string | null;
   evalCp?: number | null;
   evalMate?: number | null;
   isCheckmate?: boolean;
@@ -68,6 +70,7 @@ const AnalysisGraph = ({
   currentIndex,
   onSelectMove,
   playerColor,
+  opponentName,
   evalCp,
   evalMate,
   isCheckmate,
@@ -310,8 +313,16 @@ const AnalysisGraph = ({
   );
 
   // Evals are white-perspective: positive = white winning (up)
-  const topLabel = playerColor === "black" ? "Ghost" : "You";
-  const bottomLabel = playerColor === "black" ? "You" : "Ghost";
+  const youLabel = <span>You</span>;
+  const opponentLabel = opponentName ? (
+    <span className="analysis-graph__y-name" title={opponentName}>
+      {opponentName}
+    </span>
+  ) : (
+    <span>Ghost</span>
+  );
+  const topLabel = playerColor === "black" ? opponentLabel : youLabel;
+  const bottomLabel = playerColor === "black" ? youLabel : opponentLabel;
 
   const hasVariation =
     !!variationLine &&
@@ -545,7 +556,7 @@ const AnalysisGraph = ({
       {playerColor && (
         <div className="analysis-graph__y-axis">
           <div className="analysis-graph__y-label">
-            <span>{topLabel}</span>
+            {topLabel}
             <svg className="analysis-graph__y-arrow" viewBox="0 0 10 40">
               <line
                 x1="5"
@@ -599,7 +610,7 @@ const AnalysisGraph = ({
                 strokeLinejoin="round"
               />
             </svg>
-            <span>{bottomLabel}</span>
+            {bottomLabel}
           </div>
         </div>
       )}

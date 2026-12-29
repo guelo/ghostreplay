@@ -915,6 +915,18 @@
     background: var(--bg-secondary);
     z-index: 1;
 }
+/* An imported opponent's name: as written, and cut rather than widening the column */
+.move-list-header__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-transform: none;
+    letter-spacing: normal;
+}
+.move-list-header:has(.move-list-header__name) {
+    min-width: 0;
+}
 /* "You" header — prominent treatment */
 .move-list-header--you {
     color: var(--color-white);

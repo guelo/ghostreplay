@@ -2458,6 +2458,8 @@ export interface SessionAnalysis {
   source: GameSource
   /** The game's page on the site it was imported from; null for a played game. */
   external_url: string | null
+  /** Who the player faced in an imported game; null for a played game. */
+  opponent_name: string | null
 }
 
 /**

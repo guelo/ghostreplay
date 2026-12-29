@@ -156,6 +156,27 @@ describe('BlundersPage', () => {
     );
   });
 
+  it('names the opponent of an imported game on the board', async () => {
+    mockFetchBlunders.mockResolvedValue(blunderEnvelope());
+    mockFetchAnalysis.mockResolvedValue({ ...ANALYSIS_RESPONSE, opponent_name: 'some_opponent' });
+
+    render(
+      <MemoryRouter>
+        <BlundersPage />
+      </MemoryRouter>
+    );
+
+    await screen.findByText('Bc4');
+    fireEvent.click(screen.getByRole('option', { selected: false }));
+
+    await waitFor(() =>
+      expect(mockAnalysisBoard).toHaveBeenLastCalledWith(
+        expect.objectContaining({ opponentName: 'some_opponent' }),
+        undefined,
+      ),
+    );
+  });
+
   it('captures blunder_selected with the active filter when a card is clicked', async () => {
     mockFetchBlunders.mockResolvedValue(blunderEnvelope());
     mockFetchAnalysis.mockResolvedValue(ANALYSIS_RESPONSE);
