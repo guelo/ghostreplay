@@ -1,7 +1,7 @@
 import type { SetStateAction } from "react";
 import { create } from "zustand";
 import type { DrillSelection } from "../openings/drillSelection";
-import type { DrillAssignment, DrillClearOutcome, DrillRouteMode, DrillVariationProgress, OpeningRootItem, DrillSessionState, DrillStrictness, OpeningScoreDeltaItem, RatingChange, RatingScoreKey, RatingScores } from "../utils/api";
+import type { DrillAssignment, DrillClearOutcome, DrillFocus, DrillRouteMode, DrillVariationProgress, OpeningRootItem, DrillSessionState, DrillStrictness, OpeningScoreDeltaItem, RatingChange, RatingScoreKey, RatingScores } from "../utils/api";
 import type { MoveRecord } from "../components/chess-game/domain/movePresentation";
 import type { DrillClearStatus, DrillMiss, GameResult } from "../components/chess-game/domain/status";
 import type { DrillEvals } from "../types/analysis";
@@ -147,6 +147,11 @@ export type GameState = {
   /** A departing drill is saving its moves. No move may be applied or graded until it
    *  has gone, because it would be missing from the line that was just uploaded. */
   isLeavingDrill: boolean;
+  /** The reply tree the server offers for this drill. Null when it offers none. */
+  drillReplyTreeVersion: number | null;
+  /** The player went back to the whole opening. The drill keeps its assignment, but the
+   *  next one is no longer narrowed to the assignment's focus. */
+  isDrillFocusExited: boolean;
   /** Terminal replay expiry, retained with the board across remounts. */
   drillOpponentExpired: boolean;
   playerRating: number;
@@ -216,6 +221,8 @@ export type GameActions = {
   /** Fill in late evals, unless the miss they belong to is no longer the current one. */
   settleDrillMissEvals: (miss: DrillMiss, evals: DrillEvals | null) => void;
   setIsLeavingDrill: (isLeaving: boolean) => void;
+  setDrillReplyTreeVersion: (version: number | null) => void;
+  setIsDrillFocusExited: (isExited: boolean) => void;
   /** Forget the drill's run, record and pending exit when its session is dropped. */
   clearDrillProgress: () => void;
   setPlayerRating: (update: SetStateAction<number>) => void;
@@ -278,7 +285,15 @@ const NO_DRILL_PROGRESS = {
   drillClearStatus: "none",
   drillMiss: null,
   isLeavingDrill: false,
+  drillReplyTreeVersion: null,
+  isDrillFocusExited: false,
 } satisfies Partial<GameState>;
+
+/** What the next drill is narrowed to, unless the player asks for something else. */
+export const effectiveDrillFocus = (
+  s: Pick<GameState, "drillAssignment" | "isDrillFocusExited">,
+): DrillFocus | null =>
+  s.isDrillFocusExited ? null : (s.drillAssignment?.focus ?? null);
 
 export const useGameStore = create<GameState & GameActions>((set) => ({
   // --- State ---
@@ -419,6 +434,8 @@ export const useGameStore = create<GameState & GameActions>((set) => ({
   settleDrillMissEvals: (miss, evals) =>
     set((s) => (s.drillMiss === miss ? { drillMiss: { ...miss, evals } } : {})),
   setIsLeavingDrill: (isLeavingDrill) => set({ isLeavingDrill }),
+  setDrillReplyTreeVersion: (drillReplyTreeVersion) => set({ drillReplyTreeVersion }),
+  setIsDrillFocusExited: (isDrillFocusExited) => set({ isDrillFocusExited }),
   setPlayerRating: (u) =>
     set((s) => ({ playerRating: resolve(u, s.playerRating) })),
   setIsProvisional: (u) =>

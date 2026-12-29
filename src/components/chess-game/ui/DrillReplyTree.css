@@ -1,0 +1,296 @@
+/* The replies below a drill's opening. Everything has to fit a 180px column, so rows wrap
+   and nothing here sets a width. */
+
+.reply-tree {
+    container-type: inline-size;
+    box-sizing: border-box;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.4rem;
+    min-width: 0;
+    min-height: 0;
+    padding: 0.6rem 0.5rem 0.4rem;
+    border: 1px solid var(--border-color-strong);
+    border-radius: 1rem;
+    background: var(--card-bg);
+    color: var(--text-primary);
+    font-size: 0.85rem;
+}
+
+.reply-tree button {
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.reply-tree button:disabled {
+    cursor: not-allowed;
+}
+
+.reply-tree__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.1rem 0.6rem;
+    padding: 0 0.3rem;
+}
+
+.reply-tree__header h3 {
+    flex: 1 1 6rem;
+    min-width: 0;
+    margin: 0;
+    font-size: 0.95rem;
+    overflow-wrap: anywhere;
+}
+
+.reply-tree__count {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.reply-tree__refresh,
+.reply-tree__crumbs button {
+    padding: 0.2rem 0;
+    border: none;
+    background: none;
+}
+
+.reply-tree .reply-tree__refresh {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    text-decoration: underline;
+}
+
+.reply-tree__notice {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0.3rem;
+}
+
+.reply-tree__notice p,
+.reply-tree__detail p {
+    margin: 0;
+}
+
+.reply-tree__scroll {
+    flex: 1;
+    min-height: 7rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+/* The way to the decision on screen. */
+
+.reply-tree__crumbs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.35rem;
+    padding: 0 0.3rem 0.3rem;
+}
+
+.reply-tree__crumbs button {
+    text-decoration: underline;
+    overflow-wrap: anywhere;
+}
+
+.reply-tree__crumbs button:not(:first-child)::before {
+    content: "›";
+    display: inline-block;
+    margin-right: 0.35rem;
+    color: var(--text-secondary);
+}
+
+.reply-tree__crumbs button[aria-current] {
+    font-weight: 700;
+    text-decoration: none;
+}
+
+.reply-tree__step:focus {
+    outline: none;
+}
+
+/* Lines show the depth. The indent stops growing after three levels. */
+
+.reply-tree__indent {
+    margin-left: 0.45rem;
+    padding-left: 0.35rem;
+    border-left: 1px solid var(--border-color);
+}
+
+.reply-tree__heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 0.4rem;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 2rem;
+    padding: 0.35rem 0.3rem;
+    border: none;
+    background: none;
+}
+
+.reply-tree__heading > span:nth-child(2) {
+    flex: 1 1 4rem;
+    min-width: 0;
+    color: var(--text-secondary);
+}
+
+.reply-tree__heading--stretch > span:nth-child(2) {
+    flex-basis: 7rem;
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.reply-tree__chevron {
+    flex: none;
+    align-self: center;
+    width: 0.4rem;
+    height: 0.4rem;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: rotate(-45deg);
+}
+
+.reply-tree__chevron--open {
+    transform: translateY(-2px) rotate(45deg);
+}
+
+.reply-tree__replies {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.reply-tree__row {
+    display: flex;
+    align-items: stretch;
+    border-radius: 0.45rem;
+}
+
+.reply-tree__row:hover {
+    background: var(--bg-secondary);
+}
+
+/* Not --bg-tertiary: the status colors drop below 4.5:1 on it. */
+.reply-tree__row--selected {
+    background: var(--bg-secondary);
+    box-shadow: inset 3px 0 var(--text-primary);
+}
+
+.reply-tree__select {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0 0.6rem;
+    min-width: 0;
+    min-height: 2rem;
+    padding: 0.35rem 0.4rem;
+    border: none;
+    background: none;
+}
+
+.reply-tree__move {
+    font-weight: 700;
+}
+
+.reply-tree__status {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0 0.5rem;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
+.reply-tree__done--cleared {
+    color: var(--color-green-800);
+    font-weight: 600;
+}
+
+.reply-tree__missed {
+    color: #994c1a;
+    font-weight: 600;
+}
+
+/* The count is the first thing to go. Screen readers keep it. */
+@container (max-width: 15rem) {
+    .reply-tree__times {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+}
+
+.reply-tree__deeper {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    padding: 0;
+    border: none;
+    background: none;
+}
+
+.reply-tree__continue {
+    margin-left: 1.1rem;
+    padding: 0.3rem 0;
+    border: none;
+    background: none;
+    text-decoration: underline;
+}
+
+.reply-tree__omitted {
+    margin: 0;
+    padding: 0 0.4rem 0.3rem;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
+.reply-tree__detail {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.45rem;
+    padding: 0.4rem 0.4rem 0.6rem;
+}
+
+.reply-tree__preview {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    outline: none;
+}
+
+.reply-tree__preview strong {
+    overflow-wrap: anywhere;
+}
+
+.reply-tree__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.reply-tree .chess-button {
+    min-height: 34px;
+    padding: 0.35rem 0.75rem;
+    font-size: 0.8rem;
+    text-align: center;
+}
+
+.reply-tree .chess-button.primary {
+    color: var(--text-on-gradient);
+}

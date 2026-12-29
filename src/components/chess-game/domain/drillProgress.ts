@@ -43,6 +43,17 @@ export const acceptedPlyAfterTakeback = (
   return last > rootPly ? last : null;
 };
 
+/**
+ * Whether the player's latest move after the target is still ungraded. It could yet stop
+ * the drill, so nothing may end it as a success meanwhile.
+ */
+export const isDrillGradePending = (
+  moveHistory: MoveRecord[],
+  acceptedPly: number | null,
+  playerColor: Side,
+): boolean =>
+  isPlayerPly(moveHistory.length, playerColor) && acceptedPly !== moveHistory.length;
+
 export type DrillClearReply = { parent_fen: string; uci: string };
 
 /** The opponent move that started the three accepted moves ending at `clearedPly`. */

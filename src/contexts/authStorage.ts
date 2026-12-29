@@ -75,3 +75,9 @@ export const decodeToken = (token: string): TokenPayload | null => {
   if (!payload || payload.exp * 1000 <= Date.now()) return null
   return payload
 }
+
+/** The account requests are sent as. Null before there is one. */
+export const getStoredUserId = (): string | null => {
+  const token = localStorage.getItem(AUTH_STORAGE_KEYS.token)
+  return (token && readTokenPayload(token)?.sub) || null
+}

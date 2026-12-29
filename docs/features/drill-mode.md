@@ -130,7 +130,7 @@ at or below the anchor. That reply is the **assigned edge**, a position and a mo
 position after it is the drill's target. The saved session's opening is the target; the
 anchor is kept in `drill_assignments`. Next variation, the settings panel and the stored
 preference all use the anchor, so repeated drills never drift deeper. An optional **focus**
-below the anchor narrows the choice. The API accepts one; no control sets it yet.
+below the anchor narrows the choice until the player leaves it: see [Focus](#focus).
 
 **What can be picked.** Only replies the player can reach with moves they know: book moves
 they played in a finished normal game, or had accepted in a drill after its target. Guided,
@@ -321,8 +321,8 @@ is a dry run unless given `--apply`.
 ## The replies below an opening
 
 `GET /api/drills/{id}/reply-tree` lists the book replies below the anchor and what the
-player has achieved on each, for choosing the next drill. No control shows it yet. Every
-drill contract carries `reply_tree_version`, so a browser can tell whether the server has it.
+player has achieved on each, for choosing the next drill. Every drill contract carries
+`reply_tree_version`, so a browser can tell whether the server has it.
 
 It is read once a drill has stopped: a recorded failure counts even while the session is
 still active, and a drill still being played answers `409`. It writes nothing. Unlike
@@ -357,6 +357,75 @@ still active, and a drill still being played answers `409`. It writes nothing. U
 A listed line is not a checked route. Checking hundreds would take seconds and empty the
 route cache that live drills use, so the tree never builds one. `/start` decides, and a
 browser must handle its refusal.
+
+### Moves and Replies
+
+Once a drill is over, the moves column has two tabs at every width. **Moves** holds the
+result, the next-drill controls and the move list, and **Replies** the tree. Each gets the
+whole column below the tabs, so the board never changes size. Browsing starts nothing, ends
+nothing, sets no focus and earns no credit.
+
+| How the drill ended | What the player sees |
+| --- | --- |
+| A miss or an off-route move | Moves, with the stop panel. Opening Replies does not leave the drill. |
+| **End & see replies** on a saved clear | Replies. Moves keeps the clear, the run and the tally. |
+| Resignation or a natural end | The result banner and Moves. **See replies** in the banner opens Replies. |
+| Return from Analyze | The same tab, selection and replies as before. |
+
+**End & see replies** ends the drill, without the resignation question or a lost-game sound.
+It is there only once the clear is saved, and waits while the latest move is being graded or
+a takeback is pending. Playing on and going straight to **Next variation** stay possible.
+
+The replies are read once per drill and kept in memory for that drill and account. Tabs,
+opening a row, and a visit to the analysis never read them again; only **Refresh** and **Try
+again** do. A successful **Next variation** from a live clear never reads them at all.
+
+From 1100 px the whole path is on screen, open along the moves that were played. Below that,
+one decision is shown at a time, with the way to it above. Moves where neither side had a
+choice are joined into one line, which opens to show each reply. The list stays open around
+a reply that has been selected, also after it is closed and when the width changes.
+
+### Choosing the next drill
+
+- **Drill this reply** first shows both sides' moves from the opening to the reply, and
+  starts only on **Start**. While that reply is still ahead, the drill lists the moves needed
+  to reach it. Those moves earn no credit.
+- **Explore deeper from** a reply lets the server pick below that reply, and makes it the
+  focus. Where nothing can be practised below, the row says why and offers only the way back.
+
+Neither waits for the opening score, because the player has already chosen. **Next
+variation** still does. No start waits for the engine to evaluate a missed move. If that
+evaluation is missing when the drill is left, its review says that it is partial.
+
+### Focus
+
+While there is a focus, **Focus · 7.f4** and **Back to** the opening stay beside the variation:
+on the way to the target, past the book, and between drills on both tabs. The focus applies to
+Next, and to the settings panel for the same opening and color. A picked reply keeps it only
+if `within_focus` says so; otherwise the preview says that starting ends the focus.
+
+Going back is local. It asks the server nothing and does not change the drill just played.
+Retry replays its drill whatever the focus is, and a focus the player has left stays left
+after it. The stored preference is always the anchor, never the focus.
+
+When nothing below the focus can be picked, the server drills the focus itself and the drill
+says so. If the focus cannot be drilled either, `/start` answers `422` with
+`DRILL_FOCUS_EXHAUSTED`. The browser then disables that choice and offers the way back. It
+never retries without the focus by itself.
+
+### When the next drill cannot start
+
+The old drill has often been ended by then, and it is not ended twice. The player gets back
+the screen they started from, with the error on the tab where they asked. The result banner is
+beside both tabs, so its errors go to the open one:
+
+- After a stopped drill: its result, correction, run and review, and the same reply selected.
+- After **Next variation** from a live clear: the clear, run and tally on Moves.
+- After a resignation or a natural end: the same result banner, and the same reply selected.
+
+The board stays frozen and the settings do not open by themselves. If ending the old drill is
+what failed, that drill goes on and nothing is started. What is kept goes away with the next
+drill or game, a reset, or another account.
 
 ## Strictness and terminal outcomes
 
@@ -409,7 +478,7 @@ The gate applies to **Next variation** and its natural-end equivalent. The butto
 **Again** when no book reply is scheduled for the next drill: past the end of the book,
 outside it, or on a server that does not schedule. In the first two cases Maia3 may still
 choose a different first reply. Retry this line bypasses the gate, because it is about the
-moves just missed rather than the score.
+moves just missed rather than the score. So do the replies the player picks or explores.
 
 The accepted repeat gate uses the full reconciliation lifetime.
 The exact attempt, timeout, failure, accessibility, and telemetry mechanics live in
@@ -454,8 +523,10 @@ are counted apart, in that order, and stay out of the windows and repeat rates. 
 `drill_started` event says only whether there was a focus, in `has_focus`. Events from before
 the property existed lack it, which is not the same as `false`.
 
-The reply tree needs no migration or backfill. The backend goes out before any control that
-uses it, and older browsers ignore the new fields.
+The reply tree needs no migration or backfill. The backend goes out before the controls that
+use it, and older browsers ignore the new fields. The browser shows the tabs and **End & see
+replies** only for a drill whose `reply_tree_version` is 1. With an older server everything
+else works as before, and no drill is ended to find out.
 
 ## Authorities
 
@@ -469,6 +540,10 @@ uses it, and older browsers ignore the new fields.
   [backend/app/drill_practice.py](../../backend/app/drill_practice.py).
 - The replies below an opening after a drill:
   [backend/app/drill_reply_tree.py](../../backend/app/drill_reply_tree.py).
+- What the browser keeps and shows of them:
+  [src/services/drillReview.ts](../../src/services/drillReview.ts),
+  [src/stores/drillReviewStore.ts](../../src/stores/drillReviewStore.ts) and
+  [src/components/chess-game/ui/DrillReplyTree.tsx](../../src/components/chess-game/ui/DrillReplyTree.tsx).
 - Maia3's first reply where the book has none:
   [backend/app/drill_first_reply.py](../../backend/app/drill_first_reply.py).
 - Clears, runs and the retried line:

@@ -209,6 +209,10 @@ export interface DrillAnalysisSnapshot {
   warning?: string | null;
 }
 
+/** A snapshot whose missed move has no evaluation. The move itself is still there. */
+export const PARTIAL_REVIEW_WARNING =
+  "Analysis unavailable; showing partial review.";
+
 /**
  * Build an AnalysisBoard-compatible snapshot from live drill state.
  *

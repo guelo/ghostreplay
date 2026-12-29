@@ -214,6 +214,8 @@ type ConnectedMoveListProps = {
   onReset?: () => void;
   isGameActive?: boolean;
   isInteractionDisabled?: boolean;
+  /** The list is out of sight, so the arrow keys must not move the board. */
+  suppressKeyboardNavigation?: boolean;
   /** FEN used for the relocated material in the mobile controls row. */
   materialFen?: string;
 };
@@ -233,6 +235,7 @@ export const ConnectedMoveList = memo(
     onReset,
     isGameActive,
     isInteractionDisabled,
+    suppressKeyboardNavigation,
     materialFen,
   }: ConnectedMoveListProps) => {
     const analysisStoreApi = useAnalysisStoreApi();
@@ -392,6 +395,7 @@ export const ConnectedMoveList = memo(
         onReset={onReset}
         isGameActive={isGameActive}
         isInteractionDisabled={isInteractionDisabled}
+        suppressKeyboardNavigation={suppressKeyboardNavigation}
         materialFen={materialFen}
         materialPerspective={playerColor}
         showSoundToggle={isNarrow}

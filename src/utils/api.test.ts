@@ -27,6 +27,7 @@ import {
   fetchHistory,
   fetchSessionOpenings,
   checkDrillRoute,
+  getDrillReplyTree,
 } from './api'
 
 const fetchMock = vi.fn()
@@ -273,6 +274,20 @@ describe('drill terminal line fence', () => {
       line_revision: null,
       discard_move_evidence: true,
     })
+  })
+})
+
+describe('getDrillReplyTree', () => {
+  beforeEach(() => {
+    fetchMock.mockReset()
+  })
+
+  it('reads the replies of one drill', async () => {
+    mockResponse({ version: 1, session_id: 'drill-1', groups: [] })
+    await expect(getDrillReplyTree('drill-1')).resolves.toMatchObject({ version: 1 })
+    const [url, options] = fetchMock.mock.calls[0]
+    expect(url).toContain('/api/drills/drill-1/reply-tree')
+    expect(options.method).toBe('GET')
   })
 })
 

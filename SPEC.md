@@ -130,6 +130,11 @@ current run against their best for the same color and target at the same or a
 tighter limit, and can retry the line against the same opponent moves.
 Each later book reply is a variation cleared the same way, with a permanent clear, a
 best run and a separate flag for a miss since the last clear.
+Once a drill is over, the player can browse the book replies below the chosen opening that
+their known moves reach, with their progress on each. From there they can drill one reply
+or keep the next drills to the part of the opening below it. Browsing ends nothing and
+earns no credit, and the chosen opening stays the same throughout. A next drill that
+cannot start leaves the finished one's result on screen.
 After a drill ends and opening-score
 reconciliation begins, starting another with **Next variation** waits for the current
 session's fresh result or a fail-open outcome; retrying the line, settings,

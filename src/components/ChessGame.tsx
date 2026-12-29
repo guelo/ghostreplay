@@ -4,6 +4,7 @@ import { lineageDrillSelection } from "../openings/lineageDrill";
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -21,13 +22,14 @@ import type { PlayerMoveApplyResult } from "../hooks/useChessGameController";
 import { useOpponentMove } from "../hooks/useOpponentMove";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useBoardNotice } from "../hooks/useBoardNotice";
+import { useDrillReview } from "../hooks/useDrillReview";
 import { useOpeningStreakRecords } from "../hooks/useOpeningStreakRecords";
 import { useSessionOpenings } from "../hooks/useSessionOpenings";
 import { useSessionUploadCommitRevision } from "../hooks/useSessionUploadCommitRevision";
 import { useOpeningBoundaryDelta } from "../hooks/useOpeningBoundaryDelta";
 import { useLiveOpeningLineage } from "../hooks/useLiveOpeningLineage";
 import { GAME_MOBILE_QUERY } from "../styles/breakpoints";
-import { useGameStore } from "../stores/useGameStore";
+import { effectiveDrillFocus, useGameStore } from "../stores/useGameStore";
 import type { DrillRootConfirmRequest } from "../stores/useGameStore";
 import {
   getOpeningDeltaPollSnapshot,
@@ -36,8 +38,20 @@ import {
 } from "../utils/openingDeltaPoll";
 import { openingPlyCount } from "../utils/gamePhase";
 import { strictnessFromCp } from "./chess-game/ui/DrillSetupPanel.helpers";
-import type { OpeningLineageItem, OpeningRootItem } from "../utils/api";
-import { checkDrillRoute, failDrill, isOpponentSessionExpired } from "../utils/api";
+import type {
+  DrillFocus,
+  DrillReplyPick,
+  DrillTreeReply,
+  OpeningLineageItem,
+  OpeningRootItem,
+} from "../utils/api";
+import {
+  checkDrillRoute,
+  errorCodeOf,
+  failDrill,
+  isOpponentSessionExpired,
+  REPLY_TREE_VERSION,
+} from "../utils/api";
 import { loadOpeningRootFamilies } from "../openings/openingRootsLoader";
 import {
   gameAnalysisStore,
@@ -104,14 +118,19 @@ import { useSessionAccuracy } from "../hooks/useSessionAccuracy";
 import DrillClearStrip, {
   type DrillClearNotice,
 } from "./chess-game/ui/DrillClearStrip";
+import DrillFocusLabel from "./chess-game/ui/DrillFocusLabel";
 import DrillGuide from "./chess-game/ui/DrillGuide";
+import DrillReplyTree from "./chess-game/ui/DrillReplyTree";
 import DrillStopActions from "./chess-game/ui/DrillStopActions";
+import DrillTabs from "./chess-game/ui/DrillTabs";
+import MovesColumnPane from "./chess-game/ui/MovesColumnPane";
 import {
   DRILL_CLEAR_RUN,
   currentVariation,
   drillClearLabel,
   drillClearReply,
   drillRun,
+  isDrillGradePending,
   numberedMove,
   remainingGuide,
   variationChallenges,
@@ -122,12 +141,21 @@ import {
   drillTallyText,
   variationStatus,
 } from "./chess-game/domain/drillRecap";
+import { focusFallbackText, focusMove } from "./chess-game/domain/replyTree";
 import DrillVariationPill from "./chess-game/ui/DrillVariationPill";
 import OpeningsBar from "./chess-game/ui/OpeningsBar";
 import { saveDrillClear, settleDrillClear } from "../services/drillClear";
+import { loadReplyTree } from "../services/drillReview";
+import {
+  NEW_REPLY_TREE_VIEW,
+  useDrillReviewStore,
+  type DrillReviewTab,
+  type ReplyTreeView,
+} from "../stores/drillReviewStore";
 import { useDrillTallyStore } from "../stores/drillTallyStore";
 import {
   buildDrillAnalysisSnapshot,
+  PARTIAL_REVIEW_WARNING,
   parseUciToSan,
   type DrillAnalysisSnapshot,
 } from "./chess-game/domain/sessionUpload";
@@ -212,6 +240,23 @@ const isReviewedDrillReturnValid = (
   if (store.drillStrictnessCp == null) return false;
   return true;
 };
+
+const isFocusExhaustedError = (error: unknown): boolean =>
+  errorCodeOf(error) === "DRILL_FOCUS_EXHAUSTED";
+
+const focusExhaustedText = (move: string | null): string =>
+  `There is nothing left to practice below ${move ?? "this position"}.`;
+
+const drillStartErrorText = (error: unknown, focus: DrillFocus | null): string =>
+  isFocusExhaustedError(error)
+    ? focusExhaustedText(focus && focusMove(focus))
+    : error instanceof Error
+      ? error.message
+      : "Failed to start drill.";
+
+// The record of a drill is made just after its tabs first render.
+const NO_REPLY_TREE = { status: "idle", data: null } as const;
+const NO_FENS: readonly string[] = [];
 
 const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   // Reconstruct Chess from store state so it stays in sync after remounts.
@@ -657,6 +702,31 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   const drillClearStatus = useGameStore((s) => s.drillClearStatus);
   const drillMiss = useGameStore((s) => s.drillMiss);
   const isLeavingDrill = useGameStore((s) => s.isLeavingDrill);
+  const isDrillFocusExited = useGameStore((s) => s.isDrillFocusExited);
+  const hasReplyTree = useGameStore(
+    (s) => s.drillReplyTreeVersion === REPLY_TREE_VERSION,
+  );
+  const drillFocus = effectiveDrillFocus({ drillAssignment, isDrillFocusExited });
+  const drillFocusMove = useMemo(
+    () => drillFocus && focusMove(drillFocus),
+    [drillFocus],
+  );
+  const drillAnchorName =
+    drillAssignment?.anchor.opening_name ?? drillOpeningName ?? "the opening";
+  const drillReview = useDrillReview(sessionId);
+  // Set only once the server has ended the drill. From then on it, and not the drill's
+  // lifecycle, says what the player is looking at.
+  const finishedDrill = isGameActive ? null : (drillReview?.finished ?? null);
+  // Next on a cleared drill goes straight to the next one. Its result is shown only if
+  // that fails.
+  const isReplacingClearedDrill =
+    finishedDrill !== null &&
+    finishedDrill.terminalReason === null &&
+    isStartingGame &&
+    drillReview?.tree.status === "idle";
+  const stopReason = finishedDrill
+    ? finishedDrill.terminalReason
+    : drillTerminalReason;
   const drillReply =
     drillAssignment?.target && drillAssignment.route
       ? numberedMove(drillAssignment.route.length, drillAssignment.target.san)
@@ -1527,6 +1597,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     handleShowStartOverlay,
     handleViewAnalysis,
     abandonStoppedDrill,
+    finishClearedDrill,
     uploadFullMoveHistoryBeforeEnd,
   } = useChessGameLifecycle({
     chess,
@@ -1559,6 +1630,10 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     clearBlunderBoardOverride,
     clearReviewedDrillReturn: () => setIsReviewedDrillReturn(false),
     onGameFinished: triggerEndGameFanfare,
+    describeDrillDeparture: () => ({
+      correction: drillCorrection,
+      failedMoveIndex: drillFailedMoveIndexRef.current,
+    }),
   });
 
   // "Analyze" drill-end action (g-a406): snapshot the just-played drill while
@@ -1597,7 +1672,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
             requestAnimationFrame(() => resolve(null)),
           );
         } catch {
-          warning = "Analysis unavailable; showing partial review.";
+          warning = PARTIAL_REVIEW_WARNING;
         }
         if (!isStillOriginalSession()) return;
       }
@@ -2737,7 +2812,11 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     setBoardOrientation((current) => (current === "white" ? "black" : "white"));
   };
 
-  const gameStatusBadge = deriveGameStatusBadge(isGameActive, gameResult);
+  // "Resigned" would contradict the result that a finished drill still shows.
+  const gameStatusBadge = deriveGameStatusBadge(
+    isGameActive,
+    finishedDrill ? null : gameResult,
+  );
   const squareStyles = useMemo(
     () => ({ ...lastMoveSquares, ...optionSquares }),
     [lastMoveSquares, optionSquares],
@@ -2753,6 +2832,32 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     }
   }, []);
 
+  // Put a failed start where the player asked for it. A drill that is still live shows
+  // the message beside its own controls instead.
+  const showDrillStartError = useCallback(
+    (
+      sourceSessionId: string,
+      tab: DrillReviewTab | undefined,
+      error: unknown,
+      focus: DrillFocus | null,
+    ) => {
+      const store = useGameStore.getState();
+      if (store.sessionId !== sourceSessionId) return;
+      if (store.isGameActive && store.drillState !== "failed") return;
+      const message = drillStartErrorText(error, focus);
+      const { open, update } = useDrillReviewStore.getState();
+      open(sourceSessionId);
+      update(sourceSessionId, (review) => ({
+        error: { tab: tab ?? review.tab, message },
+        exhaustedFocusFens:
+          focus && isFocusExhaustedError(error)
+            ? [...review.exhaustedFocusFens, focus.fen]
+            : review.exhaustedFocusFens,
+      }));
+    },
+    [],
+  );
+
   const handleStartDrill = useCallback(async (draft: StartDrillDraft) => {
     // The draft carries the committed values from the start panel; the panel
     // guards against a null opening (Start is disabled until one is picked).
@@ -2760,6 +2865,7 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     const isSameChoice =
       draft.selection.opening.opening_key === storedDrillAnchor(s).openingKey &&
       draft.playerColor === s.playerColor;
+    const focus = isSameChoice ? effectiveDrillFocus(s) : null;
     const result = await handleNewDrill({
       openingKey: draft.selection.opening.opening_key,
       playerColor: draft.playerColor,
@@ -2768,7 +2874,9 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       strictnessCp: draft.strictnessCp,
       line: draft.selection.line ?? undefined,
       routeMode: draft.selection.routeMode,
-      focus: isSameChoice ? s.drillAssignment?.focus : null,
+      focus,
+      // The start screen stays open and shows it.
+      onStartError: (error) => setStartError(drillStartErrorText(error, focus)),
     });
 
     if (result) {
@@ -2835,27 +2943,57 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
   }, [openingFamilies]);
 
   // Start another drill of the chosen opening, with its side and strictness. The server
-  // picks the reply unless this is a retry.
-  const restartDrill = useCallback(async (
-    options: { engineElo: number; retryOfSessionId?: string },
-  ) => {
+  // picks the reply unless this is a retry or names one.
+  const isRestartingRef = useRef(false);
+  const restartDrill = useCallback(async ({
+    tab,
+    focus: requestedFocus,
+    ...options
+  }: {
+    engineElo: number;
+    retryOfSessionId?: string;
+    reply?: DrillReplyPick;
+    /** Null drops the current focus. Leave it out to keep it. */
+    focus?: DrillFocus | null;
+    /**
+     * Where the player asked, and where an error belongs. Left out for the result banner,
+     * which is beside both tabs: the error then goes to the open one.
+     */
+    tab?: DrillReviewTab;
+  }) => {
     const s = useGameStore.getState();
     const anchor = storedDrillAnchor(s);
-    if (!anchor.openingKey || s.drillStrictness == null || s.drillStrictnessCp == null) {
+    const sourceSessionId = s.sessionId;
+    if (
+      // A second click can arrive before the buttons render as disabled.
+      isRestartingRef.current ||
+      !sourceSessionId ||
+      !anchor.openingKey ||
+      s.drillStrictness == null ||
+      s.drillStrictnessCp == null
+    ) {
       return;
     }
-    const result = await handleNewDrill({
-      openingKey: anchor.openingKey,
-      playerColor: s.playerColor,
-      strictness: s.drillStrictness,
-      strictnessCp: s.drillStrictnessCp,
-      line: anchor.line ?? undefined,
-      routeMode: anchor.routeMode,
-      focus: s.drillAssignment?.focus,
-      ...options,
-    });
-
-    if (result) {
+    const focus =
+      requestedFocus === undefined ? effectiveDrillFocus(s) : requestedFocus;
+    isRestartingRef.current = true;
+    useDrillReviewStore.getState().update(sourceSessionId, { error: null });
+    try {
+      const result = await handleNewDrill({
+        openingKey: anchor.openingKey,
+        playerColor: s.playerColor,
+        strictness: s.drillStrictness,
+        strictnessCp: s.drillStrictnessCp,
+        line: anchor.line ?? undefined,
+        routeMode: anchor.routeMode,
+        focus,
+        ...options,
+        // handleNewDrill clears the end state only after a successful start, so what the
+        // player was looking at is still there.
+        onStartError: (error) =>
+          showDrillStartError(sourceSessionId, tab, error, focus),
+      });
+      if (!result) return;
       drillFailedMoveIndexRef.current = null;
       setAnalyzeError(null);
       // handleNewDrill already cleared isReviewedDrillReturn in its success path.
@@ -2863,12 +3001,10 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       // opponent-move effect, which runs after the new session is committed to
       // the store. Calling applyOpponentMove directly here would capture the
       // pre-restart sessionId and fire a request against the abandoned session.
-    } else {
-      // handleNewDrill clears end state only after a successful start, so the
-      // natural-end banner is intact — open the overlay preserving it.
-      handleAgainSettings();
+    } finally {
+      isRestartingRef.current = false;
     }
-  }, [handleNewDrill, handleAgainSettings]);
+  }, [handleNewDrill, showDrillStartError]);
 
   // Instantly restart the drill: opening/side/strictness replay exactly, but
   // opponent difficulty is re-randomized uniformly over every bin (g-ncvm,
@@ -2932,7 +3068,10 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
       opening_delta_state_at_click: openingDeltaStateAtClick,
     });
 
-    await restartDrill({ engineElo: nextEngineElo });
+    await restartDrill({
+      engineElo: nextEngineElo,
+      tab: surface === "post_game" ? undefined : "moves",
+    });
   }, [isStartingGame, restartDrill, handleAgainSettings]);
 
   // Replay the same opponent moves at the same strength. Unlike Again this does not wait
@@ -2949,8 +3088,86 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     await restartDrill({
       engineElo: s.engineElo,
       retryOfSessionId: s.sessionId,
+      tab: "moves",
     });
   }, [isStartingGame, restartDrill]);
+
+  // Practice chosen in the replies. Neither waits for the score: the player has already
+  // said what comes next, and only the server's own pick depends on it.
+  const startFromReply = useCallback(
+    (pick: { reply?: DrillReplyPick; focus: DrillFocus | null }) => {
+      if (
+        isStartingGame ||
+        useGameStore.getState().isLeavingDrill ||
+        isPreparingAnalysisRef.current
+      ) {
+        return;
+      }
+      void restartDrill({ engineElo: sampleDrillEloBin(), tab: "replies", ...pick });
+    },
+    [isStartingGame, restartDrill],
+  );
+  const handleDrillReply = useCallback(
+    (reply: DrillTreeReply) =>
+      startFromReply({
+        reply: reply.pick,
+        focus: reply.within_focus
+          ? effectiveDrillFocus(useGameStore.getState())
+          : null,
+      }),
+    [startFromReply],
+  );
+  const handleExploreReply = useCallback(
+    (reply: DrillTreeReply) => {
+      if (reply.focus_option) startFromReply({ focus: reply.focus_option });
+    },
+    [startFromReply],
+  );
+
+  const drillTabsId = useId();
+  const handleSelectDrillTab = useCallback((tab: DrillReviewTab) => {
+    const current = useGameStore.getState().sessionId;
+    if (current) useDrillReviewStore.getState().update(current, { tab });
+  }, []);
+  // The button that opened the replies is gone or out of sight, so focus goes with it.
+  const showReplies = useCallback(() => {
+    handleSelectDrillTab("replies");
+    requestAnimationFrame(() =>
+      document.getElementById(`${drillTabsId}-replies-tab`)?.focus(),
+    );
+  }, [drillTabsId, handleSelectDrillTab]);
+  const handleBackToMoves = useCallback(() => {
+    handleSelectDrillTab("moves");
+    document.getElementById(`${drillTabsId}-moves-tab`)?.focus();
+  }, [drillTabsId, handleSelectDrillTab]);
+  const handleFinishClearedDrill = useCallback(async () => {
+    if (isStartingGame || isRevertPendingRef.current) return;
+    await finishClearedDrill();
+    const { sessionId: current, isGameActive: isLive } = useGameStore.getState();
+    const review = useDrillReviewStore.getState().review;
+    if (!isLive && review?.sessionId === current && review?.finished) showReplies();
+  }, [finishClearedDrill, isStartingGame, showReplies]);
+  const handleRefreshReplies = useCallback(() => {
+    const current = useGameStore.getState().sessionId;
+    if (current) loadReplyTree(current, { refresh: true });
+  }, []);
+  const handleReplyTreeView = useCallback((patch: Partial<ReplyTreeView>) => {
+    const current = useGameStore.getState().sessionId;
+    if (!current) return;
+    useDrillReviewStore
+      .getState()
+      .update(current, ({ view }) => ({ view: { ...view, ...patch } }));
+  }, []);
+  // Local: it changes what the next drill may be, not the one that was played.
+  const handleBackToOpening = useCallback(() => {
+    const store = useGameStore.getState();
+    store.setIsDrillFocusExited(true);
+    if (!store.sessionId) return;
+    useDrillReviewStore.getState().update(store.sessionId, ({ view }) => ({
+      error: null,
+      view: { ...view, selectedReplyId: null, isPreviewing: false, place: null },
+    }));
+  }, []);
 
   const handlePostGameDrillAgain = useCallback(
     (event: ReactMouseEvent<HTMLButtonElement>) => {
@@ -3093,7 +3310,53 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
     showPostGamePrompt,
     gameResult,
     isReviewedDrillReturn,
+    isFinishedDrill: finishedDrill !== null,
   });
+
+  const hasDrillStopActions =
+    !isReplacingClearedDrill &&
+    ((isGameActive && isStoppedDrill && !gameResult) ||
+      isReviewedDrillReturn ||
+      finishedDrill !== null);
+  // The start screen hides the banner for a while, but the drill is as over as before.
+  const isDrillEndedInPlace =
+    isDrillSession &&
+    !isGameActive &&
+    gameResult !== null &&
+    (showPostGamePrompt || showStartOverlay);
+  const hasDrillTabs =
+    hasReplyTree &&
+    isDrillSession &&
+    !isReplacingClearedDrill &&
+    (hasDrillStopActions || isDrillEndedInPlace);
+  const drillTab = hasDrillTabs ? (drillReview?.tab ?? "moves") : null;
+  // Not while the next drill is being set up: it may be about to replace this one.
+  const needsReplyTree = hasDrillTabs && !isStartingGame;
+  useEffect(() => {
+    if (needsReplyTree && sessionId) loadReplyTree(sessionId);
+  }, [needsReplyTree, sessionId]);
+
+  const isDrillFocusExhausted =
+    drillFocus !== null &&
+    drillReview?.exhaustedFocusFens.includes(drillFocus.fen) === true;
+  // Next is out of use then, also beside the tab that did not ask for it.
+  const drillTabError = (tab: DrillReviewTab) =>
+    drillReview?.error?.tab === tab
+      ? drillReview.error.message
+      : isDrillFocusExhausted
+        ? focusExhaustedText(drillFocusMove)
+        : null;
+  const movesError = drillTabError("moves");
+  const backToOpeningButton = isDrillFocusExhausted ? (
+    <button className="chess-button" type="button" onClick={handleBackToOpening}>
+      {`Back to ${drillAnchorName}`}
+    </button>
+  ) : null;
+  // Shown until the drill is cleared: the player asked for something below the focus.
+  const drillFallbackText = useMemo(() => {
+    const focus = drillAssignment?.focus;
+    return focus ? focusFallbackText(drillAssignment, focusMove(focus)) : null;
+  }, [drillAssignment]);
 
   // Drop the fanfare nonce whenever the terminal display state ends (g-8079).
   // Required for correctness on top of the render gate below: unmounting the
@@ -3201,6 +3464,28 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
         status={variationStatus(drillVariations, variation.positionFen)}
       />
     ) : null;
+  // Unlike the pill, the focus stays on the way to the target, past the book and between
+  // drills, because it decides what Next will pick.
+  const drillFocusLabel = (isOperable: boolean) =>
+    drillFocus && isDrillSession ? (
+      <DrillFocusLabel
+        move={drillFocusMove}
+        openingName={drillAnchorName}
+        onBack={isOperable ? handleBackToOpening : undefined}
+        disabled={isStartingGame}
+      />
+    ) : null;
+  const drillContext = (isOperable: boolean) => {
+    const label = drillFocusLabel(isOperable);
+    return label ? (
+      <div className="drill-context">
+        {variationPill}
+        {label}
+      </div>
+    ) : (
+      variationPill
+    );
+  };
 
   return (
     <AnalysisStoreProvider value={analysisStore}>
@@ -3273,7 +3558,14 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 </div>
               ) : null
             }
-            variationSlot={isNarrow ? null : variationPill}
+            variationSlot={
+              !isNarrow
+                ? drillContext(true)
+                : // Without a bar to put it in, the way out of the focus goes here.
+                  hasOpenings
+                  ? null
+                  : drillFocusLabel(true)
+            }
             perfectStreak={isDrillSession ? null : perfectStreak}
             materialFen={panelMaterialFen}
             materialPerspective={opponentColor}
@@ -3368,9 +3660,12 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                 drillOpeningKey={drillOpeningKey}
                 drillState={drillState}
                 isReviewedDrillReturn={isReviewedDrillReturn}
+                isFinishedDrill={finishedDrill !== null}
                 drillRecap={drillRecap}
                 onNewDrill={handlePostGameDrillAgain}
                 newDrillLabel={nextDrillLabel}
+                isNewDrillUnavailable={isDrillFocusExhausted}
+                onSeeReplies={hasDrillTabs ? showReplies : undefined}
                 onAnotherDrillSettings={handleAgainSettings}
                 drillActionsDisabled={isStartingGame}
                 drillAgainPending={isDrillDeltaPending}
@@ -3400,129 +3695,194 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
           )}
 
           <div className="moves-column">
-            <MaterialDisplay fen={displayedFen} perspective={opponentColor} />
-            {isGameActive && lineSyncDiagnostic && (
-              <div className="line-sync-alert" role="alert">
-                <p>
-                  The saved move line could not be synchronized. Move uploads and
-                  further takebacks are paused for this session.
-                </p>
-                <button
-                  className="chess-button"
-                  type="button"
-                  onClick={() => void handleNewGame()}
-                >
-                  Start new game
-                </button>
-              </div>
-            )}
-            {((isGameActive && isStoppedDrill && !gameResult) ||
-              isReviewedDrillReturn) && (
-              <DrillStopActions
-                terminalReason={drillTerminalReason}
-                correction={drillCorrection}
-                miss={drillMiss}
-                clearStatus={drillClearStatus}
-                recap={drillRecap}
-                // An off-route stop has no line past the target to replay, and an
-                // older server (no drillRecord) cannot replay one.
-                onRetryLine={
-                  drillTerminalReason === "accuracy" && drillRecord !== null
-                    ? handleRetryLine
-                    : undefined
-                }
-                onAnotherDrill={handleStoppedDrillAgain}
-                anotherDrillLabel={nextDrillLabel}
-                onAnotherDrillSettings={handleAgainSettings}
-                drillAgainPending={isDrillDeltaPending}
-                // Live stop rebuilds + opens the review; reviewed return just
-                // re-opens the saved snapshot (rebuilding would wipe it, since
-                // the live analysis map was cleared on the way out).
-                onAnalyze={
-                  isReviewedDrillReturn ? handleViewDrillReview : handleAnalyzeDrill
-                }
-                analyzeEnabled={moveHistory.length > 0}
-                isPreparing={isPreparingAnalysis}
-                disabled={isStartingGame || isLeavingDrill}
-                errorMessage={analyzeError}
+            {drillTab && (
+              <DrillTabs
+                id={drillTabsId}
+                tab={drillTab}
+                onSelect={handleSelectDrillTab}
               />
             )}
-            {drillGuide && <DrillGuide reply={drillReply} moves={drillGuide} />}
-            {isActiveDrill && drillClearStatus !== "none" && (
-              <DrillClearStrip
-                status={drillClearStatus}
-                runText={drillRecap?.runText ?? null}
-                tallyText={drillRecap?.tallyText ?? null}
-                notice={
-                  isClearNoticeShown ? { ...clearNotice, best: announcedBest } : null
-                }
-                onAgain={handleClearedDrillAgain}
-                againLabel={nextDrillLabel}
-                againPending={isDrillDeltaPending}
-                disabled={isStartingGame || isLeavingDrill}
-              />
-            )}
-            {isGameActive && drillOpeningKey && engineMessage && !isStoppedDrill && (
-              <div className="chess-start-error" role="alert">
-                <p>{engineMessage}</p>
-                <div className="chess-post-game-actions">
-                  {canRetryDrillSteering && (
-                    <button
-                      className="chess-button primary"
-                      type="button"
-                      onClick={handleRetryDrillSteering}
-                    >
-                      Retry
-                    </button>
-                  )}
-                  {drillState !== "converted" && (
-                    <button
-                      className="chess-button"
-                      type="button"
-                      onClick={handleResignClick}
-                    >
-                      Abandon
-                    </button>
-                  )}
+            <MovesColumnPane
+              id={drillTabsId}
+              tab="moves"
+              selectedTab={drillTab}
+              sessionId={sessionId}
+            >
+              <MaterialDisplay fen={displayedFen} perspective={opponentColor} />
+              {isGameActive && lineSyncDiagnostic && (
+                <div className="line-sync-alert" role="alert">
+                  <p>
+                    The saved move line could not be synchronized. Move uploads and
+                    further takebacks are paused for this session.
+                  </p>
+                  <button
+                    className="chess-button"
+                    type="button"
+                    onClick={() => void handleNewGame()}
+                  >
+                    Start new game
+                  </button>
                 </div>
-              </div>
-            )}
-            {isGameActive && !isStoppedDrill && !isPlayersTurn && (
-              <span className="turn-label">
-                <span>
-                  Waiting<span className="turn-label__detail"> for opponent</span>
+              )}
+              {hasDrillStopActions && (
+                <DrillStopActions
+                  terminalReason={stopReason}
+                  correction={finishedDrill ? finishedDrill.correction : drillCorrection}
+                  miss={drillMiss}
+                  clearStatus={drillClearStatus}
+                  recap={drillRecap}
+                  // An off-route stop has no line past the target to replay, and an
+                  // older server (no drillRecord) cannot replay one.
+                  onRetryLine={
+                    stopReason === "accuracy" && drillRecord !== null
+                      ? handleRetryLine
+                      : undefined
+                  }
+                  onAnotherDrill={handleStoppedDrillAgain}
+                  anotherDrillLabel={nextDrillLabel}
+                  isAnotherDrillUnavailable={isDrillFocusExhausted}
+                  onAnotherDrillSettings={handleAgainSettings}
+                  drillAgainPending={isDrillDeltaPending}
+                  // Live stop rebuilds + opens the review; once the drill has been
+                  // left, this just re-opens the saved snapshot (rebuilding would wipe
+                  // it, since the live analysis map was cleared on the way out).
+                  onAnalyze={
+                    isReviewedDrillReturn || finishedDrill
+                      ? handleViewDrillReview
+                      : handleAnalyzeDrill
+                  }
+                  analyzeEnabled={moveHistory.length > 0}
+                  isPreparing={isPreparingAnalysis}
+                  disabled={isStartingGame || isLeavingDrill}
+                  errorMessage={movesError ?? analyzeError}
+                  errorAction={backToOpeningButton}
+                />
+              )}
+              {!hasDrillStopActions && !isGameActive && movesError && (
+                <div className="chess-start-error" role="alert">
+                  <p>{movesError}</p>
+                  {backToOpeningButton}
+                </div>
+              )}
+              {isActiveDrill && drillClearStatus === "none" && drillFallbackText && (
+                <p className="drill-guide" role="note">
+                  {drillFallbackText}
+                </p>
+              )}
+              {drillGuide && <DrillGuide reply={drillReply} moves={drillGuide} />}
+              {(isActiveDrill || isReplacingClearedDrill) && drillClearStatus !== "none" && (
+                <DrillClearStrip
+                  status={drillClearStatus}
+                  runText={drillRecap?.runText ?? null}
+                  tallyText={drillRecap?.tallyText ?? null}
+                  notice={
+                    isClearNoticeShown ? { ...clearNotice, best: announcedBest } : null
+                  }
+                  onAgain={handleClearedDrillAgain}
+                  againLabel={nextDrillLabel}
+                  againPending={isDrillDeltaPending}
+                  onSeeReplies={
+                    hasReplyTree && drillClearStatus === "saved"
+                      ? handleFinishClearedDrill
+                      : undefined
+                  }
+                  isSeeRepliesDisabled={
+                    isRevertPending ||
+                    showRevertWarning ||
+                    chess.isGameOver() ||
+                    isDrillGradePending(moveHistory, drillAcceptedPly, playerColor)
+                  }
+                  disabled={isStartingGame || isLeavingDrill}
+                />
+              )}
+              {isGameActive && drillOpeningKey && engineMessage && !isStoppedDrill && (
+                <div className="chess-start-error" role="alert">
+                  <p>{engineMessage}</p>
+                  <div className="chess-post-game-actions">
+                    {canRetryDrillSteering && (
+                      <button
+                        className="chess-button primary"
+                        type="button"
+                        onClick={handleRetryDrillSteering}
+                      >
+                        Retry
+                      </button>
+                    )}
+                    {drillState !== "converted" && (
+                      <button
+                        className="chess-button"
+                        type="button"
+                        onClick={handleResignClick}
+                      >
+                        Abandon
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+              {isGameActive && !isStoppedDrill && !isPlayersTurn && (
+                <span className="turn-label">
+                  <span>
+                    Waiting<span className="turn-label__detail"> for opponent</span>
+                  </span>
+                  <span className="turn-label-spinner" aria-hidden="true" />
                 </span>
-                <span className="turn-label-spinner" aria-hidden="true" />
-              </span>
+              )}
+              <ConnectedMoveList
+                onNavigate={handleNavigate}
+                messages={moveMessages}
+                onRevealSrsFail={handleRevealSrsFail}
+                revealedSrsFailIndex={reviewFailModal?.moveIndex ?? null}
+                onResign={handleResignClick}
+                isResignDisabled={!isGameActive || chess.isGameOver()}
+                onRevert={handleRevertClick}
+                isRevertDisabled={
+                  moveHistory.length === 0 ||
+                  chess.isGameOver() ||
+                  // A stopped drill is over, and the banner still names the move.
+                  isStoppedDrill ||
+                  (!isRated &&
+                    !isPracticeContinuation &&
+                    !canTransitionMoveLine)
+                }
+                onFlipBoard={flipBoard}
+                onCopyPosition={handleCopyPosition}
+                onReset={handleReset}
+                isGameActive={isGameActive}
+                isInteractionDisabled={isRevertPending}
+                suppressKeyboardNavigation={drillTab === "replies"}
+                materialFen={controlsMaterialFen}
+              />
+              {isGameActive && !isStoppedDrill && isPlayersTurn && (
+                <span className="turn-label">Your turn</span>
+              )}
+              <MaterialDisplay fen={displayedFen} perspective={playerColor} />
+            </MovesColumnPane>
+            {drillTab && (
+              <MovesColumnPane
+                id={drillTabsId}
+                tab="replies"
+                selectedTab={drillTab}
+                sessionId={sessionId}
+              >
+                <DrillReplyTree
+                  openingName={drillAnchorName}
+                  tree={drillReview?.tree ?? NO_REPLY_TREE}
+                  view={drillReview?.view ?? NEW_REPLY_TREE_VIEW}
+                  errorMessage={drillTabError("replies")}
+                  focusMove={drillFocusMove}
+                  hasFocus={drillFocus !== null}
+                  exhaustedFocusFens={drillReview?.exhaustedFocusFens ?? NO_FENS}
+                  disabled={isStartingGame || isLeavingDrill || isPreparingAnalysis}
+                  onViewChange={handleReplyTreeView}
+                  onRefresh={handleRefreshReplies}
+                  onBackToMoves={handleBackToMoves}
+                  onBackToOpening={handleBackToOpening}
+                  onDrillReply={handleDrillReply}
+                  onExplore={handleExploreReply}
+                />
+              </MovesColumnPane>
             )}
-            <ConnectedMoveList
-              onNavigate={handleNavigate}
-              messages={moveMessages}
-              onRevealSrsFail={handleRevealSrsFail}
-              revealedSrsFailIndex={reviewFailModal?.moveIndex ?? null}
-              onResign={handleResignClick}
-              isResignDisabled={!isGameActive || chess.isGameOver()}
-              onRevert={handleRevertClick}
-              isRevertDisabled={
-                moveHistory.length === 0 ||
-                chess.isGameOver() ||
-                // A stopped drill is over, and the banner still names the move.
-                isStoppedDrill ||
-                (!isRated &&
-                  !isPracticeContinuation &&
-                  !canTransitionMoveLine)
-              }
-              onFlipBoard={flipBoard}
-              onCopyPosition={handleCopyPosition}
-              onReset={handleReset}
-              isGameActive={isGameActive}
-              isInteractionDisabled={isRevertPending}
-              materialFen={controlsMaterialFen}
-            />
-            {isGameActive && !isStoppedDrill && isPlayersTurn && (
-              <span className="turn-label">Your turn</span>
-            )}
-            <MaterialDisplay fen={displayedFen} perspective={playerColor} />
           </div>
 
           {isNarrow && hasOpenings && (
@@ -3534,7 +3894,8 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
               scoreChanges={openingScoreChanges}
               scoreStatus={openingScoreStatus}
               pendingScoreIndices={openingLineagePendingScoreIndices}
-              variationSlot={variationPill}
+              variationSlot={drillContext(true)}
+              variationPlaceholder={drillContext(false)}
             />
           )}
         </div>

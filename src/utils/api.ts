@@ -85,6 +85,7 @@ const NUMERIC_SEGMENT = /^\d+$/
 const API_ROUTE_TEMPLATES: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(`^/api/drills/${UUID_SOURCE}/clear$`, 'i'), '/api/drills/{session_id}/clear'],
   [new RegExp(`^/api/drills/${UUID_SOURCE}/progress$`, 'i'), '/api/drills/{session_id}/progress'],
+  [new RegExp(`^/api/drills/${UUID_SOURCE}/reply-tree$`, 'i'), '/api/drills/{session_id}/reply-tree'],
   [new RegExp(`^/api/drills/${UUID_SOURCE}/fail$`, 'i'), '/api/drills/{session_id}/fail'],
   [new RegExp(`^/api/drills/${UUID_SOURCE}/route-check$`, 'i'), '/api/drills/{session_id}/route-check'],
   [new RegExp(`^/api/drills/${UUID_SOURCE}/natural-end$`, 'i'), '/api/drills/{session_id}/natural-end'],
@@ -1053,10 +1054,18 @@ export interface DrillFocus {
   line: string[]
 }
 
-export interface DrillSchedule {
-  kind: 'next'
-  focus: DrillFocus | null
+/** One way to reach an opponent reply, as the reply tree lists it. */
+export interface DrillReplyPick {
+  parent_fen: string
+  uci: string
+  /** From the starting position to `parent_fen`. */
+  line: string[]
 }
+
+export type DrillSchedule =
+  | { kind: 'next'; focus: DrillFocus | null }
+  /** The player chose the reply. The focus is what later picks stay inside. */
+  | { kind: 'explicit'; reply: DrillReplyPick; focus: DrillFocus | null }
 
 /** The opponent reply a scheduled drill practises, and what it was picked under. */
 export interface DrillAssignment {
@@ -1126,6 +1135,65 @@ export interface DrillProgressResponse {
   variations: Record<string, DrillVariationProgress>
 }
 
+/** The version of the reply tree this browser can show. */
+export const REPLY_TREE_VERSION = 1
+
+/** One opponent reply, on one way to it. The same position can appear again elsewhere. */
+export interface DrillTreeReply {
+  id: string
+  /** With its move number, "7.f4". */
+  san: string
+  position_fen: string
+  progress: DrillVariationProgress
+  pick: DrillReplyPick
+  /** Both sides' numbered moves from the opening through this reply. */
+  preview: string
+  /** Whether a drill of this reply can keep the focus the tree was read under. */
+  within_focus: boolean
+  child_group_ids: string[]
+  /** Some of what follows was left out of the response. */
+  children_truncated: boolean
+  /** Null when nothing can be practised below this reply, for the reason beside it. */
+  focus_option: DrillFocus | null
+  focus_unavailable_reason: 'no_book_replies' | 'no_known_move' | null
+}
+
+/** Every eligible opponent reply to one position. */
+export interface DrillTreeGroup {
+  id: string
+  /** Null for a decision at the opening itself. */
+  parent_reply_id: string | null
+  decision_fen: string
+  /** The player's move that led here, "6...e6". Null when the opponent moves first. */
+  player_move: string | null
+  /** Whole-group counts, even when replies below were left out. */
+  cleared: number
+  total: number
+  replies: DrillTreeReply[]
+}
+
+export type DrillTreeEmptyReason =
+  | 'anchor_off_book'
+  | 'anchor_unavailable'
+  | 'no_book_replies'
+  | 'no_known_move'
+
+/** The replies below the chosen opening, and what the player has achieved on each. */
+export interface DrillReplyTree {
+  version: number
+  session_id: string
+  player_color: string
+  anchor: OpeningRootItem & { line: string[] | null; route_mode: DrillRouteMode }
+  focus: DrillFocus | null
+  /** The groups at the opening first, then level by level. */
+  groups: DrillTreeGroup[]
+  /** The decisions this drill passed, up to its last accepted move. */
+  played_group_ids: string[]
+  truncated: boolean
+  root_truncated: boolean
+  empty_reason: DrillTreeEmptyReason | null
+}
+
 export interface DrillSessionContract {
   session_id: string
   mode: string
@@ -1153,6 +1221,8 @@ export interface DrillSessionContract {
   best_run?: number | null
   /** Null for a drill the server did not schedule. Older servers omit it. */
   assignment?: DrillAssignment | null
+  /** Which reply tree the server can send. Older servers omit it and have none. */
+  reply_tree_version?: number
 }
 
 export type DrillRouteStatus = 'on_route' | 'root_reached' | 'failed'
@@ -1613,6 +1683,17 @@ export const getDrillProgress = async (
     `${API_BASE_URL}/api/drills/${sessionId}/progress`,
     { method: 'GET', headers: getAuthHeaders() },
     { fallbackMessage: 'Failed to load drill progress' },
+  )
+}
+
+/** The replies below the drill's opening. The server refuses it while the drill is played. */
+export const getDrillReplyTree = async (
+  sessionId: string,
+): Promise<DrillReplyTree> => {
+  return requestJson<DrillReplyTree>(
+    `${API_BASE_URL}/api/drills/${sessionId}/reply-tree`,
+    { method: 'GET', headers: getAuthHeaders() },
+    { fallbackMessage: 'Failed to load the replies' },
   )
 }
 

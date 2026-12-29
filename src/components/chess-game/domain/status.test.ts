@@ -150,6 +150,14 @@ describe("deriveDrillStopBanner", () => {
     });
   });
 
+  it("shows a drill the player finished after a clear as the clear, not as a stop", () => {
+    expect(deriveDrillStopBanner(null, true)).toEqual({
+      variant: "cleared",
+      headline: "Line cleared",
+      detail: null,
+    });
+  });
+
   it.each<DrillTerminalReason>(["natural_end", null])(
     "returns the neutral variant with no detail for %s",
     (reason) => {

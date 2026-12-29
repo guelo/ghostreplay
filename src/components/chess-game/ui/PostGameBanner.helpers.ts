@@ -70,13 +70,15 @@ export const shouldRenderPostGameBanner = ({
   showPostGamePrompt,
   gameResult,
   isReviewedDrillReturn,
+  isFinishedDrill,
 }: {
   isGameActive: boolean;
   showPostGamePrompt: boolean;
   gameResult: GameResult | null;
   isReviewedDrillReturn?: boolean;
+  isFinishedDrill?: boolean;
 }): boolean => {
-  if (isReviewedDrillReturn) return false;
+  if (isReviewedDrillReturn || isFinishedDrill) return false;
   if (showPostGamePrompt && gameResult) return true;
   return !isGameActive && !showPostGamePrompt;
 };

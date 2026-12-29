@@ -4,6 +4,7 @@ import type {
   OpeningLineageItem,
   OpeningScoreDeltaItem,
 } from "../../../utils/api";
+import DrillFocusLabel from "./DrillFocusLabel";
 import DrillVariationPill from "./DrillVariationPill";
 import OpeningsBar from "./OpeningsBar";
 
@@ -114,6 +115,23 @@ describe("OpeningsBar", () => {
     expect(pill()).toHaveTextContent("2...d6");
     openList();
     expect(pill()).toHaveTextContent("2...d6");
+  });
+
+  it("has the drill's controls once, also while the open bar has a copy of itself", () => {
+    render(
+      <OpeningsBar
+        lineage={lineage}
+        startPly={1}
+        variationSlot={
+          <DrillFocusLabel move="2...d6" openingName="Sicilian" onBack={() => {}} />
+        }
+        variationPlaceholder={<DrillFocusLabel move="2...d6" openingName="Sicilian" />}
+      />,
+    );
+    openList();
+    expect(
+      screen.getAllByRole("button", { name: "Back to Sicilian", hidden: true }),
+    ).toHaveLength(1);
   });
 
   it("follows the game to a new opening while the list is open", () => {

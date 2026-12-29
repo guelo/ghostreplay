@@ -34,6 +34,9 @@ type OpeningsBarProps = {
   pendingScoreIndices?: ReadonlySet<number>;
   /** The drill's current variation, attached below the bar in both states. */
   variationSlot?: ReactNode;
+  /** A copy of the same size without controls, for the hidden bar that holds the place
+   *  of an open one. Only needed when the slot has controls. */
+  variationPlaceholder?: ReactNode;
 };
 
 /** Kept clear between the open list and the bottom of the viewport. */
@@ -129,6 +132,7 @@ const OpeningsBar = ({
   scoreStatus = "ready",
   pendingScoreIndices,
   variationSlot,
+  variationPlaceholder = variationSlot,
 }: OpeningsBarProps) => {
   const listId = useId();
   const [isOpen, setIsOpen] = useState(false);
@@ -268,7 +272,7 @@ const OpeningsBar = ({
         {isOpen && (
           <div className="openings-bar__placeholder" aria-hidden="true">
             <div className="openings-bar__header">{summary}</div>
-            {variationSlot}
+            {variationPlaceholder}
           </div>
         )}
         <div className="openings-bar__panel" ref={panelRef}>

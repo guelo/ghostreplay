@@ -6,7 +6,9 @@ import { render, screen, fireEvent, waitFor, act, within } from "../test/utils";
 import ChessGame from "./ChessGame";
 import { A46_FEN, CYCLIC_LINE, E4_C5_FEN, NF3_D4_FEN, NF3_D4_LINE, fenAfter } from "../openings/__fixtures__/drillLines";
 import { useDrillTallyStore } from "../stores/drillTallyStore";
+import { useDrillReviewStore } from "../stores/drillReviewStore";
 import { useGameStore } from "../stores/useGameStore";
+import { makeReplyTree } from "../test/replyTreeFixture";
 import { STARTING_FEN, MAIA_ELO_BINS, MAIA_BOT_NAMES } from "./chess-game/config";
 import { setMatchMedia } from "../test/setup";
 import { GAME_MOBILE_QUERY } from "../styles/breakpoints";
@@ -70,6 +72,7 @@ vi.mock("../utils/api", async (importOriginal) => {
     abandonDrill: (...args: unknown[]) => abandonDrillMock(...args),
     clearDrill: (...args: unknown[]) => clearDrillMock(...args),
     getDrillProgress: () => getDrillProgressMock(),
+    getDrillReplyTree: (...args: unknown[]) => getDrillReplyTreeMock(...args),
     startDrill: (...args: unknown[]) => startDrillMock(...args),
     getOpeningRoots: (...args: unknown[]) => getOpeningRootsMock(...args),
     fetchCurrentRating: (...args: unknown[]) => fetchCurrentRatingMock(...args),
@@ -101,6 +104,7 @@ vi.mock("../utils/openingDeltaPoll", () => ({
 }));
 
 const evaluatePositionMock = vi.fn();
+const getDrillReplyTreeMock = vi.fn();
 const lookupOpeningByFenMock = vi.fn();
 let stockfishStatus = "ready";
 
@@ -3862,13 +3866,13 @@ describe("ChessGame characterization safeguards", () => {
       fireEvent.click(again);
     });
 
-    // Successful abandonment immediately finalizes the old drill locally, so
-    // the pending replacement is represented by the ended-drill banner rather
-    // than the former live stopped-drill controls. Its replacement actions must
-    // remain disabled until startDrill settles.
+    // Successful abandonment immediately finalizes the old drill locally, but its
+    // result stays on screen until the replacement has started. Its replacement
+    // actions must remain disabled until startDrill settles.
+    await waitFor(() => expect(startDrillMock).toHaveBeenCalledTimes(1));
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: /^new drill$/i }),
+        screen.getByRole("button", { name: /^again$/i }),
       ).toBeDisabled();
       expect(
         screen.getByRole("button", { name: /change drill settings/i }),
@@ -3915,7 +3919,7 @@ describe("ChessGame characterization safeguards", () => {
         owner.source, owner.reconciliationToken,
       );
     });
-    const repeat = screen.getByRole("button", { name: /^new drill$/i });
+    const repeat = screen.getByRole("button", { name: /^again$/i });
     expect(repeat).toBeDisabled();
     // Native disabled buttons suppress React click dispatch. This checks the
     // control, not the separate isStartingGame guard in the repeat handler.
@@ -3929,11 +3933,11 @@ describe("ChessGame characterization safeguards", () => {
       openingScoreDelta: { ...owner, items: [], freshness: "fresh" },
     });
     fireEvent.click(screen.getByRole("button", { name: /close/i }));
-    expect(screen.getByRole("button", { name: /^new drill$/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^again$/i })).toBeEnabled();
     expect(pollFreshOpeningDeltaMock).not.toHaveBeenCalled();
 
     startDrillMock.mockResolvedValueOnce(makeDrillResponse());
-    fireEvent.click(screen.getByRole("button", { name: /^new drill$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^again$/i }));
     await waitFor(() => expect(startDrillMock).toHaveBeenCalledTimes(2));
     expect(captureEventMock).toHaveBeenCalledWith(
       "drill_again_clicked",
@@ -4725,34 +4729,23 @@ describe("ChessGame characterization safeguards", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("failed natural-end restart opens the overlay, preserves gameResult, and restores the banner on cancel", async () => {
+  it("failed natural-end restart keeps the banner and shows the error in place", async () => {
     await reachNaturalEndDrillBanner();
+    const leaves = abandonDrillMock.mock.calls.length;
     startDrillMock.mockRejectedValueOnce(new Error("network down"));
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /another drill/i }));
     });
 
-    // Overlay opens; gameResult preserved (handleNewDrill clears it only on
-    // success), and the banner is hidden while the modal is open.
-    expect(
-      await screen.findByRole("button", { name: /start drill/i }),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("network down")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /another drill/i })).toBeEnabled();
     expect(useGameStore.getState().gameResult).not.toBeNull();
-    expect(
-      screen.queryByRole("button", { name: /another drill/i }),
-    ).not.toBeInTheDocument();
-
-    // Cancelling the overlay restores the natural-end banner.
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /close/i }));
-    });
-    expect(
-      await screen.findByRole("button", { name: /another drill/i }),
-    ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /start drill/i }),
     ).not.toBeInTheDocument();
+    // It was over already, so the server is not told twice.
+    expect(abandonDrillMock).toHaveBeenCalledTimes(leaves);
   });
 
   it("shakes the board and blocks the move on a board CLICK while reviewing a past move (g-1y68 A3)", async () => {
@@ -10429,5 +10422,526 @@ describe("ChessGame drill finish", () => {
     } else {
       await waitFor(() => expect(badge()).toBeInTheDocument());
     }
+  });
+
+  describe("replies below the opening", () => {
+    const FOCUS = { fen: "after 2.Nf3", line: ["e2e4", "e7e5", "g1f3"] };
+    const ASSIGNMENT = {
+      anchor: makeReplyTree().anchor,
+      focus: FOCUS,
+      fallback_reason: null,
+      target: {
+        position_fen: E4_FEN,
+        parent_fen: STARTING_FEN,
+        uci: "e2e4",
+        san: "e4",
+        name: "King's Pawn Game",
+      },
+      route: ["e2e4"],
+      guide_sans: ["e4"],
+    };
+    const STARTED = {
+      session_id: "next-drill",
+      move_line_revision: 0,
+      mode: "drill",
+      drill_state: "active",
+      opening_key: E4_FEN,
+      opening_name: "King's Pawn Game",
+      opening_family: "King's Pawn Game",
+      eco: "B00",
+      depth: 1,
+      player_color: "black",
+      strictness_cp: 25,
+      reply_tree_version: 1,
+    };
+
+    beforeEach(() => {
+      getDrillReplyTreeMock.mockReset();
+      getDrillReplyTreeMock.mockImplementation(async () => makeReplyTree());
+      useDrillReviewStore.getState().clear();
+      useDrillAnalysisStore.setState({ snapshot: null });
+      mockLocation = { state: null, pathname: "/play" };
+    });
+
+    const startWithTree = (overrides: Record<string, unknown> = {}) =>
+      startAtTarget({ drillReplyTreeVersion: 1, ...overrides });
+    // Next waits for this drill's score.
+    const settleScore = () =>
+      act(() => {
+        const state = useGameStore.getState();
+        state.applyPolledOpeningDelta(state.sessionId!, [], state.openingDeltaPollToken);
+      });
+    const missFirst = async () => {
+      mockCoordinator.waitForDrillGrade.mockResolvedValueOnce({
+        grade: "fail",
+        bestMove: "c7c5",
+        source: "position",
+        lossCp: 61,
+        evals: { playedCp: 81, bestCp: 20 },
+      });
+      await drop(MOVES[0]);
+      await waitFor(() =>
+        expect(useGameStore.getState().drillState).toBe("failed"),
+      );
+      settleScore();
+    };
+    const exhausted = () =>
+      new ApiError("Request failed", {
+        status: 422,
+        details: { error_code: "DRILL_FOCUS_EXHAUSTED" },
+      });
+    const tab = (name: "Moves" | "Replies") => screen.getByRole("tab", { name });
+    const clickButton = async (name: string | RegExp) => {
+      const target = await screen.findByRole("button", { name });
+      await act(async () => {
+        fireEvent.click(target);
+      });
+    };
+    const openReplies = async () => {
+      fireEvent.click(tab("Replies"));
+      await screen.findByRole("button", { name: /^2\.Bc4/ });
+    };
+    const pick = async (reply: RegExp) => {
+      await clickButton(reply);
+      await clickButton("Drill this reply");
+      await clickButton("Start");
+    };
+    const schedule = () => startDrillMock.mock.lastCall![0].schedule;
+    const isBoardLive = () =>
+      screen.getByTestId("chessboard").getAttribute("data-allow-dragging") === "true";
+    const expectNoSettings = () =>
+      expect(screen.queryByRole("button", { name: /start drill/i })).toBeNull();
+    const expectNoResignBanner = () => {
+      expect(screen.queryByText(/drill abandoned/i)).toBeNull();
+      expect(screen.queryByText(/resigned/i)).toBeNull();
+      expect(document.querySelector(".has-banner")).toBeNull();
+    };
+
+    it("ends a cleared drill for its replies and keeps the clear on Moves", async () => {
+      startWithTree();
+      await play(0, 3);
+      expect(screen.queryByRole("tab")).toBeNull();
+      await clickButton(/see replies/i);
+
+      await waitFor(() => expect(tab("Replies")).toHaveFocus());
+      expect(tab("Replies")).toHaveAttribute("aria-selected", "true");
+      expect(await screen.findByRole("button", { name: /^2\.Bc4/ })).toBeInTheDocument();
+      expect(abandonDrillMock).toHaveBeenCalledTimes(1);
+      expect(startDrillMock).not.toHaveBeenCalled();
+      expectNoResignBanner();
+
+      fireEvent.click(tab("Moves"));
+      const result = screen.getByRole("region", { name: /^drill finished/i });
+      expect(result).toHaveTextContent(/3 good moves/);
+      expect(result).toHaveTextContent(/This session: 1 cleared/);
+      expect(isBoardLive()).toBe(false);
+      fireEvent.click(tab("Replies"));
+      expect(getDrillReplyTreeMock).toHaveBeenCalledExactlyOnceWith("drill-finish");
+    });
+
+    it("does not end a drill whose latest move is still being graded", async () => {
+      startWithTree();
+      await play(0, 3);
+      const seeReplies = await screen.findByRole("button", { name: /see replies/i });
+      expect(seeReplies).toBeEnabled();
+      mockCoordinator.waitForDrillGrade.mockReturnValueOnce(new Promise(() => {}));
+      await drop(MOVES[3]);
+      expect(seeReplies).toBeDisabled();
+    });
+
+    it("goes straight from a clear to the next drill without reading the replies", async () => {
+      startWithTree();
+      await play(0, 3);
+      startDrillMock.mockResolvedValueOnce(STARTED);
+      await clickButton("Again");
+      await waitFor(() =>
+        expect(useGameStore.getState().sessionId).toBe("next-drill"),
+      );
+      expect(getDrillReplyTreeMock).not.toHaveBeenCalled();
+      expect(screen.queryByRole("tab")).toBeNull();
+    });
+
+    it("keeps the clear when the next drill cannot start", async () => {
+      startWithTree();
+      await play(0, 3);
+      startDrillMock.mockRejectedValueOnce(new Error("offline"));
+      await clickButton("Again");
+
+      expect(tab("Moves")).toHaveAttribute("aria-selected", "true");
+      const result = screen.getByRole("region", { name: /^drill finished/i });
+      expect(result).toHaveTextContent("offline");
+      expect(result).toHaveTextContent(/3 good moves/);
+      expectNoResignBanner();
+      expectNoSettings();
+      expect(isBoardLive()).toBe(false);
+      await openReplies();
+      expect(getDrillReplyTreeMock).toHaveBeenCalledTimes(1);
+      expect(abandonDrillMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("lets a stopped drill's replies be read without leaving it", async () => {
+      startWithTree();
+      await missFirst();
+      expect(tab("Moves")).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("region", { name: /^drill stopped/i })).toBeInTheDocument();
+      await openReplies();
+      await clickButton(/^2\.Bc4/);
+      await clickButton("Drill this reply");
+      await clickButton("Cancel");
+      expect(abandonDrillMock).not.toHaveBeenCalled();
+      expect(startDrillMock).not.toHaveBeenCalled();
+      expect(useGameStore.getState().drillState).toBe("failed");
+      // Nothing in the view that is not shown can be reached.
+      expect(screen.queryByRole("region", { name: /^drill stopped/i })).toBeNull();
+    });
+
+    it("recovers the miss, the tab and the pick when that drill cannot start", async () => {
+      startWithTree();
+      await missFirst();
+      const correction = screen.getByRole("region", { name: /^drill stopped/i }).textContent;
+      await openReplies();
+      startDrillMock.mockRejectedValueOnce(new Error("offline"));
+      await pick(/^2\.Bc4/);
+
+      expect(tab("Replies")).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("alert")).toHaveTextContent("offline");
+      expect(screen.getByRole("group", { name: "Drill 2.Bc4" })).toBeInTheDocument();
+      expectNoResignBanner();
+      expectNoSettings();
+      expect(isBoardLive()).toBe(false);
+      fireEvent.click(tab("Moves"));
+      expect(
+        screen.getByRole("region", { name: /^drill stopped/i }).textContent,
+      ).toBe(correction);
+      expect(useDrillAnalysisStore.getState().snapshot).toMatchObject({
+        sourceSessionId: "drill-finish",
+        warning: expect.any(String),
+      });
+
+      // Its review is the saved one, and opening it does not end the drill again.
+      mockNavigate.mockClear();
+      await clickButton("Analyze");
+      expect(mockNavigate).toHaveBeenCalledWith("/drill-analysis");
+
+      fireEvent.click(tab("Replies"));
+      startDrillMock.mockResolvedValueOnce(STARTED);
+      await clickButton("Start");
+      await waitFor(() =>
+        expect(useGameStore.getState().sessionId).toBe("next-drill"),
+      );
+      expect(abandonDrillMock).toHaveBeenCalledTimes(1);
+      expect(getDrillReplyTreeMock).toHaveBeenCalledTimes(1);
+      expect(useDrillReviewStore.getState().review).toBeNull();
+      expect(screen.queryByRole("tab")).toBeNull();
+    });
+
+    it("sends the picked reply or the explored position, without waiting for the score", async () => {
+      startWithTree();
+      await missFirst();
+      act(() =>
+        useGameStore.getState().setTerminalOpeningDelta("drill-finish", null),
+      );
+      await clickButton("Updating score before another drill");
+      expect(startDrillMock).not.toHaveBeenCalled();
+
+      await openReplies();
+      const [{ replies }] = makeReplyTree().groups;
+      startDrillMock.mockRejectedValue(new Error("offline"));
+      await pick(/^2\.Bc4/);
+      expect(startDrillMock.mock.lastCall![0]).toMatchObject({
+        opening_key: E4_FEN,
+        player_color: "black",
+        strictness: "standard",
+        strictness_cp: 25,
+      });
+      expect(schedule()).toEqual({
+        kind: "explicit",
+        reply: replies[1].pick,
+        focus: null,
+      });
+
+      await clickButton(/^2\.Nf3/);
+      await clickButton("Explore deeper from 2.Nf3");
+      expect(schedule()).toEqual({ kind: "next", focus: replies[0].focus_option });
+    });
+
+    it("does not start twice on a double click", async () => {
+      startWithTree();
+      await missFirst();
+      await openReplies();
+      await clickButton(/^2\.Bc4/);
+      await clickButton("Drill this reply");
+      startDrillMock.mockResolvedValue(STARTED);
+      const start = screen.getByRole("button", { name: "Start" });
+      await act(async () => {
+        start.click();
+        start.click();
+      });
+      await waitFor(() =>
+        expect(useGameStore.getState().sessionId).toBe("next-drill"),
+      );
+      expect(startDrillMock).toHaveBeenCalledTimes(1);
+      expect(abandonDrillMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("stops offering an exhausted position instead of practicing something else", async () => {
+      startWithTree();
+      await missFirst();
+      await openReplies();
+      startDrillMock.mockRejectedValueOnce(
+        exhausted(),
+      );
+      await clickButton(/^2\.Nf3/);
+      await clickButton("Explore deeper from 2.Nf3");
+      expect(screen.getByRole("alert")).toHaveTextContent("2.Nf3");
+      expect(screen.getByRole("button", { name: /^explore deeper/i })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Drill this reply" })).toBeEnabled();
+      expect(startDrillMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the focus for the next drill until the player goes back to the opening", async () => {
+      startWithTree({ drillAssignment: ASSIGNMENT });
+      expect(screen.getByRole("group", { name: "Practice focus" })).toHaveTextContent(
+        "2.Nf3",
+      );
+      await missFirst();
+      startDrillMock.mockRejectedValue(new Error("offline"));
+      await clickButton("Next variation");
+      expect(schedule()).toEqual({ kind: "next", focus: FOCUS });
+
+      const requests = startDrillMock.mock.calls.length;
+      await clickButton("Back to King's Pawn Game");
+      expect(screen.queryByRole("group", { name: "Practice focus" })).toBeNull();
+      expect(startDrillMock).toHaveBeenCalledTimes(requests);
+      expect(useGameStore.getState().drillAssignment?.focus).toEqual(FOCUS);
+      await clickButton("Next variation");
+      expect(schedule()).toEqual({ kind: "next", focus: null });
+    });
+
+    it("offers the way back when the focus itself has nothing left", async () => {
+      startWithTree({ drillAssignment: ASSIGNMENT });
+      await missFirst();
+      startDrillMock.mockRejectedValueOnce(
+        exhausted(),
+      );
+      await clickButton("Next variation");
+      const result = screen.getByRole("region", { name: /^drill stopped/i });
+      const next = within(result).getByRole("button", { name: "Next variation" });
+      expect(next).toBeDisabled();
+      expect(startDrillMock).toHaveBeenCalledTimes(1);
+      fireEvent.click(
+        within(result).getByRole("button", { name: "Back to King's Pawn Game" }),
+      );
+      expect(next).toBeEnabled();
+    });
+
+    it("keeps the focus only for a pick inside it", async () => {
+      const tree = makeReplyTree();
+      tree.groups[0].replies[1].within_focus = false;
+      getDrillReplyTreeMock.mockResolvedValue(tree);
+      startWithTree({ drillAssignment: ASSIGNMENT });
+      await missFirst();
+      await openReplies();
+      startDrillMock.mockRejectedValue(new Error("offline"));
+      await pick(/^3\.Bb5/);
+      expect(schedule()).toMatchObject({ kind: "explicit", focus: FOCUS });
+      await pick(/^2\.Bc4/);
+      expect(schedule()).toMatchObject({ kind: "explicit", focus: null });
+      // Nothing started, so the player is still in the focus.
+      expect(screen.getByRole("group", { name: "Practice focus" })).toBeInTheDocument();
+    });
+
+    const resign = async () => {
+      startWithTree({ drillAssignment: ASSIGNMENT });
+      fireEvent.click(screen.getByRole("button", { name: /resign/i }));
+      fireEvent.click(await screen.findByText("Resign"));
+    };
+    const mate = async () => {
+      naturalEndDrillMock.mockResolvedValue({
+        session_id: "drill-finish",
+        drill_state: "failed",
+        terminal_reason: "natural_end",
+        opening_score_changes: null,
+      });
+      startWithTree({
+        drillAssignment: ASSIGNMENT,
+        // After 1.f3 e5 2.g4 there is 2...Qh4#.
+        liveFen: "rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq g3 0 2",
+        moveHistory: [],
+        drillRootReachedPly: 0,
+      });
+      await drop(["d8", "h4"]);
+    };
+    const endings = [
+      { ending: "a resignation", end: resign, leaves: 1 },
+      { ending: "a natural end", end: mate, leaves: 0 },
+    ];
+    const reachBanner = async (end: () => Promise<void>) => {
+      await end();
+      await waitFor(() => expect(useGameStore.getState().isGameActive).toBe(false));
+      settleScore();
+      expect(await screen.findByRole("tab", { name: "Moves" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      return document.querySelector(".game-end-banner")!;
+    };
+
+    it.each(endings)(
+      "keeps the result banner of $ending when a pick from the replies fails",
+      async ({ end, leaves }) => {
+        const banner = await reachBanner(end);
+        const text = banner.textContent;
+
+        await clickButton(/see replies/i);
+        await waitFor(() => expect(tab("Replies")).toHaveFocus());
+        startDrillMock.mockRejectedValue(new Error("offline"));
+        await pick(/^2\.Bc4/);
+        expect(schedule()).toMatchObject({ kind: "explicit" });
+        expect(screen.getByRole("alert")).toHaveTextContent("offline");
+        expect(screen.getByRole("group", { name: "Drill 2.Bc4" })).toBeInTheDocument();
+
+        await clickButton(/^2\.Nf3/);
+        await clickButton("Explore deeper from 2.Nf3");
+        expect(schedule()).toMatchObject({ kind: "next" });
+        expect(screen.getByRole("alert")).toHaveTextContent("offline");
+        expect(screen.getByRole("button", { name: /^2\.Nf3/ })).toHaveAttribute(
+          "aria-expanded",
+          "true",
+        );
+
+        expect(startDrillMock).toHaveBeenCalledTimes(2);
+        expect(document.querySelector(".game-end-banner")!.textContent).toBe(text);
+        expect(useDrillReviewStore.getState().review?.finished).toBeNull();
+        expectNoSettings();
+        expect(isBoardLive()).toBe(false);
+        expect(abandonDrillMock).toHaveBeenCalledTimes(leaves);
+        expect(getDrillReplyTreeMock).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    // The banner stays on screen beside either tab.
+    it.each(
+      endings.flatMap((ending) =>
+        (["Moves", "Replies"] as const).map((open) => ({ ...ending, open })),
+      ),
+    )(
+      "shows on $open why the banner's next drill could not start after $ending",
+      async ({ end, open }) => {
+        const banner = await reachBanner(end);
+        if (open === "Replies") await openReplies();
+        const next = () =>
+          within(banner as HTMLElement).getByRole("button", { name: "Next variation" });
+        const clickNext = () =>
+          act(async () => {
+            fireEvent.click(next());
+          });
+
+        startDrillMock.mockRejectedValueOnce(new Error("offline"));
+        await clickNext();
+        expect(tab(open)).toHaveAttribute("aria-selected", "true");
+        expect(screen.getByRole("alert")).toHaveTextContent("offline");
+        expect(next()).toBeEnabled();
+        expectNoSettings();
+
+        startDrillMock.mockRejectedValueOnce(exhausted());
+        await clickNext();
+        expect(next()).toBeDisabled();
+        // It is out of use on both tabs, so both say why.
+        for (const name of ["Moves", "Replies", open] as const) {
+          fireEvent.click(tab(name));
+          expect(await screen.findByRole("alert")).toHaveTextContent("2.Nf3");
+        }
+      },
+    );
+
+    it("shows the banner's error on the tab the player has moved to meanwhile", async () => {
+      const banner = await reachBanner(resign);
+      let fail!: (error: Error) => void;
+      startDrillMock.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+      );
+      await act(async () => {
+        fireEvent.click(
+          within(banner as HTMLElement).getByRole("button", { name: "Next variation" }),
+        );
+      });
+      fireEvent.click(tab("Replies"));
+      await act(async () => fail(new Error("offline")));
+      expect(screen.getByRole("alert")).toHaveTextContent("offline");
+    });
+
+    it("starts the next drill without waiting for the missed move's evaluation", async () => {
+      startWithTree();
+      await missFirst();
+      mockCoordinator.waitForAnalysis.mockClear();
+      mockCoordinator.waitForAnalysis.mockReturnValue(new Promise(() => {}));
+      startDrillMock.mockResolvedValueOnce(STARTED);
+      await clickButton("Again");
+      await waitFor(() =>
+        expect(useGameStore.getState().sessionId).toBe("next-drill"),
+      );
+    });
+
+    it("comes back from the analysis to the same tab, selection and replies", async () => {
+      startWithTree();
+      await missFirst();
+      await openReplies();
+      await clickButton(/^2\.Bc4/);
+      fireEvent.click(tab("Moves"));
+      fireEvent.click(tab("Replies"));
+      // The way through "Analyze" is covered elsewhere; this is the state it leaves.
+      cleanup();
+      act(() =>
+        useGameStore.setState({
+          isGameActive: false,
+          drillState: "abandoned",
+          gameResult: { type: "resign", message: "Drill abandoned." },
+        }),
+      );
+      useDrillAnalysisStore.getState().setSnapshot({
+        moves: [],
+        positionAnalysis: {},
+        playerColor: "black",
+        initialMoveIndex: 0,
+        sourceSessionId: "drill-finish",
+      });
+      mockLocation = {
+        state: { returnFromDrillAnalysis: { sourceSessionId: "drill-finish" } },
+        pathname: "/play",
+      };
+      render(<ChessGame />);
+      expect(tab("Replies")).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("button", { name: /^2\.Bc4/ })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      await act(async () => {});
+      expect(getDrillReplyTreeMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([null, 2])("offers no replies with tree version %s", async (version) => {
+      startWithTree({ drillReplyTreeVersion: version });
+      await play(0, 3);
+      expect(screen.queryByRole("button", { name: /see replies/i })).toBeNull();
+      await missNext();
+      settleScore();
+      expect(screen.queryByRole("tab")).toBeNull();
+      expect(screen.getByRole("button", { name: "Again" })).toBeEnabled();
+      expect(getDrillReplyTreeMock).not.toHaveBeenCalled();
+    });
+
+    it("keeps everything else usable when the replies cannot be read", async () => {
+      getDrillReplyTreeMock.mockRejectedValueOnce(new Error("gone"));
+      startWithTree();
+      await missFirst();
+      expect(screen.getByRole("button", { name: "Again" })).toBeEnabled();
+      fireEvent.click(tab("Replies"));
+      await clickButton("Try again");
+      expect(await screen.findByRole("button", { name: /^2\.Bc4/ })).toBeInTheDocument();
+      expect(getDrillReplyTreeMock).toHaveBeenCalledTimes(2);
+    });
   });
 });

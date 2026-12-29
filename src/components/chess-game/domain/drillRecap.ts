@@ -22,9 +22,13 @@ const plural = (count: number, one: string, many: string): string =>
 export const variationStatus = (
   variations: Record<string, DrillVariationProgress> | null,
   positionFen: string,
-): VariationStatus | null => {
-  if (!variations) return null;
-  const progress = variations[positionFen];
+): VariationStatus | null =>
+  variations && progressStatus(variations[positionFen]);
+
+/** An absent position is new. */
+export const progressStatus = (
+  progress: DrillVariationProgress | undefined,
+): VariationStatus => {
   const isCleared = (progress?.clear_count ?? 0) > 0;
   const isMissed = progress?.missed_last_time ?? false;
   return {

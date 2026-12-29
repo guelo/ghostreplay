@@ -1177,6 +1177,60 @@
     color: var(--text-primary);
 }
 
+/* What the next drills are narrowed to. It shares the pill's place, with or without one. */
+
+.drill-context {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    width: 100%;
+    min-width: 0;
+}
+
+.drill-focus {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0 0.75rem;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    padding: 0.2rem 0.55rem;
+    border: 1px solid var(--border-color);
+    border-radius: 0.5rem;
+    background: var(--bg-secondary);
+    font-size: 0.8rem;
+    color: var(--text-primary);
+}
+
+.drill-focus__back {
+    min-width: 0;
+    padding: 0.3rem 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    text-decoration: underline;
+    overflow-wrap: anywhere;
+}
+
+button.drill-focus__back {
+    cursor: pointer;
+}
+
+button.drill-focus__back:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+}
+
+/* In the phone panel it takes a row of its own, whichever way the panel is laid out. */
+.chess-panel > .drill-focus {
+    flex: 0 0 100%;
+    grid-column: 1 / -1;
+}
+
 /* The moves to the target. Beside the move list, not the board, so it never resizes the
    board. The next moves come first, so a long route is cut at the far end. */
 
@@ -1241,6 +1295,21 @@
     font-size: 0.85rem;
     font-weight: 600;
     color: var(--text-primary);
+}
+
+/* Two buttons share a row of small ones, so the strip is no taller than with one button
+   of the usual size. The move list beside a 341px board needs all it can get. */
+.drill-clear-strip .chess-post-game-actions:has(> .chess-button:nth-child(2)) {
+    flex: 1 1 100%;
+    gap: 0.3rem;
+}
+
+.drill-clear-strip .chess-button:not(:only-child) {
+    flex: 1 1 auto;
+    min-height: 30px;
+    padding: 0.15rem 0.3rem;
+    font-size: 0.75rem;
+    line-height: 1.2;
 }
 
 /* A first clear is laid over the summary, which keeps its space, so neither the strip nor
@@ -2063,10 +2132,47 @@
     animation: spin 0.8s linear infinite;
 }
 
-.moves-column > .move-list-container {
+/* The moves, or the replies once a drill is over. Either one gets the whole column below
+   the tabs, so neither has to share its height with the other. */
+
+.moves-pane {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+    min-height: 0;
+}
+
+.moves-pane[hidden] {
+    display: none;
+}
+
+.moves-pane > .move-list-container {
     max-height: none;
     flex: 1;
     min-height: 0;
+}
+
+/* A result can fill the column by itself. The list keeps a usable height, and the view
+   scrolls to it. */
+
+.moves-pane--tabbed {
+    overflow-y: auto;
+}
+
+.moves-pane--tabbed > .move-list-container {
+    min-height: 12rem;
+}
+
+.drill-tabs {
+    flex: none;
+}
+
+.drill-tabs .chess-button.toggle {
+    min-width: 0;
+    padding: 0.35rem 0.5rem;
+    font-size: 0.85rem;
 }
 
 /* Relocated material (mobile portrait only) is hidden by default; the 659px
@@ -2425,8 +2531,19 @@
         box-sizing: border-box;
     }
 
-    .game-page .moves-column > .move-list-container {
+    .game-page .moves-pane > .move-list-container {
         min-height: 0;
+    }
+
+    /* The page scrolls here, not the moves. The replies are as tall as a screen allows
+       without hiding what follows them, and opening a row moves nothing. */
+    .game-page .moves-pane--tabbed {
+        overflow: visible;
+    }
+
+    .game-page .moves-pane--replies {
+        flex: none;
+        height: clamp(240px, 40dvh, 400px);
     }
 
     /* Horizontal list is content-sized — collapse the tall column floor. */
@@ -2436,7 +2553,7 @@
     }
 
     /* Material relocated into the panel + controls row; hide the originals. */
-    .game-page .moves-column > .material-display {
+    .game-page .moves-pane > .material-display {
         display: none;
     }
 
@@ -2638,7 +2755,7 @@
     }
 
     /* A drill message and its buttons share a row. */
-    .game-page .moves-column > .chess-start-error:not(.drill-stop-panel) {
+    .game-page .moves-pane > .chess-start-error:not(.drill-stop-panel) {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -2648,12 +2765,12 @@
         font-size: 0.8rem;
     }
 
-    .game-page .moves-column > .chess-start-error:not(.drill-stop-panel) > p {
+    .game-page .moves-pane > .chess-start-error:not(.drill-stop-panel) > p {
         flex: 1 1 10rem;
         margin: 0;
     }
 
-    .game-page .moves-column > .chess-start-error:not(.drill-stop-panel) .chess-button,
+    .game-page .moves-pane > .chess-start-error:not(.drill-stop-panel) .chess-button,
     .game-page .drill-clear-strip .chess-button {
         min-height: 34px;
         padding: 0.3rem 0.75rem;
@@ -2661,7 +2778,7 @@
     }
 
     .game-page
-        .moves-column
+        .moves-pane
         > .chess-start-error:not(.drill-stop-panel)
         .chess-post-game-actions {
         gap: 0.4rem;
@@ -2671,6 +2788,23 @@
         flex-wrap: nowrap;
         padding: 0.2rem 0.4rem 0.2rem 0.6rem;
         line-height: 1.25;
+    }
+
+    /* The whole page has to stay on one screen during play, with room to lift the open
+       openings list. Side by side, two buttons leave the text half its width, and it
+       then wraps to twice its height. */
+    .game-page
+        .drill-clear-strip
+        .chess-post-game-actions:has(> .chess-button:nth-child(2)) {
+        flex: none;
+        flex-flow: column nowrap;
+        gap: 3px;
+    }
+
+    .game-page .drill-clear-strip .chess-button:not(:only-child) {
+        min-height: 26px;
+        padding: 0.1rem 0.6rem;
+        font-size: 0.75rem;
     }
 
     .game-page .drill-clear-strip__detail {
@@ -2709,7 +2843,7 @@
         position: relative;
     }
 
-    .game-page .moves-column > .turn-label {
+    .game-page .moves-pane > .turn-label {
         position: absolute;
         top: 0.25rem;
         right: 3.5rem;
@@ -2785,7 +2919,7 @@
         padding: 0;
     }
 
-    .game-page:has(.chess-status--drill) .moves-column > .turn-label {
+    .game-page:has(.chess-status--drill) .moves-pane > .turn-label {
         height: 26px;
     }
 

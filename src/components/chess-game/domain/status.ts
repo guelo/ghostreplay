@@ -179,11 +179,12 @@ export const deriveDrillStopBanner = (
   headline: string;
   detail: string | null;
 } => {
-  if (isCleared && reason === "accuracy") {
+  // Without a reason, the player finished the drill after clearing it.
+  if (isCleared && (reason === "accuracy" || reason === null)) {
     return {
       variant: "cleared",
       headline: drillClearText("saved"),
-      detail: DRILL_STOP_COPY.accuracy.detail,
+      detail: reason && DRILL_STOP_COPY.accuracy.detail,
     };
   }
   if (reason !== "accuracy" && reason !== "off_route") {

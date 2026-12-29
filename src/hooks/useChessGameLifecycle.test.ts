@@ -3,7 +3,9 @@ import { Chess } from "chess.js";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { MoveRecord } from "../components/chess-game/domain/movePresentation";
 import { useChessGameLifecycle } from "./useChessGameLifecycle";
-import { useGameStore } from "../stores/useGameStore";
+import { effectiveDrillFocus, useGameStore } from "../stores/useGameStore";
+import { useDrillAnalysisStore } from "../stores/drillAnalysisStore";
+import { useDrillReviewStore } from "../stores/drillReviewStore";
 import { storedDrillAnchor } from "../openings/drillSelection";
 import type { GameAnalysisCoordinator } from "../services/GameAnalysisCoordinator";
 
@@ -36,6 +38,7 @@ vi.mock("../utils/api", () => ({
   ApiError: class ApiError extends Error {},
   naturalEndDrill: (...args: unknown[]) => naturalEndDrillMock(...args),
   getOpeningRoots: (...args: unknown[]) => getOpeningRootsMock(...args),
+  REPLY_TREE_VERSION: 1,
 }));
 
 const getOpeningBookMock = vi.fn();
@@ -178,6 +181,10 @@ const setup = ({
       typeof value === "function" ? value(currentResolvedReview) : value;
   });
   const onGameFinished = vi.fn();
+  const describeDrillDeparture = vi.fn(() => ({
+    correction: null,
+    failedMoveIndex: null as number | null,
+  }));
 
   const { result } = renderHook(() =>
     useChessGameLifecycle({
@@ -209,6 +216,7 @@ const setup = ({
       setResolvedReview,
       setPendingPromotion: vi.fn(),
       onGameFinished,
+      describeDrillDeparture,
     }),
   );
 
@@ -226,6 +234,8 @@ const setup = ({
     setSeedEngineElo,
     setResolvedReview,
     onGameFinished,
+    setEngineMessage,
+    describeDrillDeparture,
     coordinator,
     getResolvedReview: () => currentResolvedReview,
   };
@@ -233,6 +243,8 @@ const setup = ({
 
 beforeEach(() => {
   useGameStore.setState(initialStoreState, true);
+  useDrillReviewStore.getState().clear();
+  useDrillAnalysisStore.setState({ snapshot: null });
   fetchCurrentRatingMock.mockReset();
   fetchCurrentRatingMock.mockResolvedValue({
     current_rating: 1200,
@@ -3392,5 +3404,224 @@ describe("scheduled drills", () => {
       drillLine: null,
       drillGuides: {},
     });
+  });
+
+  const REPLY = { parent_fen: "parent", uci: "d7d6", line: ROUTE };
+
+  it.each([null, assignment.focus])("starts the reply the player picked (focus: %j)", async (focus) => {
+    const { result } = setup();
+    startDrillMock.mockResolvedValueOnce(response);
+    await act(async () => {
+      await result.current.handleNewDrill({ ...options, reply: REPLY, focus });
+    });
+    expect(startDrillMock.mock.lastCall![0]).toMatchObject({
+      opening_key: ANCHOR,
+      schedule: { kind: "explicit", reply: REPLY, focus },
+    });
+  });
+
+  it("hands over the typed error instead of showing it on the start screen", async () => {
+    const { result, setStartError } = setup();
+    const error = new Error("nothing left");
+    const onStartError = vi.fn();
+    startDrillMock.mockRejectedValueOnce(error);
+    await act(async () => {
+      await result.current.handleNewDrill({ ...options, onStartError });
+    });
+    expect(onStartError).toHaveBeenCalledExactlyOnceWith(error);
+    expect(setStartError).not.toHaveBeenCalledWith(expect.any(String));
+  });
+
+  it("forgets a left focus with a new pick, but not with a retry", async () => {
+    const { result } = setup();
+    const start = async (extra: object = {}) => {
+      startDrillMock.mockResolvedValueOnce(response);
+      await act(async () => {
+        await result.current.handleNewDrill({ ...options, ...extra });
+      });
+      abandonDrillMock.mockResolvedValue({ drill_state: "abandoned" });
+    };
+    const focus = () => effectiveDrillFocus(useGameStore.getState());
+    await start();
+    expect(focus()).toEqual(assignment.focus);
+    act(() => useGameStore.getState().setIsDrillFocusExited(true));
+    expect(focus()).toBeNull();
+    await start({ retryOfSessionId: "scheduled" });
+    expect(focus()).toBeNull();
+    await start();
+    expect(focus()).toEqual(assignment.focus);
+  });
+
+  it.each([
+    [1, 1],
+    [undefined, null],
+  ])("remembers which reply tree the server has (%s)", async (reply_tree_version, stored) => {
+    const { result } = setup();
+    startDrillMock.mockResolvedValueOnce({ ...response, reply_tree_version });
+    await act(async () => {
+      await result.current.handleNewDrill(options);
+    });
+    expect(useGameStore.getState().drillReplyTreeVersion).toBe(stored);
+  });
+});
+
+describe("leaving a drill for its replies", () => {
+  const FEN = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
+  const clearedDrill = (overrides: Record<string, unknown> = {}) => {
+    const context = setup({
+      isGameActive: true,
+      isRated: false,
+      moveHistory: [{ san: "e4", uci: "e2e4", fen: FEN }],
+    });
+    useGameStore.setState({
+      drillOpeningKey: "opening",
+      drillState: "root_reached",
+      drillClearStatus: "saved",
+      drillAcceptedPly: 1,
+      drillReplyTreeVersion: 1,
+      ...overrides,
+    });
+    abandonDrillMock.mockResolvedValue({
+      drill_state: "abandoned",
+      opening_score_changes: null,
+    });
+    return context;
+  };
+  const review = () => useDrillReviewStore.getState().review;
+
+  it("ends the drill once and keeps the clear, without a loss", async () => {
+    const { result, coordinator, onGameFinished } = clearedDrill();
+    await act(async () => {
+      await Promise.all([
+        result.current.finishClearedDrill(),
+        result.current.finishClearedDrill(),
+      ]);
+    });
+    expect(abandonDrillMock).toHaveBeenCalledTimes(1);
+    expect(startDrillMock).not.toHaveBeenCalled();
+    expect(review()).toMatchObject({
+      sessionId: "session-123",
+      tab: "replies",
+      finished: { terminalReason: null },
+    });
+    expect(useGameStore.getState()).toMatchObject({
+      isGameActive: false,
+      isRated: false,
+      drillState: "abandoned",
+      drillClearStatus: "saved",
+    });
+    expect(useDrillAnalysisStore.getState().snapshot?.moves).toHaveLength(1);
+    expect(pollFreshOpeningDeltaMock).toHaveBeenCalledExactlyOnceWith(
+      "session-123",
+      "drill_leave",
+    );
+    expect(coordinator.clearSession).not.toHaveBeenCalled();
+    expect(audioPlayMock).not.toHaveBeenCalled();
+    expect(onGameFinished).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an unsaved clear", { drillClearStatus: "saving" }],
+    ["an older server", { drillReplyTreeVersion: null }],
+    ["a tree this browser does not know", { drillReplyTreeVersion: 2 }],
+    ["a move that is still being graded", { drillAcceptedPly: null }],
+    ["a stopped drill", { drillState: "failed" }],
+    ["another exit", { isLeavingDrill: true }],
+    ["an ended drill", { isGameActive: false }],
+  ])("does nothing with %s", async (_name, state) => {
+    const { result } = clearedDrill(state);
+    await act(async () => {
+      await result.current.finishClearedDrill();
+    });
+    expect(abandonDrillMock).not.toHaveBeenCalled();
+    expect(review()).toBeNull();
+  });
+
+  it("leaves the drill playable when it could not be ended", async () => {
+    const { result, setEngineMessage } = clearedDrill();
+    abandonDrillMock.mockReset();
+    abandonDrillMock.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => {
+      await result.current.finishClearedDrill();
+    });
+    expect(setEngineMessage).toHaveBeenLastCalledWith("offline");
+    expect(review()).toBeNull();
+    expect(useGameStore.getState()).toMatchObject({
+      isGameActive: true,
+      isLeavingDrill: false,
+      drillState: "root_reached",
+      gameResult: null,
+    });
+  });
+
+  const options = {
+    openingKey: "opening",
+    playerColor: "white" as const,
+    engineElo: 1000,
+    strictness: "standard" as const,
+    strictnessCp: 25,
+  };
+
+  it("keeps a miss when its replacement fails, and drops it when one starts", async () => {
+    const { result, coordinator, describeDrillDeparture } = clearedDrill({
+      drillState: "failed",
+      drillTerminalReason: "accuracy",
+    });
+    describeDrillDeparture.mockReturnValue({ correction: null, failedMoveIndex: 0 });
+    const published = vi.fn(() => review()?.finished ?? null);
+    vi.mocked(coordinator.clearSession).mockImplementation(() => void published());
+    startDrillMock.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => {
+      await result.current.handleNewDrill({ ...options, onStartError: vi.fn() });
+    });
+    // The live analysis goes away with the session, so the review is saved before that.
+    expect(published).toHaveReturnedWith({ terminalReason: "accuracy", correction: null });
+    expect(useDrillAnalysisStore.getState().snapshot).toMatchObject({
+      sourceSessionId: "session-123",
+      warning: expect.any(String),
+    });
+
+    startDrillMock.mockResolvedValueOnce({
+      session_id: "next",
+      move_line_revision: 0,
+      drill_state: "active",
+      opening_key: "opening",
+      opening_name: "Opening",
+      opening_family: "Opening",
+      eco: null,
+      depth: 1,
+    });
+    await act(async () => {
+      await result.current.handleNewDrill(options);
+    });
+    // It was over already, so it is not ended twice.
+    expect(abandonDrillMock).toHaveBeenCalledTimes(1);
+    expect(review()).toBeNull();
+  });
+
+  it("keeps nothing when leaving fails", async () => {
+    const { result } = clearedDrill({
+      drillState: "failed",
+      drillTerminalReason: "accuracy",
+    });
+    abandonDrillMock.mockReset();
+    abandonDrillMock.mockRejectedValueOnce(new Error("offline"));
+    const onStartError = vi.fn();
+    await act(async () => {
+      await result.current.handleNewDrill({ ...options, onStartError });
+    });
+    expect(startDrillMock).not.toHaveBeenCalled();
+    expect(onStartError).toHaveBeenCalledTimes(1);
+    expect(review()).toBeNull();
+    expect(useGameStore.getState().drillState).toBe("failed");
+  });
+
+  it("forgets the result on reset", async () => {
+    const { result } = clearedDrill();
+    await act(async () => {
+      await result.current.finishClearedDrill();
+    });
+    act(() => result.current.handleReset());
+    expect(review()).toBeNull();
   });
 });

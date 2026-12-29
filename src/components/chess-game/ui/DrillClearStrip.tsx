@@ -25,6 +25,10 @@ type DrillClearStripProps = {
   onAgain: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   againLabel?: string;
   againPending: boolean;
+  /** End the drill and show the replies. Omit when there is no tree to show. */
+  onSeeReplies?: () => void;
+  /** The latest move is still being graded, or taken back. */
+  isSeeRepliesDisabled?: boolean;
   disabled?: boolean;
 };
 
@@ -37,6 +41,8 @@ const DrillClearStrip = ({
   onAgain,
   againLabel,
   againPending,
+  onSeeReplies,
+  isSeeRepliesDisabled = false,
   disabled,
 }: DrillClearStripProps) => (
   <div
@@ -97,6 +103,16 @@ const DrillClearStrip = ({
         pending={againPending}
         disabled={disabled}
       />
+      {onSeeReplies && (
+        <button
+          className="chess-button"
+          type="button"
+          onClick={onSeeReplies}
+          disabled={disabled || isSeeRepliesDisabled}
+        >
+          End &amp; see replies
+        </button>
+      )}
     </div>
   </div>
 );

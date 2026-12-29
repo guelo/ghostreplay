@@ -3,6 +3,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { Chess } from "chess.js";
 import type {
   DrillFocus,
+  DrillReplyPick,
   DrillRouteMode,
   DrillSessionContract,
   DrillStrictness,
@@ -16,6 +17,7 @@ import {
   fetchCurrentRating,
   naturalEndDrill,
   newClientRequestId,
+  REPLY_TREE_VERSION,
   startDrill,
   startGame,
   uploadSessionMoves,
@@ -42,7 +44,17 @@ import {
 import { STARTING_FEN } from "../components/chess-game/config";
 import { validateDrillLine } from "../openings/drillSelection";
 import { settleDrillClear } from "../services/drillClear";
-import { acceptedPlyAfterTakeback } from "../components/chess-game/domain/drillProgress";
+import {
+  publishFinishedDrill,
+  stageDrillDeparture,
+  type DrillDeparture,
+  type StagedDrill,
+} from "../services/drillReview";
+import { useDrillReviewStore } from "../stores/drillReviewStore";
+import {
+  acceptedPlyAfterTakeback,
+  isDrillGradePending,
+} from "../components/chess-game/domain/drillProgress";
 import type { RatingScores } from "../utils/api";
 
 // Upper bound on the final pre-terminal move upload (g-xanz). Keeps a hung or
@@ -180,6 +192,8 @@ type UseChessGameLifecycleArgs = {
    * dramatic win/loss/draw fanfare over the board.
    */
   onGameFinished?: (result: GameResult) => void;
+  /** What the page would forget about a drill once it is left. Read before leaving. */
+  describeDrillDeparture?: () => DrillDeparture;
 };
 
 export const useChessGameLifecycle = ({
@@ -213,6 +227,7 @@ export const useChessGameLifecycle = ({
   clearBlunderBoardOverride,
   clearReviewedDrillReturn,
   onGameFinished,
+  describeDrillDeparture,
 }: UseChessGameLifecycleArgs) => {
   const revertExecutionIdRef = useRef(0);
   // Per-session dedupe for the end-game announcement (audio + fanfare). Set to
@@ -1024,6 +1039,7 @@ export const useChessGameLifecycle = ({
         const s2 = useGameStore.getState();
         // Atomically replace the session and clear its predecessor's delta.
         s2.beginSession(response.session_id, response.move_line_revision);
+        useDrillReviewStore.getState().clear();
         s2.setIsGameActive(true);
         setIsStartingGame(false);
         setShowStartOverlay(false);
@@ -1107,6 +1123,16 @@ export const useChessGameLifecycle = ({
     ],
   );
 
+  // Read when a drill is left, not when this renders: a stop fills it in just before.
+  const describeDepartureRef = useRef(describeDrillDeparture);
+  useEffect(() => {
+    describeDepartureRef.current = describeDrillDeparture;
+  }, [describeDrillDeparture]);
+  const stageDeparture = useCallback((): StagedDrill | null => {
+    const departure = describeDepartureRef.current?.();
+    return departure ? stageDrillDeparture(departure) : null;
+  }, []);
+
   const handleNewDrill = useCallback(
     async (options: {
       openingKey: string;
@@ -1118,11 +1144,22 @@ export const useChessGameLifecycle = ({
       routeMode?: DrillRouteMode;
       /** Narrows which reply the server may pick. */
       focus?: DrillFocus | null;
+      /** The reply the player picked. Without one the server picks. */
+      reply?: DrillReplyPick;
       /** "Retry this line": replay the opponent moves of this earlier drill. */
       retryOfSessionId?: string;
+      /**
+       * Takes over showing why the drill did not start, with the error as it was thrown.
+       * Without it the start screen shows the message.
+       */
+      onStartError?: (error: unknown) => void;
     }) => {
       // Another exit already owns the current drill.
       if (useGameStore.getState().isLeavingDrill) return null;
+      const reportStartError = (error: unknown, message: string) => {
+        if (options.onStartError) options.onStartError(error);
+        else setStartError(message);
+      };
       // Validate a supplied route before touching any live session: a line the
       // server would reject (preferred, or strict off-book auto) must never
       // abandon the drill or game in progress.
@@ -1130,7 +1167,7 @@ export const useChessGameLifecycle = ({
       if (options.routeMode === "prefer_line" || options.line?.length) {
         const validation = validateDrillLine(options.line, options.openingKey);
         if (!validation.ok) {
-          setStartError(validation.reason);
+          reportStartError(new Error(validation.reason), validation.reason);
           return null;
         }
         validatedOpeningKey = validation.targetFen;
@@ -1150,11 +1187,14 @@ export const useChessGameLifecycle = ({
           setResolvedReview(null);
           if (store.drillOpeningKey && store.drillState !== "converted") {
             const abandonedSessionId = store.sessionId;
+            const staged = stageDeparture();
             if (!(await leaveDrill(abandonedSessionId))) {
               setIsStartingGame(false);
               return null;
             }
             coordinator.stopSessionUploads();
+            // Keep the result, in case the replacement cannot start.
+            if (staged) publishFinishedDrill(staged);
             // The backend has ended this drill. Cross the matching client-side
             // terminal boundary before requesting its replacement so a failed
             // start cannot resurrect a playable-but-abandoned board, and so no
@@ -1195,7 +1235,15 @@ export const useChessGameLifecycle = ({
           route_mode: options.routeMode ?? "auto",
           ...(options.retryOfSessionId
             ? { retry_of_session_id: options.retryOfSessionId }
-            : { schedule: { kind: "next", focus: options.focus ?? null } }),
+            : {
+                schedule: options.reply
+                  ? {
+                      kind: "explicit",
+                      reply: options.reply,
+                      focus: options.focus ?? null,
+                    }
+                  : { kind: "next", focus: options.focus ?? null },
+              }),
         });
         // Null from an older server, which drills the chosen opening itself.
         const assignment = response.assignment ?? null;
@@ -1220,6 +1268,13 @@ export const useChessGameLifecycle = ({
         const s = useGameStore.getState();
         // Atomically replace the session and clear its predecessor's delta.
         s.beginSession(response.session_id, response.move_line_revision);
+        useDrillReviewStore.getState().clear();
+        s.setDrillReplyTreeVersion(response.reply_tree_version ?? null);
+        // A retry replays its drill's assignment, focus included. Having gone back to the
+        // whole opening still counts for the drills after it. `s` is the drill before.
+        s.setIsDrillFocusExited(
+          options.retryOfSessionId !== undefined && s.isDrillFocusExited,
+        );
         s.setIsGameActive(true);
         s.setPlayerColor(options.playerColor);
         s.setBoardOrientation(options.playerColor);
@@ -1324,7 +1379,7 @@ export const useChessGameLifecycle = ({
         const message =
           error instanceof Error ? error.message : "Failed to start drill.";
         setEngineMessage(message);
-        setStartError(message);
+        reportStartError(error, message);
         setIsStartingGame(false);
         // Retain reconciled scores; a successfully abandoned drill stays ended.
         return null;
@@ -1336,6 +1391,7 @@ export const useChessGameLifecycle = ({
       clearMoveHighlights,
       finishLocalGame,
       leaveDrill,
+      stageDeparture,
       resetEngine,
       resetOpponentPresentation,
       setBlunderAlert,
@@ -1402,6 +1458,67 @@ export const useChessGameLifecycle = ({
     );
   }, [coordinator, finishLocalGame, leaveDrill]);
 
+  /**
+   * End a drill that is still being played, without replacing it. `staged` keeps its
+   * result on screen instead of the resignation banner. Throws when it could not end.
+   */
+  const endLiveDrill = useCallback(
+    async (finalizingSessionId: string, staged: StagedDrill | null = null) => {
+      const { drillState } = useGameStore.getState();
+      const contract = await leaveDrill(finalizingSessionId);
+      if (!contract) return;
+      coordinator.stopSessionUploads();
+      const s = useGameStore.getState();
+      // Its moves have just become evidence. A miss already polled, and a drill that
+      // never reached its target has nothing to score.
+      if (drillState === "root_reached") {
+        s.setTerminalOpeningDelta(
+          finalizingSessionId,
+          contract.opening_score_changes ?? null,
+        );
+        void pollFreshOpeningDelta(finalizingSessionId, "drill_leave");
+      }
+      if (staged) publishFinishedDrill(staged, { tab: "replies" });
+      // Client lifecycle sentinel, not a mirror of the persisted outcome — see
+      // abandonStoppedDrill (g-drill-failed-overwrite).
+      s.setDrillState("abandoned");
+      s.setIsRated(false);
+      finishLocalGame(
+        { type: "resign", message: "Drill abandoned." },
+        { playEndGameAudio: false, finalizingSessionId },
+      );
+    },
+    [coordinator, finishLocalGame, leaveDrill],
+  );
+
+  /**
+   * "See replies" on a cleared drill: end it and show what is below its opening. The
+   * player keeps the clear, so nothing here asks for confirmation or announces a loss.
+   */
+  const finishClearedDrill = useCallback(async () => {
+    const store = useGameStore.getState();
+    if (
+      !store.sessionId ||
+      !store.isGameActive ||
+      store.isLeavingDrill ||
+      store.drillReplyTreeVersion !== REPLY_TREE_VERSION ||
+      store.drillState !== "root_reached" ||
+      store.drillClearStatus !== "saved" ||
+      // The latest move could still stop the drill or end the game.
+      isDrillGradePending(store.moveHistory, store.drillAcceptedPly, store.playerColor) ||
+      chess.isGameOver()
+    ) {
+      return;
+    }
+    try {
+      await endLiveDrill(store.sessionId, stageDeparture());
+    } catch (error) {
+      setEngineMessage(
+        error instanceof Error ? error.message : "Failed to end the drill.",
+      );
+    }
+  }, [chess, endLiveDrill, setEngineMessage, stageDeparture]);
+
   const handleResign = useCallback(async () => {
     const store = useGameStore.getState();
     if (!store.sessionId || !store.isGameActive || store.isLeavingDrill) {
@@ -1419,27 +1536,7 @@ export const useChessGameLifecycle = ({
 
     try {
       if (store.drillOpeningKey && store.drillState !== "converted") {
-        const contract = await leaveDrill(finalizingSessionId);
-        if (!contract) return;
-        coordinator.stopSessionUploads();
-        const s = useGameStore.getState();
-        // Its moves have just become evidence. A miss already polled, and a drill that
-        // never reached its target has nothing to score.
-        if (store.drillState === "root_reached") {
-          s.setTerminalOpeningDelta(
-            finalizingSessionId,
-            contract.opening_score_changes ?? null,
-          );
-          void pollFreshOpeningDelta(finalizingSessionId, "drill_leave");
-        }
-        // Client lifecycle sentinel, not a mirror of the persisted outcome — see
-        // abandonStoppedDrill (g-drill-failed-overwrite).
-        s.setDrillState("abandoned");
-        s.setIsRated(false);
-        finishLocalGame(
-          { type: "resign", message: "Drill abandoned." },
-          { playEndGameAudio: false, finalizingSessionId },
-        );
+        await endLiveDrill(finalizingSessionId);
         return;
       }
 
@@ -1495,9 +1592,8 @@ export const useChessGameLifecycle = ({
     }
   }, [
     chess,
-    coordinator,
+    endLiveDrill,
     finishLocalGame,
-    leaveDrill,
     uploadFullMoveHistoryBeforeEnd,
     setEngineMessage,
   ]);
@@ -1564,6 +1660,7 @@ export const useChessGameLifecycle = ({
     store.setDrillStrictnessCp(null);
     // An exit still in flight sees a different session and will not do this itself.
     store.clearDrillProgress();
+    useDrillReviewStore.getState().clear();
     setShowRevertWarning(false);
     setShowResignWarning(false);
     clearMoveHighlights();
@@ -1630,6 +1727,7 @@ export const useChessGameLifecycle = ({
     handleShowStartOverlay,
     handleViewAnalysis,
     abandonStoppedDrill,
+    finishClearedDrill,
     // Exposed so the drill accuracy-fail path (in ChessGame) can apply the same
     // bounded full-history upload barrier before requesting its terminal delta.
     uploadFullMoveHistoryBeforeEnd,

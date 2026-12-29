@@ -172,8 +172,31 @@
     font-size: 12px;
     line-height: 1.2;
 }
-.openings-bar--open .openings-bar__panel .drill-variation {
+.openings-bar--open .openings-bar__panel .drill-variation,
+.openings-bar--open .openings-bar__panel .drill-focus {
     border-bottom-left-radius: 0;
+}
+/* The focus goes on a line of its own below the variation, or alone. */
+.openings-bar .drill-context {
+    gap: 0;
+}
+.openings-bar .drill-context .drill-variation {
+    min-height: 26px;
+    padding-bottom: 0;
+    border-radius: 0;
+}
+.openings-bar .drill-focus {
+    align-items: center;
+    min-height: 32px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 0 0 var(--openings-radius) var(--openings-radius);
+    background: var(--openings-tint);
+    font-size: 12px;
+    line-height: 1.2;
+}
+.openings-bar .drill-focus__back {
+    padding: 8px 0;
 }
 .openings-bar .drill-variation__line {
     flex: none;
@@ -218,7 +241,8 @@
     );
     pointer-events: none;
 }
-.drill-variation + .openings-bar__popover::after {
+.drill-variation + .openings-bar__popover::after,
+.drill-context + .openings-bar__popover::after {
     background: radial-gradient(
         circle at 100% 100%,
         transparent 8.5px,

@@ -1,5 +1,5 @@
 import { memo } from "react";
-import type { MouseEvent as ReactMouseEvent } from "react";
+import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import type {
   DrillClearStatus,
   DrillMiss,
@@ -32,6 +32,8 @@ type DrillStopActionsProps = {
   onRetryLine?: () => void;
   onAnotherDrill: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   anotherDrillLabel?: string;
+  /** The server has nothing left to pick. Everything else stays usable. */
+  isAnotherDrillUnavailable?: boolean;
   /** Open the setup overlay to change drill settings (gear button). */
   onAnotherDrillSettings: () => void;
   onAnalyze: () => void;
@@ -50,6 +52,8 @@ type DrillStopActionsProps = {
   drillAgainPending?: boolean;
   /** Non-blocking error (e.g. abandon failed) shown above the actions. */
   errorMessage?: string | null;
+  /** A way out of that error. */
+  errorAction?: ReactNode;
 };
 
 const MissLine = ({
@@ -74,6 +78,7 @@ const DrillStopActions = ({
   onRetryLine,
   onAnotherDrill,
   anotherDrillLabel,
+  isAnotherDrillUnavailable = false,
   onAnotherDrillSettings,
   onAnalyze,
   analyzeEnabled,
@@ -82,6 +87,7 @@ const DrillStopActions = ({
   disabled,
   drillAgainPending = false,
   errorMessage,
+  errorAction,
 }: DrillStopActionsProps) => {
   // Bordered, icon-led banner: the durable reason for the stop (g-kfc6w) and,
   // when the board rewound to show one, the correction in chess notation
@@ -118,7 +124,7 @@ const DrillStopActions = ({
     <div
       className="chess-start-error drill-stop-panel"
       role="region"
-      aria-label="Drill stopped — choose next action"
+      aria-label={`Drill ${terminalReason === null && clearStatus === "saved" ? "finished" : "stopped"} — choose next action`}
     >
       <div className={`drill-stop-banner drill-stop-banner--${variant}`}>
         <div className="drill-stop-banner__header">
@@ -153,6 +159,7 @@ const DrillStopActions = ({
           {errorMessage}
         </p>
       )}
+      {errorMessage && errorAction}
       <div className="chess-post-game-actions">
         {isRetryPrimary && retryButton}
         <span className="drill-again-group">
@@ -161,7 +168,7 @@ const DrillStopActions = ({
             label={anotherDrillLabel}
             pending={drillAgainPending}
             primary={!isRetryPrimary}
-            disabled={isPreparing || disabled}
+            disabled={isPreparing || disabled || isAnotherDrillUnavailable}
           />
           <button
             className="drill-settings-gear"

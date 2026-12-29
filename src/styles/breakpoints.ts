@@ -19,3 +19,12 @@ export const GAME_MOBILE_MAX_WIDTH = 659;
 
 /** Media-query string form of {@link GAME_MOBILE_MAX_WIDTH}. */
 export const GAME_MOBILE_QUERY = `(max-width: ${GAME_MOBILE_MAX_WIDTH}px)`;
+
+/**
+ * Width at/below which the /play panel drops under the board and the moves column narrows
+ * to 180–240px. Mirrors the `@media (max-width: 1099px)` block in ChessGame.css.
+ */
+export const GAME_COMPACT_MAX_WIDTH = 1099;
+
+/** Media-query string form of {@link GAME_COMPACT_MAX_WIDTH}. */
+export const GAME_COMPACT_QUERY = `(max-width: ${GAME_COMPACT_MAX_WIDTH}px)`;
