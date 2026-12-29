@@ -171,26 +171,32 @@ it.each([
   expect((result.stdout + result.stderr).includes(tempRoot)).toBe(failure === 'backend')
 }, 30_000)
 
-// What `gh run list` reports for the pushed commit; `error` stands for no answer.
+// `gate` is what `gh run list` reports for the pushed commit; `error` stands for no answer.
 const MASTER = 'HEAD:refs/heads/master'
 const CI = 'HEAD:refs/heads/ci/g-example'
+const OTHER = 'HEAD:refs/heads/other'
 it.each([
-  { push: 'a ci/ branch', refs: [CI], gate: 'error', runs: false },
-  { push: 'master, gate green', refs: [MASTER], gate: 'success', runs: false },
-  { push: 'both, gate green', refs: [CI, MASTER], gate: 'success', runs: false },
-  { push: 'master, gate red', refs: [MASTER], gate: 'failure', runs: true },
-  { push: 'master, gate unfinished', refs: [MASTER], gate: '', runs: true },
-  { push: 'master, no gate run', refs: [MASTER], gate: 'null', runs: true },
-  { push: 'master, GitHub unreachable', refs: [MASTER], gate: 'error', runs: true },
-  { push: 'master, only its parent green', refs: [MASTER], gate: 'success', gateFor: 'HEAD~1', runs: true },
-  { push: 'a ci/ branch and master, gate red', refs: [CI, MASTER], gate: 'failure', runs: true },
-  { push: 'a ci/ branch and another branch', refs: [CI, 'HEAD:refs/heads/other'], gate: 'success', runs: true },
-  { push: 'master, gate green, and another branch', refs: [MASTER, 'HEAD:refs/heads/other'], gate: 'success', runs: true },
-  { push: 'a ci/ branch on another remote', to: 'elsewhere', refs: [CI], gate: 'success', runs: true },
-])('runs the local gate unless GitHub checks the push: $push', ({ to = 'origin', refs, gate, gateFor = 'HEAD', runs }) => {
+  { push: 'a ci/ branch', refs: [CI], gate: 'error', outcome: 'pushed' },
+  { push: 'master, gate green', refs: [MASTER], gate: 'success', outcome: 'pushed' },
+  { push: 'both, gate green', refs: [CI, MASTER], gate: 'success', outcome: 'pushed' },
+  { push: 'nothing new', refs: ['HEAD~1:refs/heads/existing'], gate: 'error', outcome: 'pushed' },
+  { push: 'master, gate red', refs: [MASTER], gate: 'failure', outcome: 'refused' },
+  { push: 'master, gate unfinished', refs: [MASTER], gate: '', outcome: 'refused' },
+  { push: 'master, no gate run', refs: [MASTER], gate: 'null', outcome: 'refused' },
+  { push: 'master, GitHub unreachable', refs: [MASTER], gate: 'error', outcome: 'refused' },
+  { push: 'master, only its parent green', refs: [MASTER], gate: 'success', gateFor: 'HEAD~1', outcome: 'refused' },
+  { push: 'a ci/ branch and master, gate red', refs: [CI, MASTER], gate: 'failure', outcome: 'refused' },
+  { push: 'another branch and master, gate red', refs: [OTHER, MASTER], gate: 'failure', outcome: 'refused' },
+  { push: 'another branch', refs: [OTHER], gate: 'success', outcome: 'checked here' },
+  { push: 'a ci/ branch and another branch', refs: [CI, OTHER], gate: 'success', outcome: 'checked here' },
+  { push: 'master, gate green, and another branch', refs: [MASTER, OTHER], gate: 'success', outcome: 'checked here' },
+  { push: 'a ci/ branch on another remote', to: 'elsewhere', refs: [CI], gate: 'success', outcome: 'checked here' },
+])('$push: $outcome', ({ to = 'origin', refs, gate, gateFor = 'HEAD', outcome }) => {
   const { main, remote, record, gateEnv } = setup()
+  git(main, 'push', '-q', '--no-verify', remote, 'HEAD:refs/heads/existing')
   git(main, 'remote', 'add', to, remote)
   git(main, 'commit', '-qm', 'second')
+  const head = git(main, 'rev-parse', 'HEAD')
   const gh = path.join(scratch, 'bin/gh')
   fs.writeFileSync(gh, `#!/bin/sh
 cat >/dev/null
@@ -198,15 +204,24 @@ cat >/dev/null
 case "$*" in *"--commit $GATE_SHA "*) echo "$GATE" ;; *) echo null ;; esac
 `)
   fs.chmodSync(gh, 0o755)
+  const remoteRefs = () => git(scratch, '--git-dir', remote, 'for-each-ref')
+  const before = remoteRefs()
   const result = spawnSync('git', ['push', to, ...refs], {
     cwd: main,
     env: { ...gateEnv, GATE: gate, GATE_SHA: git(main, 'rev-parse', gateFor) },
     encoding: 'utf8',
     timeout: 30_000,
   })
-  expect(result.status, result.stdout + result.stderr).toBe(0)
+  const output = result.stdout + result.stderr
   const gates = fs.existsSync(record) ? fs.readFileSync(record, 'utf8').trim().split('\n').length : 0
-  expect(gates).toBe(runs ? 7 : 0)
+  expect(gates, output).toBe(outcome === 'checked here' ? 7 : 0)
+  if (outcome === 'refused') {
+    expect(result.status, output).toBe(1)
+    expect(remoteRefs()).toBe(before)
+    expect(output).toContain(gate === 'error' ? 'could not ask GitHub' : `scripts/land.sh <bead-id> ${head}`)
+  } else {
+    expect(result.status, output).toBe(0)
+  }
 }, 30_000)
 
 it('removes only the backend temp roots that earlier gates left over a day ago', () => {

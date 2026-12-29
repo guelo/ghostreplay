@@ -14,31 +14,42 @@ while IFS= read -r git_env_var; do
 done <<< "$git_local_env_vars"
 
 # scripts/land.sh has GitHub run these checks instead, on exactly the commit being
-# landed (.github/workflows/gate.yml). Skip them here only if every ref in this push is
-# a ci/ branch, which lands nothing, or is master at a commit whose newest gate run
-# passed. Anything else, or no answer from GitHub, runs them here.
+# landed (.github/workflows/gate.yml), so for pushes to origin:
 #
-# Git gives the hook the remote's name and URL, and one line per ref on stdin.
-checked_on_github() {
-  local local_oid remote_ref conclusion refs=0
+# - master takes only a commit whose newest gate run passed. A ruleset on GitHub rejects
+#   any other, so refuse it here at once instead of after the whole local gate.
+# - ci/ branches land nothing. GitHub tests them after the push.
+# - Any other ref runs the checks here. A push with nothing to send has no refs.
+#
+# Git gives the hook the remote's name and URL, and one line per ref on stdin. Without
+# those arguments, as when the hook is run by hand, the checks always run.
+if (($# == 2)) && [[ $1 == origin ]]; then
+  check_here=false
   while read -r _ local_oid remote_ref _; do
-    refs=$((refs + 1))
     case $remote_ref in
       refs/heads/ci/*) ;;
       refs/heads/master)
         # Without /dev/null, gh could read the remaining refs.
-        conclusion=$(gh run list --commit "$local_oid" --json workflowName,conclusion \
-          --jq 'map(select(.workflowName == "gate"))[0].conclusion' </dev/null) || return 1
-        [[ $conclusion == success ]] || return 1
+        if ! conclusion=$(gh run list --commit "$local_oid" --json workflowName,conclusion \
+          --jq 'map(select(.workflowName == "gate"))[0].conclusion' </dev/null); then
+          printf 'Push refused: could not ask GitHub whether %s passed its gate. Try again.\n' \
+            "$local_oid" >&2
+          exit 1
+        fi
+        if [[ $conclusion != success ]]; then
+          printf 'Push refused: %s has not passed the GitHub gate, which master requires.\n' \
+            "$local_oid" >&2
+          printf 'To test and land it: scripts/land.sh <bead-id> %s\n' "$local_oid" >&2
+          exit 1
+        fi
         ;;
-      *) return 1 ;;
+      *) check_here=true ;;
     esac
   done
-  ((refs > 0))
-}
-if (($# == 2)) && [[ $1 == origin ]] && checked_on_github; then
-  printf 'GitHub CI checks this push, so the local gate is skipped.\n'
-  exit 0
+  if [[ $check_here == false ]]; then
+    printf 'Nothing in this push needs the local gate, so it is skipped.\n'
+    exit 0
+  fi
 fi
 
 # Turn Node deprecations and rejected promises into hard failures. ESLint and
