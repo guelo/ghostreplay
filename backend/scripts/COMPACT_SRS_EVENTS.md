@@ -45,8 +45,9 @@ variant are registered in `backend/pg_gate_plugin.py`.
 Local rehearsal uses isolated Homebrew clusters created with `initdb -A trust
 --no-locale -E UTF8`, listening only on loopback, under
 `/private/tmp/g-srs-gates-pg15` (port 55445) and
-`/private/tmp/g-srs-gates-pg18` (port 55446). PostgreSQL 15 matches the CI major;
-18 matches the documented release major. A local 18.4 run is not a claim about
+`/private/tmp/g-srs-gates-pg18` (port 55446). PostgreSQL 15 matched the CI major
+at the time (CI has since moved to PostgreSQL 18); 18 matches the documented
+release major. A local 18.4 run is not a claim about
 the installed patch level or settings of a live Railway database.
 
 Final rehearsal on 2026-09-24: **394 passed, zero skipped** on PostgreSQL
