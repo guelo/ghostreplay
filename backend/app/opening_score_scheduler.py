@@ -373,11 +373,15 @@ class OpeningScoreScheduler:
                 immediate=False,
                 source=trigger,
             )
-        if self.auto_start:
-            try:
-                self.start()
-            except Exception:
-                logger.exception("opening score scheduler start failed; recompute will not run")
+            # Same lock hold as the ``_shutdown`` check, so a ``shutdown`` landing
+            # here cannot be undone by starting a worker after it returned.
+            if self.auto_start:
+                try:
+                    self._start_locked()
+                except Exception:
+                    logger.exception(
+                        "opening score scheduler start failed; recompute will not run"
+                    )
 
     def refresh_now(
         self,
@@ -407,11 +411,12 @@ class OpeningScoreScheduler:
             if self._shutdown:
                 return False
             seq = self._enqueue_locked(key, immediate=True, source=trigger)
-        try:
-            self.start()
-        except Exception:
-            logger.exception("opening score scheduler start failed; refresh_now aborting")
-            return False
+            # Same lock hold as the ``_shutdown`` check; see ``request_recompute``.
+            try:
+                self._start_locked()
+            except Exception:
+                logger.exception("opening score scheduler start failed; refresh_now aborting")
+                return False
         with self._cond:
             while True:
                 if self._shutdown:
@@ -498,13 +503,26 @@ class OpeningScoreScheduler:
         Recompute code never runs on this caller's thread, so ``timeout`` remains
         enforceable even when a recompute hangs. Raises ``TimeoutError`` if the
         system has not gone quiescent within the bound.
+
+        Starts the worker if it never ran, but does not restart a stopped scheduler:
+        raises ``RuntimeError`` if one still has work queued and no worker to run it.
         """
         deadline = self.clock() + timeout
-        self.start()
+        with self._lock:
+            if not self._shutdown:
+                self._start_locked()
         while True:
             with self._cond:
                 if not self._pending and not self._inflight:
                     return
+                if (
+                    self._shutdown
+                    and self._pending
+                    and (self._thread is None or not self._thread.is_alive())
+                ):
+                    raise RuntimeError(
+                        "opening score scheduler is stopped with work still queued"
+                    )
                 remaining = deadline - self.clock()
                 if remaining <= 0:
                     raise TimeoutError("flush_pending did not reach quiescence")
@@ -537,23 +555,31 @@ class OpeningScoreScheduler:
     def start(self) -> None:
         """Idempotent start. Re-creates a worker thread after a prior shutdown."""
         with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                return
-            self._shutdown = False
-            thread = threading.Thread(
-                target=self._worker_loop,
-                name="opening-score-scheduler",
-                daemon=True,
-            )
-            try:
-                # Keep publication and start atomic. The worker may begin and
-                # block on this lock, but no concurrent caller can replace it.
-                thread.start()
-            except Exception:
-                self._thread = None
+            if self._thread is None or not self._thread.is_alive():
                 self._shutdown = False
-                raise
-            self._thread = thread
+                self._start_locked()
+
+    def _start_locked(self) -> None:
+        """Start the worker unless one is alive. Caller must hold the lock.
+
+        Never clears ``_shutdown``: only ``start`` may bring a stopped scheduler
+        back, so callers on the enqueue path check the latch under this same hold.
+        """
+        if self._thread is not None and self._thread.is_alive():
+            return
+        thread = threading.Thread(
+            target=self._worker_loop,
+            name="opening-score-scheduler",
+            daemon=True,
+        )
+        try:
+            # Keep publication and start atomic. The worker may begin and block
+            # on this lock, but no concurrent caller can replace it.
+            thread.start()
+        except Exception:
+            self._thread = None
+            raise
+        self._thread = thread
 
     def shutdown(self, drain: bool = True, timeout: float = 30.0) -> None:
         """Stop accepting work and wait boundedly for the worker to exit.

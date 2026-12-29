@@ -1092,7 +1092,7 @@ def stop_scheduler_daemon(singleton) -> bool:
 
     Unlatching is the part that is easy to omit and impossible to notice:
     ``shutdown()`` latches ``_shutdown``, and every ``enqueue`` returns on that flag
-    BEFORE it would call ``start()``. A singleton left latched therefore silently
+    BEFORE it would start a worker. A singleton left latched therefore silently
     drops work for the whole rest of the process, and a later test asserting on
     enqueue behaviour passes against a dead object.
 
@@ -1137,13 +1137,13 @@ def _stop_leaked_scheduler_daemons():
 
     The bound-alias patches above stop the DEFAULT path, but a test that deliberately
     binds a real facade (to prove the endpoint survives a scheduler fault) still
-    reaches ``enqueue`` -> ``start()``. Containment belongs here, at the boundary,
-    rather than in each such test: bounding the daemon's life to the test that started
-    it is what keeps the failure attributable.
+    reaches ``enqueue``, which starts the worker. Containment belongs here, at the
+    boundary, rather than in each such test: bounding the daemon's life to the test
+    that started it is what keeps the failure attributable.
 
     Stopping alone is NOT enough to leave the singleton reusable. ``shutdown()``
     latches ``_shutdown = True``, and every ``enqueue`` returns on that flag BEFORE it
-    would call ``start()`` — so a latched singleton silently drops work for the whole
+    would start a worker — so a latched singleton silently drops work for the whole
     rest of the run, and a later test asserting on enqueue behaviour would pass
     against a dead object. Clearing the flag after the join restores exactly the
     post-construction state (``_thread`` is already None and ``_pending`` was dropped

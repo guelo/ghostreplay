@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import anyio
 import pytest
@@ -394,17 +394,28 @@ def test_distinct_sessions_each_run_with_own_session():
     assert all(s.closed for s in sessions)
 
 
-def test_enqueue_swallows_start_failure(monkeypatch):
+def test_enqueue_swallows_and_reports_start_failure(caplog):
     run = _RecordingSideEffects()
     sched, _ = _make_scheduler(_FakeClock(), run, auto_start=True)
+    emitted: list[str] = []
 
-    def boom(self):
-        raise RuntimeError("thread start failed")
+    def emit(*, outcome, **fields):
+        # A telemetry write must never hold up another request's enqueue.
+        assert not sched._lock.locked()
+        emitted.append(outcome)
 
-    monkeypatch.setattr(SessionEvidenceScheduler, "start", boom)
-    sid = uuid.uuid4()
-    # enqueue swallows the start failure internally (no propagation).
-    sched.enqueue(sid, 1, "white", [_move(1, "white")])
+    with (
+        patch.object(evidence_mod.srs_telemetry, "emit", emit),
+        patch.object(
+            threading.Thread, "start", side_effect=RuntimeError("thread start failed")
+        ),
+    ):
+        sched.enqueue(uuid.uuid4(), 1, "white", [_move(1, "white")])
+
+    assert emitted == ["queued", "worker_start_failed"]
+    assert "session evidence scheduler start failed" in caplog.text
+    assert "thread start failed" in caplog.text  # the traceback is kept
+    assert sched._thread is None
 
 
 def test_facade_swallows_enqueue_failure(monkeypatch):
@@ -591,6 +602,20 @@ def test_thread_integration_real_worker_runs_side_effects():
     finally:
         sched.shutdown(drain=True, timeout=5.0)
     assert all(s.closed for s in sessions)
+
+
+def test_flush_pending_starts_a_worker_that_never_ran():
+    run = _RecordingSideEffects()
+    sched, _ = _make_scheduler(time.monotonic, run, quiet_window=60.0)
+    sid = uuid.uuid4()
+    sched.enqueue(sid, 1, "white", [_move(1, "white")])
+    assert sched._thread is None
+
+    try:
+        sched.flush_pending(timeout=5.0)
+        assert [call["session_id"] for call in run.calls] == [sid]
+    finally:
+        sched.shutdown(drain=False, timeout=5.0)
 
 
 def test_flush_pending_times_out_on_wedged_run():

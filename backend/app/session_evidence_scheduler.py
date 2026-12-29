@@ -191,6 +191,7 @@ class SessionEvidenceScheduler:
         Best-effort: a thread-start failure is swallowed and logged so it can
         never propagate into the ``/moves`` handler.
         """
+        start_error: Exception | None = None
         with self._cond:
             rejected = self._shutdown
             if rejected:
@@ -204,23 +205,26 @@ class SessionEvidenceScheduler:
                     session_id, user_id, player_color, moves, run_opportunity, is_final,
                     sources or {"upload_final" if is_final else "upload_ordinary"},
                 )
+                # Same lock hold as the ``_shutdown`` check, so a ``shutdown`` landing
+                # here cannot be undone by starting a worker after it returned.
+                if self.auto_start:
+                    try:
+                        self._start_locked()
+                    except Exception as exc:
+                        start_error = exc  # reported below, outside the lock
         # The worker can finish before this write. Store outcomes only advance,
         # and equal-stage coalesced writes merge source labels.
         srs_telemetry.emit(**observation)
-        if rejected:
-            return
-        if self.auto_start:
-            try:
-                self.start()
-            except Exception:
-                srs_telemetry.emit(
-                    observation_id=str(uuid.uuid4()), session_id=session_id,
-                    sources=sources or {"worker"},
-                    outcome="worker_start_failed" if observation["outcome"] == "queued" else "not_requested",
-                )
-                logger.exception(
-                    "session evidence scheduler start failed; side effects will not run"
-                )
+        if start_error is not None:
+            srs_telemetry.emit(
+                observation_id=str(uuid.uuid4()), session_id=session_id,
+                sources=sources or {"worker"},
+                outcome="worker_start_failed" if observation["outcome"] == "queued" else "not_requested",
+            )
+            logger.error(
+                "session evidence scheduler start failed; side effects will not run",
+                exc_info=start_error,
+            )
 
     # ------------------------------------------------------------------
     # Synchronous test surface
@@ -253,13 +257,26 @@ class SessionEvidenceScheduler:
         Side effects never run on this caller's thread, so ``timeout`` remains
         enforceable even when a run hangs. Raises ``TimeoutError`` if the system
         has not gone quiescent within the bound.
+
+        Starts the worker if it never ran, but does not restart a stopped scheduler:
+        raises ``RuntimeError`` if one still has work queued and no worker to run it.
         """
         deadline = self.clock() + timeout
-        self.start()
+        with self._lock:
+            if not self._shutdown:
+                self._start_locked()
         while True:
             with self._cond:
                 if not self._pending and not self._inflight:
                     return
+                if (
+                    self._shutdown
+                    and self._pending
+                    and (self._thread is None or not self._thread.is_alive())
+                ):
+                    raise RuntimeError(
+                        "session evidence scheduler is stopped with work still queued"
+                    )
                 remaining = deadline - self.clock()
                 if remaining <= 0:
                     raise TimeoutError("flush_pending did not reach quiescence")
@@ -277,23 +294,31 @@ class SessionEvidenceScheduler:
     def start(self) -> None:
         """Idempotent start. Re-creates a worker thread after a prior shutdown."""
         with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                return
-            self._shutdown = False
-            thread = threading.Thread(
-                target=self._worker_loop,
-                name="session-evidence-scheduler",
-                daemon=True,
-            )
-            try:
-                # Keep publication and start atomic. The worker may begin and block
-                # on this lock, but no concurrent caller can replace it.
-                thread.start()
-            except Exception:
-                self._thread = None
+            if self._thread is None or not self._thread.is_alive():
                 self._shutdown = False
-                raise
-            self._thread = thread
+                self._start_locked()
+
+    def _start_locked(self) -> None:
+        """Start the worker unless one is alive. Caller must hold the lock.
+
+        Never clears ``_shutdown``: only ``start`` may bring a stopped scheduler
+        back, so callers on the enqueue path check the latch under this same hold.
+        """
+        if self._thread is not None and self._thread.is_alive():
+            return
+        thread = threading.Thread(
+            target=self._worker_loop,
+            name="session-evidence-scheduler",
+            daemon=True,
+        )
+        try:
+            # Keep publication and start atomic. The worker may begin and block
+            # on this lock, but no concurrent caller can replace it.
+            thread.start()
+        except Exception:
+            self._thread = None
+            raise
+        self._thread = thread
 
     def shutdown(self, drain: bool = True, timeout: float = 30.0) -> None:
         """Stop accepting work and wait boundedly for the worker to exit.

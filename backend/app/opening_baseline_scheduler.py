@@ -147,13 +147,16 @@ class OpeningBaselineScheduler:
                 self._pending[session_id] = entry
             entry.enqueue_count += 1
             self._cond.notify_all()
-        if self.auto_start:
-            try:
-                self.start()
-            except Exception:
-                logger.exception(
-                    "opening baseline scheduler start failed; baseline will not be captured"
-                )
+            # Same lock hold as the ``_shutdown`` check, so a ``shutdown`` landing
+            # here cannot be undone by starting a worker after it returned.
+            if self.auto_start:
+                try:
+                    self._start_locked()
+                except Exception:
+                    logger.exception(
+                        "opening baseline scheduler start failed; "
+                        "baseline will not be captured"
+                    )
 
     # ------------------------------------------------------------------
     # Synchronous test surface
@@ -187,23 +190,31 @@ class OpeningBaselineScheduler:
     def start(self) -> None:
         """Idempotent start. Re-creates a worker thread after a prior shutdown."""
         with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                return
-            self._shutdown = False
-            thread = threading.Thread(
-                target=self._worker_loop,
-                name="opening-baseline-scheduler",
-                daemon=True,
-            )
-            try:
-                # Keep publication and start atomic. The worker may begin and block
-                # on this lock, but no concurrent caller can replace it.
-                thread.start()
-            except Exception:
-                self._thread = None
+            if self._thread is None or not self._thread.is_alive():
                 self._shutdown = False
-                raise
-            self._thread = thread
+                self._start_locked()
+
+    def _start_locked(self) -> None:
+        """Start the worker unless one is alive. Caller must hold the lock.
+
+        Never clears ``_shutdown``: only ``start`` may bring a stopped scheduler
+        back, so callers on the enqueue path check the latch under this same hold.
+        """
+        if self._thread is not None and self._thread.is_alive():
+            return
+        thread = threading.Thread(
+            target=self._worker_loop,
+            name="opening-baseline-scheduler",
+            daemon=True,
+        )
+        try:
+            # Keep publication and start atomic. The worker may begin and block
+            # on this lock, but no concurrent caller can replace it.
+            thread.start()
+        except Exception:
+            self._thread = None
+            raise
+        self._thread = thread
 
     def shutdown(self, drain: bool = True, timeout: float = 30.0) -> None:
         """Stop accepting work and wait boundedly for the worker to exit.

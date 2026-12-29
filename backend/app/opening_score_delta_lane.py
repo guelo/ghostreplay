@@ -216,14 +216,16 @@ class OpeningScoreDeltaLane:
                 if previous is not None
                 else DeltaLaneEnqueueOutcome.ENQUEUED
             )
-
-        if self.auto_start:
-            try:
-                self.start()
-            except Exception:
-                logger.exception(
-                    "opening score delta lane start failed; scoped delta will not run"
-                )
+            # Same lock hold as the ``_shutdown`` check, so a ``shutdown`` landing
+            # here cannot be undone by starting a worker after it returned.
+            if self.auto_start:
+                try:
+                    self._start_locked()
+                except Exception:
+                    logger.exception(
+                        "opening score delta lane start failed; "
+                        "scoped delta will not run"
+                    )
         return outcome
 
     def _log_overflow(
@@ -328,13 +330,27 @@ class OpeningScoreDeltaLane:
             self._run_one(key, entry)
 
     def flush_pending(self, timeout: float = 30.0) -> None:
-        """Force pending work due and wait boundedly for lane quiescence."""
+        """Force pending work due and wait boundedly for lane quiescence.
+
+        Starts the worker if it never ran, but does not restart a stopped lane:
+        raises ``RuntimeError`` if one still has work queued and no worker to run it.
+        """
         deadline = self.clock() + timeout
-        self.start()
+        with self._lock:
+            if not self._shutdown:
+                self._start_locked()
         while True:
             with self._cond:
                 if not self._pending and not self._inflight:
                     return
+                if (
+                    self._shutdown
+                    and self._pending
+                    and (self._thread is None or not self._thread.is_alive())
+                ):
+                    raise RuntimeError(
+                        "opening score delta lane is stopped with work still queued"
+                    )
                 remaining = deadline - self.clock()
                 if remaining <= 0:
                     raise TimeoutError(
@@ -349,22 +365,32 @@ class OpeningScoreDeltaLane:
     def start(self) -> None:
         """Idempotently start, recreating the one worker after shutdown."""
         with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                return
-            self._shutdown = False
-            self._cancel_pending = False
-            thread = threading.Thread(
-                target=self._worker_loop,
-                name="opening-score-delta-lane",
-                daemon=True,
-            )
-            try:
-                thread.start()
-            except Exception:
-                self._thread = None
+            if self._thread is None or not self._thread.is_alive():
                 self._shutdown = False
-                raise
-            self._thread = thread
+                self._cancel_pending = False
+                self._start_locked()
+
+    def _start_locked(self) -> None:
+        """Start the worker unless one is alive. Caller must hold the lock.
+
+        Never clears ``_shutdown``: only ``start`` may bring a stopped scheduler
+        back, so callers on the enqueue path check the latch under this same hold.
+        """
+        if self._thread is not None and self._thread.is_alive():
+            return
+        thread = threading.Thread(
+            target=self._worker_loop,
+            name="opening-score-delta-lane",
+            daemon=True,
+        )
+        try:
+            # Keep publication and start atomic. The worker may begin and block
+            # on this lock, but no concurrent caller can replace it.
+            thread.start()
+        except Exception:
+            self._thread = None
+            raise
+        self._thread = thread
 
     def shutdown(self, drain: bool = True, timeout: float = 30.0) -> None:
         """Stop accepting work and boundedly drain or cancel pending attempts.
@@ -374,12 +400,19 @@ class OpeningScoreDeltaLane:
         backoff so it retains its normal recovery opportunity within the caller's
         timeout.
         """
-        if drain:
-            # Start before taking the shutdown latch even when the queue is empty.
-            # That closes the small accept-without-worker race for a concurrent
-            # enqueue between a pending-state check and setting ``_shutdown``.
-            self.start()
         with self._cond:
+            if drain and self._pending:
+                # Queued work can lack a worker if ``auto_start`` is off or an
+                # earlier start failed. A failure here must not skip the latch
+                # below, or the next enqueue would start a worker after teardown.
+                try:
+                    self._start_locked()
+                except Exception:
+                    logger.exception(
+                        "opening score delta lane start failed during shutdown; "
+                        "pending_keys=%s will not be drained",
+                        len(self._pending),
+                    )
             self._shutdown = True
             self._cancel_pending = not drain
             cancelled_keys = len(self._pending) if not drain else 0

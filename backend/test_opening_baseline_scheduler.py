@@ -1141,15 +1141,16 @@ def test_session_closed_when_job_raises_and_later_enqueue_runs():
     assert sessions[1].closed is True
 
 
-def test_enqueue_swallows_auto_start_failure(monkeypatch):
+def test_enqueue_swallows_auto_start_failure(caplog):
     sched, _ = _make_scheduler(auto_start=True)
 
-    def boom(self):
-        raise RuntimeError("thread start failed")
+    with patch.object(
+        threading.Thread, "start", side_effect=RuntimeError("thread start failed")
+    ):
+        sched.enqueue(uuid.uuid4(), 1, "white")
 
-    monkeypatch.setattr(OpeningBaselineScheduler, "start", boom)
-    # enqueue swallows the start failure internally (no propagation).
-    sched.enqueue(uuid.uuid4(), 1, "white")
+    assert "opening baseline scheduler start failed" in caplog.text
+    assert sched._thread is None
 
 
 def test_daemon_containment_leaves_the_singleton_reusable():

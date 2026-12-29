@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import anyio
 import pytest
@@ -400,16 +400,17 @@ def test_lifecycle_two_start_shutdown_cycles():
     assert (999, "white") not in recompute.calls
 
 
-def test_start_failure_is_swallowed_by_facade(monkeypatch):
+def test_start_failure_is_swallowed_by_request_recompute(caplog):
     recompute = _RecordingRecompute()
     sched, _ = _make_scheduler(_FakeClock(), recompute, auto_start=True)
 
-    def boom(self):
-        raise RuntimeError("thread start failed")
+    with patch.object(
+        threading.Thread, "start", side_effect=RuntimeError("thread start failed")
+    ):
+        sched.request_recompute(1, "white", source=_TRIGGER)
 
-    monkeypatch.setattr(OpeningScoreScheduler, "start", boom)
-    # request_recompute swallows the start failure internally.
-    sched.request_recompute(1, "white", source=_TRIGGER)
+    assert "opening score scheduler start failed" in caplog.text
+    assert sched._thread is None
 
 
 def test_retry_safe_start_after_thread_start_raises(monkeypatch):
@@ -682,9 +683,11 @@ def test_refresh_now_returns_false_on_recompute_exception():
 def test_refresh_now_returns_false_on_worker_start_failure_without_blocking():
     recompute = _RecordingRecompute()
     sched, _ = _make_scheduler(time.monotonic, recompute)
-    sched.start = Mock(side_effect=RuntimeError("cannot start worker"))
     started = time.monotonic()
-    assert sched.refresh_now(1, "white", timeout=5.0, source=_TRIGGER) is False
+    with patch.object(
+        threading.Thread, "start", side_effect=RuntimeError("cannot start worker")
+    ):
+        assert sched.refresh_now(1, "white", timeout=5.0, source=_TRIGGER) is False
     # Must not block for the full timeout waiting on a worker that never runs.
     assert time.monotonic() - started < 1.0
 
