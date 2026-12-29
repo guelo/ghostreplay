@@ -34,6 +34,20 @@ The required PostgreSQL gate command (CI and the release rehearsal) is::
     GHOSTREPLAY_TEST_PG_MAINT_URL="postgresql://.../postgres" \\
     pytest -m pg_gate --strict-markers -rs
 
+The require flag and a narrowed selection are mutually exclusive by design: the
+flag asserts that the COMPLETE manifest ran, which a node id, ``-k`` or single-file
+selection cannot satisfy, so the collection guards reject it. To run a subset (to
+retry one failed test, say), unset the flag and keep both database URLs::
+
+    env -u GHOSTREPLAY_REQUIRE_PG_TESTS \\
+    GHOSTREPLAY_TEST_PG_URL="postgresql://.../ghostreplay_test" \\
+    GHOSTREPLAY_TEST_PG_MAINT_URL="postgresql://.../postgres" \\
+    pytest -rs path/to/test_file.py::test_name
+
+Leave out ``-m pg_gate`` there, because it deselects a test that does not carry the
+marker (the gate's own self-tests in ``test_pg_gate_plugin.py``, for example). A
+subset run is not gate evidence, and without the flag a missing URL skips again.
+
 Every invocation that selects either an ``@pg_gate`` test or one of the known
 shared-schema PostgreSQL fixtures takes a session-scoped, two-key advisory lock when
 the test URL is configured. The fixture check includes the deliberately unmarked
@@ -129,6 +143,17 @@ def _pg_maint_url() -> str | None:
 def _require_pg() -> bool:
     """True when missing PostgreSQL URLs must FAIL rather than skip."""
     return os.getenv("GHOSTREPLAY_REQUIRE_PG_TESTS") == "1"
+
+
+# Closing line of every required-mode collection error. The guards are right to
+# reject a narrowed selection; this says what to do instead of doubting them.
+# Conditional, because the same errors fire on a complete run when a gated test was
+# renamed, deleted or left unmarked, and unsetting the flag is the wrong fix there.
+_SUBSET_HINT = (
+    "\nIf you meant to run a subset, unset GHOSTREPLAY_REQUIRE_PG_TESTS, set "
+    "GHOSTREPLAY_TEST_PG_URL and GHOSTREPLAY_TEST_PG_MAINT_URL, and select by node "
+    "id without -m pg_gate; the flag means the complete manifest ran."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -794,13 +819,16 @@ def pytest_collection_modifyitems(
         raise pytest.UsageError(
             "GHOSTREPLAY_REQUIRE_PG_TESTS=1 but no @pg_gate tests were selected; "
             "the PostgreSQL release gate would report success with zero coverage."
+            + _SUBSET_HINT
         )
     collected_ids = {_gate_identity(item.nodeid) for item in gated}
     missing = sorted(REQUIRED_PG_GATE_TESTS - collected_ids)
     if missing:
         raise pytest.UsageError(
             "@pg_gate manifest incomplete under GHOSTREPLAY_REQUIRE_PG_TESTS=1; "
-            "these required test identities were not collected: " + ", ".join(missing)
+            "these required test identities were not collected: "
+            + ", ".join(missing)
+            + _SUBSET_HINT
         )
     collected_cases = {item.nodeid for item in gated if "[" in item.nodeid}
     missing_cases = sorted(REQUIRED_PG_GATE_PARAM_CASES - collected_cases)
@@ -809,6 +837,7 @@ def pytest_collection_modifyitems(
             "@pg_gate matrix incomplete under GHOSTREPLAY_REQUIRE_PG_TESTS=1; "
             "these required parametrized cases were not collected: "
             + ", ".join(missing_cases)
+            + _SUBSET_HINT
         )
 
 

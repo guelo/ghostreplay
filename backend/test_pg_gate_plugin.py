@@ -279,6 +279,7 @@ def test_empty_gated_selection_raises_usage_error(pytester, monkeypatch):
     result = _run_nested(pytester, "--strict-markers")
     assert result.ret == pytest.ExitCode.USAGE_ERROR
     assert "no @pg_gate tests were selected" in _combined(result)
+    assert "If you meant to run a subset, unset GHOSTREPLAY_REQUIRE_PG_TESTS" in _combined(result)
 
 
 # ---------------------------------------------------------------------------
@@ -308,6 +309,7 @@ def test_incomplete_function_manifest_names_missing_identity(pytester, monkeypat
     combined = _combined(result)
     assert "manifest incomplete" in combined
     assert "test_synth.py::test_absent" in combined
+    assert "If you meant to run a subset, unset GHOSTREPLAY_REQUIRE_PG_TESTS" in combined
 
 
 # ---------------------------------------------------------------------------
@@ -338,6 +340,7 @@ def test_incomplete_matrix_names_missing_case(pytester, monkeypatch):
     combined = _combined(result)
     assert "matrix incomplete" in combined
     assert "test_synth.py::test_matrix[missing_case]" in combined
+    assert "If you meant to run a subset, unset GHOSTREPLAY_REQUIRE_PG_TESTS" in combined
 
 
 # ---------------------------------------------------------------------------

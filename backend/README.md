@@ -123,6 +123,10 @@ GHOSTREPLAY_TEST_PG_MAINT_URL="postgresql://.../postgres" \
 pytest -m pg_gate --strict-markers -rs
 ```
 
+`GHOSTREPLAY_REQUIRE_PG_TESTS=1` means the complete manifest ran, so it rejects a
+narrowed selection by design. To run a subset, unset it, keep both URLs, and select
+by node id without `-m pg_gate`.
+
 `GHOSTREPLAY_TEST_PG_URL` (or the legacy `TEST_DATABASE_URL_PG`) is never dropped.
 When a run selects at least one `@pg_gate` test or a known shared-schema PostgreSQL
 fixture and the URL is configured, an autouse session fixture opens a dedicated
