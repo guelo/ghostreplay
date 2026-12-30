@@ -40,7 +40,8 @@ every move:
 - **Default.** maia3-23m plays on a measured curve
   (`DEFAULT_TEMPERATURE_CURVES` in `app/maia3_client.py`; the measurement is
   `docs/analysis/maia3-temperature-curve-2026-11-23.md`). maia3-5m was not
-  measured and plays at temperature 1.
+  measured and plays at temperature 1. An evener curve was tested and not adopted:
+  `docs/analysis/maia3-even-ladder-2026-12-29.md`.
 - **`MAIA3_TEMPERATURE_CURVE`** replaces the curve for whichever model is
   configured. It takes `elo:temperature` anchors such as `600:0.75,1500:1.0`;
   the temperature is linear between two anchors and flat outside them.
