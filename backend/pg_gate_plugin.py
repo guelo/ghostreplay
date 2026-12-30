@@ -651,6 +651,8 @@ REQUIRED_PG_GATE_TESTS = frozenset({
     # failed pg_try_advisory_lock while the first owns a committed sentinel row, and
     # both pass only if Alembic/TRUNCATE stays blocked until the first process releases.
     "test_pg_gate_plugin.py::test_pg_schema_lease_serializes_two_pytest_invocations",
+    # The unmarked legacy suites migrate an empty shared database (g-pg-cache-db-order).
+    "test_pg_gate_plugin.py::test_pg_legacy_suite_migrates_an_empty_database",
 })
 
 # The SRS/moves cross-root lock matrix must run all four session/blunder lock
@@ -658,6 +660,8 @@ REQUIRED_PG_GATE_TESTS = frozenset({
 # the matrix (e.g. the both-FOR-UPDATE deadlock case) fails the gate rather than
 # quietly shrinking it.
 REQUIRED_PG_GATE_PARAM_CASES = frozenset({
+    "test_pg_gate_plugin.py::test_pg_legacy_suite_migrates_an_empty_database[analysis-cache]",
+    "test_pg_gate_plugin.py::test_pg_legacy_suite_migrates_an_empty_database[position-analysis]",
     "test_drill_scheduler_pg.py::test_pg_starts_at_once_get_different_targets[2-2-False]",
     "test_drill_scheduler_pg.py::test_pg_starts_at_once_get_different_targets[2-2-True]",
     "test_drill_scheduler_pg.py::test_pg_starts_at_once_get_different_targets[1-1-False]",
@@ -1077,9 +1081,9 @@ def _selected_run_needs_pg_schema_lease(session: pytest.Session) -> bool:
 def _pg_schema_lease(request: pytest.FixtureRequest):
     """Hold exclusive schema ownership for a selected PostgreSQL-backed run.
 
-    Autouse scope is load-bearing: two legacy suites build their own engines rather
-    than requesting ``pg_engine`` or carrying ``@pg_gate``. Fixture-name detection
-    protects those tests too. Holding through session teardown keeps their cleanup
+    Autouse covers ``@pg_gate`` tests that use only ``pg_migration_db`` and so never
+    request this fixture. The two unmarked legacy suites take the lease through
+    ``pg_engine``. Holding through session teardown keeps every suite's cleanup
     inside the same ownership boundary. The post-deselection item check is equally
     important: an ambient, stale PostgreSQL URL must not make a genuinely SQLite-only
     selection connect to PostgreSQL.

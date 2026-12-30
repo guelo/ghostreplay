@@ -13,7 +13,6 @@ from app.analysis_cache_repo import (
     UnsupportedDialectError,
     write_analysis_cache_rows,
 )
-from app.database_url import _normalize_postgres_scheme
 from app.analysis_profiles import (
     CANONICAL_PROFILE_ID,
     IDENTITY_FIELDS,
@@ -758,8 +757,11 @@ pg_required = pytest.mark.skipif(
 
 
 @pytest.fixture
-def pg_db():
-    url = _normalize_postgres_scheme(_pg_url())
+def pg_db(pg_engine):
+    # ``pg_engine`` migrates the shared database to head. Never create tables from
+    # the models here: on an empty database that leaves an unversioned schema which
+    # breaks Alembic for every later PostgreSQL test in the run.
+    #
     # Pin READ COMMITTED explicitly (it is the Postgres default, so this is a
     # no-op for the existing tests) so the coordinated multi-connection TOCTOU
     # tests below have a load-bearing, non-drifting isolation contract: the
@@ -768,14 +770,13 @@ def pg_db():
     # The engine binds both the writer's internal sessions and the helper
     # connections, so both are pinned; the seams additionally assert
     # ``SHOW transaction_isolation`` so a pool/env default change fails loudly.
-    engine = create_engine(url, isolation_level="READ COMMITTED")
+    engine = create_engine(pg_engine.url, isolation_level="READ COMMITTED")
 
     # Neutralize the analysis_cache -> evidence_epoch bump trigger for this
-    # dedicated test engine. On the alembic-migrated schema (what CI runs, and
-    # what a shared migrated DB leaves behind for this fixture's checkfirst
-    # create) every INSERT/DELETE/UPDATE on analysis_cache fires an AFTER
-    # STATEMENT trigger that does `UPDATE evidence_epoch SET value=value+1 WHERE
-    # id=1`, taking a row lock on the singleton epoch row held until commit. That
+    # dedicated test engine. On the migrated schema every INSERT/DELETE/UPDATE on
+    # analysis_cache fires an AFTER STATEMENT trigger that does
+    # `UPDATE evidence_epoch SET value=value+1 WHERE id=1`, taking a row lock on
+    # the singleton epoch row held until commit. That
     # turns the epoch row into a global serializer for ALL analysis_cache writes:
     # the writer parked at the TOCTOU lock seam (mid-transaction) holds it, so the
     # helper's *committed* concurrent delete/recreate deadlocks against it and the
@@ -783,20 +784,13 @@ def pg_db():
     # user triggers per-connection (the epoch bump is orthogonal to the
     # analysis_cache ON CONFLICT / FOR UPDATE row semantics these tests assert),
     # so the writer and helper no longer contend on the epoch row. It is scoped to
-    # this engine and vanishes on dispose(); it is a no-op on the model-`create()`
-    # schema, which has no such trigger.
+    # this engine and vanishes on dispose().
     @event.listens_for(engine, "connect")
     def _disable_user_triggers(dbapi_conn, _record):  # pragma: no cover - thin
         cur = dbapi_conn.cursor()
         cur.execute("SET session_replication_role = replica")
         cur.close()
 
-    try:
-        conn = engine.connect()
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"PostgreSQL not reachable: {exc}")
-    conn.close()
-    AnalysisCache.__table__.create(engine, checkfirst=True)
     with engine.begin() as cleanup:
         cleanup.execute(AnalysisCache.__table__.delete())
     Factory = sessionmaker(bind=engine)

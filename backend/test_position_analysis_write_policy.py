@@ -19,7 +19,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 import app.analysis_profiles as profiles
-from app.database_url import _normalize_postgres_scheme
 from app.analysis_profiles import (
     IDENTITY_FIELDS,
     get_profile,
@@ -546,15 +545,11 @@ pg_required = pytest.mark.skipif(
 
 
 @pytest.fixture
-def pg_pos_factory():
-    url = _normalize_postgres_scheme(_PG_URL)
-    engine = create_engine(url)
-    try:
-        conn = engine.connect()
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"PostgreSQL not reachable: {exc}")
-    conn.close()
-    PositionAnalysisRow.__table__.create(engine, checkfirst=True)
+def pg_pos_factory(pg_engine):
+    # ``pg_engine`` migrates the shared database to head. Never create tables from
+    # the models here: on an empty database that leaves an unversioned schema which
+    # breaks Alembic for every later PostgreSQL test in the run.
+    engine = create_engine(pg_engine.url)
     with engine.begin() as cleanup:
         cleanup.execute(PositionAnalysisRow.__table__.delete())
     Factory = sessionmaker(bind=engine)

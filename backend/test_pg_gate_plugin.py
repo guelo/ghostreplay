@@ -937,6 +937,53 @@ def test_pg_schema_lease_serializes_two_pytest_invocations(pg_migration_db, tmp_
     assert "Acquired PostgreSQL pytest schema lease" in outputs["second"]
 
 
+@pytest.mark.pg_gate
+@pytest.mark.parametrize(
+    "node_id",
+    [
+        pytest.param(
+            "test_analysis_cache_repo.py::test_verdict_matrix_pg",
+            id="analysis-cache",
+        ),
+        pytest.param(
+            "test_position_analysis_write_policy.py"
+            "::test_pg_concurrent_replace_stronger_always_wins",
+            id="position-analysis",
+        ),
+    ],
+)
+def test_pg_legacy_suite_migrates_an_empty_database(pg_migration_db, node_id):
+    """An unmarked legacy suite that runs first must leave a migrated database.
+
+    If its fixture creates tables from the models instead, the database has no
+    Alembic version, and every later ``pg_engine`` test fails with DuplicateTable.
+    """
+    env = {**os.environ}
+    env.pop("GHOSTREPLAY_REQUIRE_PG_TESTS", None)
+    env.pop("TEST_DATABASE_URL_PG", None)
+    env["DATABASE_URL"] = pg_migration_db
+    env["GHOSTREPLAY_TEST_PG_URL"] = pg_migration_db
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", node_id],
+        cwd=str(_BACKEND_DIR),
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+    )
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+    assert "1 passed" in proc.stdout, proc.stdout
+
+    engine = create_engine(pg_migration_db)
+    try:
+        with engine.connect() as connection:
+            assert connection.scalar(text("SELECT to_regclass('alembic_version')")), (
+                f"{node_id} left an unversioned schema"
+            )
+    finally:
+        engine.dispose()
+
+
 def test_manifest_matches_real_pg_gate_collection():
     """Drift guard: the shipped manifest must equal the actual ``@pg_gate``
     decorations. Because the required-mode collection guard is dormant in the
