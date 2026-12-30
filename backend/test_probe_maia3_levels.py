@@ -63,6 +63,14 @@ def test_mate_in_one_is_found_on_the_board(tmp_path):
     assert sample.columns[("human", "decisive")] == [0.0]
 
 
+def test_a_lichess_game_that_went_on_after_a_third_repetition_is_counted():
+    there_and_back = ("g1f3", "g8f6", "f3g1", "f6g8")
+    moves = (*there_and_back * 2, "f2f3", "e7e5")  # the start position occurred three times
+    playable, found = levels.move_errors((moves, 0, {"g2g4": -1000, "e2e4": 0}))
+    assert playable
+    assert (found["g2g4"]["mate1"], found["e2e4"]["mate1"]) == (1, 0)
+
+
 @pytest.mark.parametrize("stored", ["", "e7e5"])
 def test_a_missing_score_stops_the_run(tmp_path, stored):
     p = position("e2e4", human="e7e5")

@@ -21,6 +21,8 @@ from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+import chess
+
 from app.maia3_client import DEFAULT_TEMPERATURE_CURVES, ELO_BINS
 from scripts import probe_maia3 as probe
 from scripts import probe_maia3_games as games
@@ -63,7 +65,9 @@ def move_errors(job: tuple[tuple[str, ...], int, dict[str, int]]) -> tuple[bool,
     moves, before, after = job
     if before < games.PLAYABLE:
         return False, {}
-    board = games.replay(moves)
+    board = chess.Board()
+    for move in moves:  # not games.replay: a Lichess game may go on after a third repetition
+        board.push_uci(move)
     out = {}
     for move, value in after.items():
         board.push_uci(move)
