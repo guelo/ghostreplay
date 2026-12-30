@@ -55,7 +55,6 @@ function renderLineage(
     pendingScoreIndices?: ReadonlySet<number>;
     activeMoveIndex?: number | null;
     revealIdentity?: string;
-    hideScoreChangeBadges?: boolean;
     streakRecords?: ReadonlyMap<string, number> | null;
   } = {},
 ) {
@@ -72,7 +71,6 @@ function renderLineage(
         pendingScoreIndices={handlers.pendingScoreIndices}
         activeMoveIndex={handlers.activeMoveIndex}
         revealIdentity={handlers.revealIdentity}
-        hideScoreChangeBadges={handlers.hideScoreChangeBadges}
         streakRecords={handlers.streakRecords}
         onSelectRoot={onSelectRoot}
         onStartDrill={onStartDrill}
@@ -397,25 +395,6 @@ describe("GameOpeningLineage", () => {
       } finally {
         vi.useRealTimers();
       }
-    });
-
-    it("can hide the badge without losing a new opening's score", () => {
-      renderLineage([makeItem({ opening_key: "k1", score: null })], {
-        hideScoreChangeBadges: true,
-        scoreChanges: [
-          makeChange({
-            opening_key: "k1",
-            before: null,
-            after: 38,
-            delta: null,
-            is_new: true,
-          }),
-        ],
-      });
-      const card = screen.getByRole("button", { name: /Opening/ });
-      expect(within(card).getByText("38")).toBeInTheDocument();
-      expect(within(card).queryByRole("img", { name: /score/i })).toBeNull();
-      expect(card).not.toHaveAccessibleName(/now 38/);
     });
 
     it("announces a downward outcome", () => {

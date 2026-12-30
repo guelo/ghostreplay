@@ -170,6 +170,29 @@ describe("OpeningsBar", () => {
         scoreChanges={[change({})]}
       />,
     );
-    expect(toggle()).toHaveAccessibleName(/31 Grade B$/);
+    expect(toggle()).toHaveAccessibleName(
+      /31 Grade B Score increased by 19, now 31$/,
+    );
+  });
+
+  it("marks only the openings whose score visibly changed", () => {
+    render(
+      <OpeningsBar
+        lineage={lineage}
+        startPly={1}
+        scoreChanges={[
+          change({ opening_key: "k1", before: 45, after: 41 }),
+          change({ opening_key: "k2", before: 30.1, after: 30.4 }),
+          change({}),
+        ]}
+      />,
+    );
+    const [first, second, third] = rows(openList());
+    const mark = (row: HTMLElement) =>
+      within(row).queryByRole("img", { name: /^Score (in|de)creased/ });
+
+    expect(mark(first)).toHaveTextContent("▼ -4");
+    expect(mark(second)).toBeNull();
+    expect(mark(third)).toHaveTextContent("▲ +19");
   });
 });

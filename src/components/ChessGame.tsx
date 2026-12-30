@@ -3533,7 +3533,6 @@ const ChessGame = ({ onViewAnalysis }: ChessGameProps = {}) => {
                     lineage={openingLineage}
                     startPly={openingLineageStartPly}
                     scoreChanges={openingScoreChanges}
-                    hideScoreChangeBadges={isDrillSession}
                     streakRecords={isDrillSession ? undefined : streakRecords}
                     scoreStatus={openingScoreStatus}
                     pendingScoreIndices={openingLineagePendingScoreIndices}

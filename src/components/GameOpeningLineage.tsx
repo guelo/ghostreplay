@@ -58,10 +58,6 @@ interface GameOpeningLineageProps {
   /** Stable session/reveal identity. Numeric reconciliation updates keep this
    *  value and therefore never replay the first-value reveal. */
   revealIdentity?: string;
-  /** Leave out the score-change badge and its reveal, but still resolve each card's
-   *  score from `scoreChanges`. Drills set this: playing on past a prepared line can
-   *  lower a row, which would read as a penalty for good moves. */
-  hideScoreChangeBadges?: boolean;
   /** Best streak per opening_key for the expanded card. Omit to leave the tile
    *  out (drills); null while the records are unknown. */
   streakRecords?: OpeningStreakRecords | null;
@@ -173,7 +169,6 @@ function GameOpeningLineage({
   pendingScoreIndices,
   activeMoveIndex,
   revealIdentity = "static",
-  hideScoreChangeBadges = false,
   streakRecords,
 }: GameOpeningLineageProps) {
   const reasonId = useId();
@@ -205,13 +200,13 @@ function GameOpeningLineage({
   >({});
   const activeScoreChangeKeys = useMemo(
     () =>
-      hideScoreChangeBadges ? [] : lineage.flatMap((item, index) => {
+      lineage.flatMap((item, index) => {
         const badge = badgeFor(changeByKey.get(item.opening_key));
         return badge
           ? [scoreChangeKey(revealIdentity, `${item.opening_key}:${index}`)]
           : [];
       }),
-    [lineage, changeByKey, revealIdentity, hideScoreChangeBadges],
+    [lineage, changeByKey, revealIdentity],
   );
 
   useEffect(() => {
@@ -299,7 +294,7 @@ function GameOpeningLineage({
             opening: item.opening_key,
           })}`;
           const change = changeByKey.get(item.opening_key);
-          const badge = hideScoreChangeBadges ? null : badgeFor(change);
+          const badge = badgeFor(change);
           const changeKey = badge
             ? scoreChangeKey(revealIdentity, cardKey)
             : null;

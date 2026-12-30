@@ -2113,7 +2113,7 @@ describe("ChessGame characterization safeguards", () => {
     expect(screen.getByTitle("Revert last move")).toBeDisabled();
   });
 
-  it("updates the opening score in the lineage without a change badge when a drill fails on accuracy", async () => {
+  it("shows the opening's new score and its change when a drill fails on accuracy", async () => {
     // The played opening lineage (separate from the drill target) hosts the badge.
     fetchSessionOpeningsMock.mockResolvedValue({
       player_color: "white",
@@ -2198,19 +2198,14 @@ describe("ChessGame characterization safeguards", () => {
       expect(useGameStore.getState().drillState).toBe("failed");
     });
 
-    // The card carries the new score, and nothing announces the change: playing past a
-    // prepared line can lower a row even when every move was good.
     const region = await screen.findByRole("region", {
       name: "Openings played",
     });
     const card = await within(region).findByRole("button", {
       name: /King's Pawn Game/,
     });
-    expect(within(card).getByText("44")).toBeInTheDocument();
-    expect(card).not.toHaveAccessibleName(/score increased/i);
-    expect(
-      screen.queryByRole("img", { name: /score (in|de)creased/i }),
-    ).not.toBeInTheDocument();
+    expect(card).toHaveAccessibleName(/score increased by 3, now 44/i);
+    expect(await within(card).findByText("44")).toBeInTheDocument();
   });
 
   it("passes a post-root drill move whose loss exactly equals strictness (boundary passes)", async () => {

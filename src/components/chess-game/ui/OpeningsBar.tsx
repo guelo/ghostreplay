@@ -20,7 +20,13 @@ import type {
   OpeningScoreDeltaItem,
   OpeningScoreStatus,
 } from "../../../utils/api";
-import { resolveOpeningScore } from "../../../utils/openingDeltaBadge";
+import {
+  badgeFor,
+  describeOpeningDeltaBadge,
+  formatOpeningDeltaValue,
+  resolveOpeningScore,
+  type OpeningDeltaBadge,
+} from "../../../utils/openingDeltaBadge";
 import { numberedMove } from "../domain/drillProgress";
 import "./OpeningsBar.css";
 
@@ -83,9 +89,11 @@ const Chevron = ({ up }: { up: boolean }) => (
 
 const Score = ({
   score,
+  badge,
   isPending,
 }: {
   score: number | null;
+  badge: OpeningDeltaBadge | null;
   isPending: boolean;
 }) => (
   <span className="openings-bar__score">
@@ -94,7 +102,7 @@ const Score = ({
         <span className="sr-only">Score loading</span>
       </span>
     ) : (
-      <>
+      <span className="openings-bar__score-value">
         <span aria-hidden={score === null}>
           {formatScore(score)}
         </span>
@@ -109,7 +117,17 @@ const Score = ({
             {getPriorityLabel(score)}
           </span>
         )}
-      </>
+      </span>
+    )}
+    {badge && (
+      <span
+        className={`openings-bar__change openings-bar__change--${badge.dir}`}
+        role="img"
+        aria-label={describeOpeningDeltaBadge(badge)}
+      >
+        {badge.dir === "up" ? "▲ +" : "▼ "}
+        {formatOpeningDeltaValue(badge.diff)}
+      </span>
     )}
   </span>
 );
@@ -157,6 +175,7 @@ const OpeningsBar = ({
             ? null
             : numberedMove(startPly + item.moves.length - 1, san),
         score: resolveOpeningScore(change, item.score),
+        badge: badgeFor(change),
         isPending:
           !change &&
           (scoreStatus === "pending" || pendingScoreIndices?.has(index) === true),
@@ -257,7 +276,11 @@ const OpeningsBar = ({
     <>
       <BookIcon />
       <span className="openings-bar__name">{current.name}</span>
-      <Score score={current.score} isPending={current.isPending} />
+      <Score
+        score={current.score}
+        badge={current.badge}
+        isPending={current.isPending}
+      />
       <Chevron up={false} />
     </>
   );
@@ -334,7 +357,11 @@ const OpeningsBar = ({
                     >
                       <span className="openings-bar__row-top">
                         <span>{entry.move}</span>
-                        <Score score={entry.score} isPending={entry.isPending} />
+                        <Score
+                          score={entry.score}
+                          badge={entry.badge}
+                          isPending={entry.isPending}
+                        />
                       </span>
                       <span className="openings-bar__row-name">{entry.name}</span>
                     </li>

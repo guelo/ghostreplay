@@ -230,9 +230,10 @@ server requests the same score updates as any other ending. The next drill start
 waiting for them; after a resign the end screen follows them. Its stored outcome is still *abandoned*;
 the `cleared` property on the outcome events tells a finished drill from a quit.
 
-Drills show no perfect-move streak and no opening-score change badges. Playing on past a
-prepared line can lower a score even when every move was good. Cards still show the
-updated score, and rated games are unchanged.
+Drills show no perfect-move streak. They mark opening-score changes as games do: on the
+opening cards, and on phones in the openings bar. Playing on past the end of the book can
+still lower a score after good moves; see *Known limit: playing on past the book*
+in [the score model](../openingscore_final.md).
 
 ## Variations and history
 
@@ -483,9 +484,9 @@ moves just missed rather than the score. So do the replies the player picks or e
 The accepted repeat gate uses the full reconciliation lifetime.
 The exact attempt, timeout, failure, accessibility, and telemetry mechanics live in
 [opening-score drill-repeat wait telemetry](../opening-delta-drill-wait.md) and the
-browser implementation. Updated scores appear only for the current session, in
-the opening cards. Results arriving after a successful
-replacement are suppressed; there is no previous-drill notification. Old terminal
+browser implementation. Updated scores and their changes appear only for the current
+session, in the opening cards or, on phones, the openings bar. Results arriving after a
+successful replacement are suppressed; there is no previous-drill notification. Old terminal
 polls still finish or are evicted and report their actual completion outcome.
 
 While a replacement request is pending, the old session keeps ownership of its

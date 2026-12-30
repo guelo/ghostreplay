@@ -79,16 +79,35 @@
     overflow-wrap: anywhere;
     text-wrap: pretty;
 }
-/* Its width is held, so a score that arrives late never rewraps the name. */
+/* Its width is held, so a score that arrives late never rewraps the name. A change goes
+   below the score, where it fits the bar's 44px and takes no width from the name. */
 .openings-bar__score {
     display: inline-flex;
     flex: none;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 5px;
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 1px;
     min-width: 50px;
     font-weight: 660;
     font-variant-numeric: tabular-nums;
+}
+.openings-bar__score-value {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+.openings-bar__change {
+    font-size: 10.5px;
+    font-weight: 750;
+    line-height: 11px;
+    white-space: nowrap;
+}
+.openings-bar__change--up {
+    color: #1c704e;
+}
+.openings-bar__change--down {
+    color: #a81f1f;
 }
 .openings-bar__score-loading {
     box-sizing: border-box;
@@ -303,10 +322,17 @@
     font-weight: 570;
     line-height: 1.1;
 }
+/* Beside the score here, on its left, so the scores stay in a column. */
 .openings-bar__row .openings-bar__score {
-    gap: 4px;
+    flex-direction: row-reverse;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
     font-size: 12px;
     font-weight: 610;
+}
+.openings-bar__row .openings-bar__score-value {
+    gap: 4px;
 }
 .openings-bar__row .openings-bar__grade {
     width: 16px;

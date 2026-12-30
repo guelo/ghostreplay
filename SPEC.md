@@ -138,8 +138,8 @@ cannot start leaves the finished one's result on screen.
 After a drill ends and opening-score
 reconciliation begins, starting another with **Next variation** waits for the current
 session's fresh result or a fail-open outcome; retrying the line, settings,
-analysis, and other departures remain available. Updated opening scores are
-presented only for the current session and without change badges in drills;
+analysis, and other departures remain available. Updated opening scores and their
+changes are presented only for the current session;
 results arriving after replacement are suppressed. The focused lifecycle
 and timing contract is in
 [drill mode](docs/features/drill-mode.md).
